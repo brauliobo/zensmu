@@ -120,6 +120,34 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 ..PmTableLayout::default()
             })
         }
+        Codename::ShimadaPeak => match version {
+            // Verified live on Threadripper PRO 9995WX (12 CCDs / 96 cores, SMU 115.46.0,
+            // PM table 0x00730C04, 0x23A4 = 9124 bytes, GitHub issue #23; cross-checked against
+            // RAPL, BMC sensors, BIOS settings, and ZenStates-Core PowerTable.cs):
+            // - 0x000/0x004 PPT, 0x008/0x00C core rail 0 TDC (rail 1 at 0x010/0x014), 0x018 Tctl limit
+            // - 0x05C die temperature tracks BMC CPU temp within ~1°C (0x01C stays flat ~50°C)
+            // - 0x1A4 VDDCR_SOC, 0x1B8 VDDCR_MISC, 0x20C/0x21C/0x22C FCLK/UCLK/MCLK, 0x5CC CLDO_VDDP
+            // - EDC (0x1C8/0x1CC candidates) stays None until verified with current limiters active.
+            // - VDDG stays None: ZenStates-Core's 0x714/0x71C fall inside the 96-core power array
+            //   (0x0634..0x07B4) where 0.3W idle would falsely pass voltage sanity checks.
+            0x0073_0C04 => Some(PmTableLayout {
+                min_size: 0x23A4,
+                ppt_limit_w: Some(0x000),
+                ppt_value_w: Some(0x004),
+                tdc_limit_a: Some(0x008),
+                tdc_value_a: Some(0x00C),
+                tctl_limit_c: Some(0x018),
+                tctl_value_c: Some(0x05C),
+                vddcr_soc_v: Some(0x1A4),
+                vddcr_misc_v: Some(0x1B8),
+                fclk_mhz: Some(0x20C),
+                uclk_mhz: Some(0x21C),
+                mclk_mhz: Some(0x22C),
+                cldo_vddp_v: Some(0x5CC),
+                ..PmTableLayout::default()
+            }),
+            _ => None,
+        },
         Codename::Raphael => {
             // Verified live on Ryzen 9 7950X3D (Raphael, PM table 0x00540004, 0x8BC = 2236 B,
             // GitHub issue #3) and cross-referenced against SMUDebugTool PowerLimitMap,

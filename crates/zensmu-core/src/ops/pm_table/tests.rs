@@ -839,3 +839,75 @@ fn idle_vermeer_floors_edc_at_tdc() {
     let snapshot = decode_pm_table(Codename::Vermeer, 0x0038_0805, &raw).unwrap();
     assert_eq!(snapshot.edc_value_a, Some(12.0));
 }
+
+#[test]
+fn shimada_peak_0x00730c04_decodes_verified_telemetry_and_omits_vddg_edc() {
+    // Reproduces Threadripper PRO 9995WX live load snapshot (GitHub issue #23, 0x00730C04, 0x23A4 B).
+    let mut raw = vec![0u8; 0x23A4];
+    write_f32(&mut raw, 0x000, 350.0); // PPT limit
+    write_f32(&mut raw, 0x004, 863.0); // PPT value (matches RAPL 863 W)
+    write_f32(&mut raw, 0x008, 175.0); // Core rail 0 TDC limit
+    write_f32(&mut raw, 0x00C, 287.0); // Core rail 0 TDC value
+    write_f32(&mut raw, 0x018, 95.0); // Tctl limit
+    write_f32(&mut raw, 0x01C, 50.6); // Flat slot — must NOT be read as Tctl
+    write_f32(&mut raw, 0x05C, 47.0); // Die temp (matches BMC ~46°C)
+    write_f32(&mut raw, 0x1A4, 0.936); // VDDCR_SOC
+    write_f32(&mut raw, 0x1B8, 1.096); // VDDCR_MISC
+    write_f32(&mut raw, 0x1C8, 0.0); // Untested EDC candidate
+    write_f32(&mut raw, 0x1CC, 301.0); // Untested EDC candidate
+    write_f32(&mut raw, 0x20C, 2167.0); // FCLK
+    write_f32(&mut raw, 0x21C, 1600.0); // UCLK
+    write_f32(&mut raw, 0x22C, 3200.0); // MCLK
+    write_f32(&mut raw, 0x5CC, 1.150); // CLDO_VDDP
+                                       // Per-core power array indices 56/58 (ZenStates-Core VDDG offsets): must stay None.
+    write_f32(&mut raw, 0x714, 0.3);
+    write_f32(&mut raw, 0x71C, 0.3);
+
+    // Requires chunked bin_attribute limit (>4096 B) from ryzen_smu >= 0.2.0
+    assert!(matches!(
+        decode_pm_table(Codename::ShimadaPeak, 0x0073_0C04, &raw),
+        Err(Error::PmTableTooLarge { size: 0x23A4 })
+    ));
+
+    let snap = decode_pm_table_with_limit(
+        Codename::ShimadaPeak,
+        0x0073_0C04,
+        &raw,
+        MAX_SAFE_PM_TABLE_SIZE_BIN,
+    )
+    .unwrap();
+    assert_eq!(snap.ppt_limit_w, Some(350.0));
+    assert_eq!(snap.ppt_value_w, Some(863.0));
+    assert_eq!(snap.tdc_limit_a, Some(175.0));
+    assert_eq!(snap.tdc_value_a, Some(287.0));
+    assert_eq!(snap.tctl_limit_c, Some(95.0));
+    assert_eq!(snap.tctl_value_c, Some(47.0));
+    assert_eq!(snap.edc_limit_a, None);
+    assert_eq!(snap.edc_value_a, None);
+    assert_eq!(snap.vddcr_soc_v, Some(0.936));
+    assert_eq!(snap.vddcr_misc_v, Some(1.096));
+    assert_eq!(snap.fclk_mhz, Some(2167.0));
+    assert_eq!(snap.uclk_mhz, Some(1600.0));
+    assert_eq!(snap.mclk_mhz, Some(3200.0));
+    assert_eq!(snap.cldo_vddp_v, Some(1.150));
+    assert_eq!(snap.cldo_vddg_iod_v, None);
+    assert_eq!(snap.cldo_vddg_ccd_v, None);
+
+    // End-to-end read_telemetry with ryzen_smu 0.3.0 accepts the 9124-byte table
+    let mut transport = MockTransport::granite_ridge_9700x();
+    transport.info.drv_version = "0.3.0".into();
+    transport.info.codename_id = Codename::ShimadaPeak as u32;
+    transport.info.pm_table_version = Some(0x0073_0C04);
+    transport.info.pm_table_size = Some(raw.len());
+    transport.set_pm_table(raw);
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::ShimadaPeak,
+        cpuid: None,
+        topology: CpuTopology::synthetic(12, 8, 2),
+        capabilities: capabilities_for(Codename::ShimadaPeak).unwrap(),
+    };
+    let live = read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(live.ppt_value_w, Some(863.0));
+    assert_eq!(live.tctl_value_c, Some(47.0));
+}
