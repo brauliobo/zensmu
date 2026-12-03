@@ -416,3 +416,37 @@ fn exporter_reads_verified_per_core_fields_only_for_the_matching_pm_layout() {
     }
     assert!(scrape(0xDEAD_BEEF, 8, true).starts_with("HTTP/1.1 503 Service Unavailable"));
 }
+
+#[test]
+fn exporter_serves_verified_96_core_metrics_on_shimada_peak_0x00730c04() {
+    const LOAD: &[u8] = include_bytes!("../ops/pm_table/fixtures/shimada_peak_0x00730C04_load.bin");
+
+    let mut mock = MockTransport::granite_ridge_9700x();
+    mock.info.drv_version = "0.3.0".into();
+    mock.info.codename_id = Codename::ShimadaPeak as u32;
+    mock.info.pm_table_version = Some(0x0073_0C04);
+    mock.info.pm_table_size = Some(LOAD.len());
+    mock.set_pm_table(LOAD.to_vec());
+    let hw = HardwareContext {
+        driver: mock.read_info().unwrap(),
+        codename: Codename::ShimadaPeak,
+        cpuid: None,
+        topology: CpuTopology::synthetic(12, 8, 2),
+        capabilities: capabilities_for(Codename::ShimadaPeak).unwrap(),
+    };
+    let (snap, cores) = crate::ops::pm_table::read_telemetry_with_cores(&mock, &hw, true).unwrap();
+    let extended = ExtendedTelemetry {
+        cores,
+        ..Default::default()
+    };
+    let body = render_prometheus_metrics_with_extended(&hw, &snap, Some(&extended), true);
+    assert!(body.contains("zensmu_core_clock_mhz{core=\"0\"} 4500\n"));
+    assert!(body.contains("zensmu_core_clock_mhz{core=\"8\"} 4300."));
+    assert!(body.contains("zensmu_core_clock_mhz{core=\"95\"} 4399.9"));
+    assert!(body.contains("zensmu_core_effective_clock_mhz{core=\"0\"} "));
+    assert!(body.contains("zensmu_core_temperature_celsius{core=\"95\"} "));
+    assert!(body.contains("zensmu_core_c0_percent{core=\"95\"} "));
+    assert!(!body.contains("zensmu_core_voltage_volts"));
+    assert!(!body.contains("zensmu_core_power_watts"));
+    assert_no_duplicate_metric_headers(&body);
+}

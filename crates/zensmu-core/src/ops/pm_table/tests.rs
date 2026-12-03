@@ -911,3 +911,76 @@ fn shimada_peak_0x00730c04_decodes_verified_telemetry_and_omits_vddg_edc() {
     assert_eq!(live.ppt_value_w, Some(863.0));
     assert_eq!(live.tctl_value_c, Some(47.0));
 }
+
+#[test]
+fn shimada_peak_0x00730c04_real_hardware_fixtures_decode_header_and_96_cores() {
+    // Real MIT-licensed 9,124-byte PM table captures from Threadripper PRO 9995WX
+    // (12 CCDs / 96 cores, SMU 115.46.0, GitHub issue #23).
+    const IDLE: &[u8] = include_bytes!("fixtures/shimada_peak_0x00730C04_idle.bin");
+    const LOAD: &[u8] = include_bytes!("fixtures/shimada_peak_0x00730C04_load.bin");
+    assert_eq!(IDLE.len(), 0x23A4);
+    assert_eq!(LOAD.len(), 0x23A4);
+
+    let decode_fixture = |bytes: &[u8]| {
+        let mut transport = MockTransport::granite_ridge_9700x();
+        transport.info.drv_version = "0.3.0".into();
+        transport.info.codename_id = Codename::ShimadaPeak as u32;
+        transport.info.pm_table_version = Some(0x0073_0C04);
+        transport.info.pm_table_size = Some(bytes.len());
+        transport.set_pm_table(bytes.to_vec());
+        let hw = HardwareContext {
+            driver: transport.read_info().unwrap(),
+            codename: Codename::ShimadaPeak,
+            cpuid: None,
+            topology: CpuTopology::synthetic(12, 8, 2),
+            capabilities: capabilities_for(Codename::ShimadaPeak).unwrap(),
+        };
+        read_telemetry_with_cores(&transport, &hw, true).unwrap()
+    };
+
+    let (idle, idle_cores) = decode_fixture(IDLE);
+    assert_eq!(idle.ppt_limit_w, Some(350.0));
+    assert!((idle.ppt_value_w.unwrap() - 176.987_03).abs() < 1e-3);
+    assert_eq!(idle.tdc_limit_a, Some(175.0));
+    assert!((idle.tdc_value_a.unwrap() - 26.473_787).abs() < 1e-3);
+    assert_eq!(idle.tctl_limit_c, Some(95.0));
+    assert!((idle.tctl_value_c.unwrap() - 25.238_33).abs() < 1e-3);
+    assert!((idle.vddcr_soc_v.unwrap() - 0.936_368_35).abs() < 1e-4);
+    assert!((idle.vddcr_misc_v.unwrap() - 1.095_740_4).abs() < 1e-4);
+    assert!((idle.fclk_mhz.unwrap() - 2_166.999_5).abs() < 1e-2);
+    assert_eq!(idle.uclk_mhz, Some(1600.0));
+    assert_eq!(idle.mclk_mhz, Some(3200.0));
+    assert!((idle.cldo_vddp_v.unwrap() - 1.15).abs() < 1e-3);
+    assert_eq!(idle.edc_limit_a, None);
+    assert_eq!(idle.edc_value_a, None);
+    assert_eq!(idle.cldo_vddg_iod_v, None);
+    assert_eq!(idle.cldo_vddg_ccd_v, None);
+    assert_eq!(idle_cores.len(), 96);
+    assert!(idle_cores.iter().all(|c| {
+        c.voltage_v.is_none()
+            && c.power_w.is_none()
+            && c.c0_percent.is_some_and(|v| (0.0..=5.0).contains(&v))
+            && c.temperature_c.is_some_and(|t| (10.0..=20.0).contains(&t))
+    }));
+
+    let (load, load_cores) = decode_fixture(LOAD);
+    assert_eq!(load.ppt_limit_w, Some(350.0));
+    assert!((load.ppt_value_w.unwrap() - 863.767_5).abs() < 1e-2);
+    assert_eq!(load.tdc_limit_a, Some(175.0));
+    assert!((load.tdc_value_a.unwrap() - 286.921_5).abs() < 1e-2);
+    assert_eq!(load.tctl_limit_c, Some(95.0));
+    assert!((load.tctl_value_c.unwrap() - 46.879_79).abs() < 1e-3);
+    assert_eq!(load_cores.len(), 96);
+    // BIOS ratios on capture: CCD0 = 4.5 GHz, CCD1 = 4.3 GHz, CCD2..11 = 4.4 GHz
+    assert_eq!(load_cores[0].clock_mhz, Some(4500.0));
+    assert!((load_cores[8].clock_mhz.unwrap() - 4300.0).abs() < 0.1);
+    assert!((load_cores[95].clock_mhz.unwrap() - 4400.0).abs() < 0.1);
+    assert!(load_cores.iter().all(|c| {
+        c.voltage_v.is_none()
+            && c.power_w.is_none()
+            && c.c0_percent.is_some_and(|v| v >= 99.99)
+            && c.effective_clock_mhz
+                .is_some_and(|f| (4290.0..=4520.0).contains(&f))
+            && c.temperature_c.is_some_and(|t| (35.0..=48.0).contains(&t))
+    }));
+}

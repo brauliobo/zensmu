@@ -375,39 +375,84 @@ pub(crate) fn read_telemetry_with_cores(
     Ok((snapshot, cores))
 }
 
-fn decode_core_samples(hw: &HardwareContext, version: u32, raw: &[u8]) -> Vec<CoreMetricsSample> {
-    // ryzen_smu v0.3.0 userspace/monitor_cpu.c, pm_table_0x620205, verified on a 9950X.
-    // Harvested CCDs cannot be mapped to the 16 firmware slots from core counts alone.
-    let topology = &hw.topology;
-    if hw.codename != Codename::GraniteRidge
-        || version != 0x0062_0205
-        || raw.len() != 0x994
-        || !topology.complete
-        || topology.ccd_count != 2
-        || topology.physical_cores != 16
-        || topology.cores.len() != 16
-        || !topology
+struct CoreArrayLayout {
+    expected_size: usize,
+    ccd_count: u32,
+    clock_ghz_offset: Option<usize>,
+    effective_clock_ghz_offset: Option<usize>,
+    temperature_c_offset: Option<usize>,
+    voltage_v_offset: Option<usize>,
+    power_w_offset: Option<usize>,
+    c0_percent_offset: Option<usize>,
+}
+
+fn core_array_layout_for(codename: Codename, version: u32) -> Option<CoreArrayLayout> {
+    match (codename, version) {
+        // ryzen_smu v0.3.0 userspace/monitor_cpu.c, pm_table_0x620205, verified on a 9950X.
+        (Codename::GraniteRidge, 0x0062_0205) => Some(CoreArrayLayout {
+            expected_size: 0x994,
+            ccd_count: 2,
+            clock_ghz_offset: Some(349 * 4),
+            effective_clock_ghz_offset: None,
+            temperature_c_offset: Some(333 * 4),
+            voltage_v_offset: Some(317 * 4),
+            power_w_offset: Some(365 * 4),
+            c0_percent_offset: None,
+        }),
+        // Verified live on Threadripper PRO 9995WX (12 CCDs / 96 cores, SMU 115.46.0,
+        // PM table 0x00730C04, GitHub issue #23). Unverified voltage/power slots stay None.
+        (Codename::ShimadaPeak, 0x0073_0C04) => Some(CoreArrayLayout {
+            expected_size: 0x23A4,
+            ccd_count: 12,
+            clock_ghz_offset: Some(0x0AB4),
+            effective_clock_ghz_offset: Some(0x0C34),
+            temperature_c_offset: Some(0x0934),
+            voltage_v_offset: None,
+            power_w_offset: None,
+            c0_percent_offset: Some(0x0DB4),
+        }),
+        _ => None,
+    }
+}
+
+fn is_full_ccd_topology(topology: &crate::hw::topology::CpuTopology, ccds: u32) -> bool {
+    let expected_cores = (ccds as usize) * 8;
+    topology.complete
+        && topology.ccd_count == ccds
+        && topology.physical_cores == expected_cores
+        && topology.cores.len() == expected_cores
+        && topology
             .cores
             .iter()
             .enumerate()
             .all(|(i, core)| core.ccd as usize == i / 8 && core.core_in_ccd as usize == i % 8)
-    {
+}
+
+fn decode_core_samples(hw: &HardwareContext, version: u32, raw: &[u8]) -> Vec<CoreMetricsSample> {
+    let Some(layout) = core_array_layout_for(hw.codename, version) else {
+        return Vec::new();
+    };
+    // Harvested CCDs cannot be mapped to fixed firmware slots from core counts alone.
+    if raw.len() != layout.expected_size || !is_full_ccd_topology(&hw.topology, layout.ccd_count) {
         return Vec::new();
     }
-    topology
+    hw.topology
         .cores
         .iter()
         .enumerate()
         .map(|(slot, core)| {
-            let read =
-                |lane: usize, min, max| read_f32_sane(raw, Some((lane + slot) * 4), min, max);
+            let read = |base: Option<usize>, min, max| {
+                read_f32_sane(raw, base.and_then(|b| b.checked_add(slot * 4)), min, max)
+            };
             CoreMetricsSample {
                 core: core.index,
-                clock_mhz: read(349, 0.0, 10.0).map(|ghz| ghz * 1000.0),
-                temperature_c: read(333, -40.0, 200.0),
-                voltage_v: read(317, 0.0, 3.0),
-                power_w: read(365, 0.0, 2000.0),
-                ..Default::default()
+                clock_mhz: read(layout.clock_ghz_offset, 0.0, 10.0).map(|ghz| ghz * 1000.0),
+                effective_clock_mhz: read(layout.effective_clock_ghz_offset, 0.0, 10.0)
+                    .map(|ghz| ghz * 1000.0),
+                temperature_c: read(layout.temperature_c_offset, -40.0, 200.0),
+                voltage_v: read(layout.voltage_v_offset, 0.0, 3.0),
+                power_w: read(layout.power_w_offset, 0.0, 2000.0),
+                c0_percent: read(layout.c0_percent_offset, 0.0, 100.5),
             }
         })
         .collect()
