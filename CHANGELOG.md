@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.8.3] - 2026-12-03
+- Added verified 96-core per-core Prometheus exporter metrics (`clock_mhz`, `effective_clock_mhz`, `temperature_c`, `c0_percent`) for 12-CCD Threadripper PRO 9995WX (`Shimada Peak`, PM table `0x0073_0C04`, leaving unverified per-core voltage/power slots `None`, #23).
+- Added real MIT-licensed idle and 192-thread load 9,124-byte `0x0073_0C04` PM table hardware captures as regression test fixtures verifying both header telemetry and all 96 per-core readings (#23).
+
 ## [v0.8.2] - 2026-12-03
 - Added hardware-verified PM table telemetry decoding for 12-CCD Zen 5 Threadripper PRO 9995WX (`Shimada Peak`, `0x0073_0C04`, `0x23A4` = 9,124 bytes: PPT, core rail 0 TDC, Tctl limit & die temperature at `0x05C`, `FCLK`/`UCLK`/`MCLK`, `VDDCR_SOC`, `VDDCR_MISC`, and `CLDO_VDDP`, leaving untested EDC and non-VDDG slots `None`, #23).
 - Exported verified per-core Prometheus metrics (clock, temperature, voltage, power) in `zensmu export` for 16-core 2-CCD Granite Ridge (`0x0062_0205`, #35).
