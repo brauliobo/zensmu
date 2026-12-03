@@ -242,11 +242,13 @@ impl App {
         }
 
         let mut limits = LimitScope::default();
-        // Capture pre-change snapshot and persist boot-baseline + last-state best-effort
         let before = session::capture_snapshot(transport, hw);
         if let Ok(pre) = &before {
             let _ = self.snapshot_store.ensure_boot_baseline(pre);
-            let _ = self.snapshot_store.save_last_state(pre);
+            // Rollback reads last-state.json; retries must see the original target.
+            if !matches!(modal.action, ConfirmAction::Rollback(_)) {
+                let _ = self.snapshot_store.save_last_state(pre);
+            }
         }
 
         let exec_res = match &modal.action {

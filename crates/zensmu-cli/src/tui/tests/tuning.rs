@@ -124,6 +124,72 @@ fn tune_stage_dry_run_apply_and_rollback_co_and_pbo() {
 }
 
 #[test]
+fn retrying_a_partial_tui_rollback_uses_the_original_snapshot() {
+    use zensmu_core::{
+        ops::pbo::{set_pbo, PboSetRequest},
+        session::capture_snapshot,
+    };
+
+    let (mock, hw) = mock_9700x();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::new(500);
+    app.test_allow_writes = true;
+    app.active_tab = ViewTab::Tune;
+    app.snapshot_store = SnapshotStore::new(tmp.path().into());
+    let original = capture_snapshot(&mock, &hw).unwrap();
+    app.snapshot_store.save_last_state(&original).unwrap();
+    co::set_co_all(&mock, &hw, -15, false, false).unwrap();
+    set_pbo(
+        &mock,
+        &hw,
+        &PboSetRequest {
+            ppt_w: Some(120),
+            ..Default::default()
+        },
+        false,
+        false,
+    )
+    .unwrap();
+    let rollback = |app: &mut App| {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.handle_key(press(KeyCode::Char('R')), &mock, &hw);
+        assert!(app.confirm_modal.is_some());
+        app.handle_key(press(KeyCode::Enter), &mock, &hw);
+    };
+
+    // CO restores successfully, but firmware temporarily clamps the PPT write.
+    mock.set_clamp_ppt_w(Some(77));
+    rollback(&mut app);
+    assert!(co::get_co(&mock, &hw)
+        .unwrap()
+        .cores
+        .iter()
+        .all(|c| c.margin == 0));
+    assert_eq!(
+        pm_table::read_telemetry(&mock, &hw).unwrap().ppt_limit_w,
+        Some(77.0)
+    );
+    let target_after_failure = app.snapshot_store.load_last_state().unwrap().unwrap();
+
+    mock.set_clamp_ppt_w(None);
+    rollback(&mut app);
+    let restored = pm_table::read_telemetry(&mock, &hw).unwrap().ppt_limit_w;
+    assert_eq!(
+        (target_after_failure.ppt_w, restored),
+        (original.ppt_w, Some(88.0))
+    );
+    assert!(co::get_co(&mock, &hw)
+        .unwrap()
+        .cores
+        .iter()
+        .all(|c| c.margin == 0));
+    assert_eq!(
+        app.snapshot_store.load_last_state().unwrap().unwrap(),
+        original
+    );
+}
+
+#[test]
 fn tune_restores_changed_limits_after_a_partial_apply_failure() {
     let transport = MockTransport::phoenix_apu();
     let hw = detect_hardware(&transport, false).unwrap();
