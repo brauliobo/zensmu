@@ -111,7 +111,9 @@ where
     })?;
 
     if let Some((secs, rollback)) = confirmation {
-        return wait_for_confirmation_or_rollback(cli, transport, hw, &rollback, secs, action, ops);
+        let out =
+            wait_for_confirmation_or_rollback(cli, transport, hw, &rollback, secs, action, ops)?;
+        return Ok(report_mutation_outcome(cli, &out));
     }
 
     let out = MutationOutput {
@@ -123,8 +125,16 @@ where
         operations: ops,
         note: None,
     };
-    emit_mutation(cli, &out, true);
-    Ok(CliOutcome::Success)
+    Ok(report_mutation_outcome(cli, &out))
+}
+
+pub(super) fn report_mutation_outcome(cli: &Cli, out: &MutationOutput) -> CliOutcome {
+    emit_mutation(cli, out, !out.rolled_back);
+    if out.rolled_back {
+        CliOutcome::ExitWithCode(1)
+    } else {
+        CliOutcome::Success
+    }
 }
 
 pub(super) struct PreparedConfirmation {
@@ -255,7 +265,7 @@ pub(super) fn wait_for_confirmation_or_rollback(
     timeout_secs: u64,
     action: &str,
     ops: Vec<PlannedOp>,
-) -> Result<CliOutcome> {
+) -> Result<MutationOutput> {
     install_sigint_handler();
     if !cli.quiet && !cli.json {
         let missing: Vec<_> = ops
@@ -318,33 +328,20 @@ pub(super) fn wait_for_confirmation_or_rollback(
         eprintln!();
     }
 
-    match outcome.rollback_reason() {
-        None => {
-            let out = MutationOutput {
-                action: action.to_string(),
-                dry_run: false,
-                applied: true,
-                rolled_back: false,
-                confirmed: Some(true),
-                operations: ops,
-                note: Some("confirmed by user".into()),
-            };
-            emit_mutation(cli, &out, true);
-            Ok(CliOutcome::Success)
-        }
-        Some(reason) => {
-            rollback.restore(transport, hw)?;
-            let out = MutationOutput {
-                action: action.to_string(),
-                dry_run: false,
-                applied: true,
-                rolled_back: true,
-                confirmed: Some(false),
-                operations: ops,
-                note: Some(format!("automatically rolled back ({reason})")),
-            };
-            emit_mutation(cli, &out, false);
-            Ok(CliOutcome::ExitWithCode(1))
-        }
-    }
+    let reason = outcome.rollback_reason();
+    let note = if let Some(reason) = reason {
+        rollback.restore(transport, hw)?;
+        format!("automatically rolled back ({reason})")
+    } else {
+        "confirmed by user".into()
+    };
+    Ok(MutationOutput {
+        action: action.into(),
+        dry_run: false,
+        applied: true,
+        rolled_back: reason.is_some(),
+        confirmed: Some(reason.is_none()),
+        operations: ops,
+        note: Some(note),
+    })
 }

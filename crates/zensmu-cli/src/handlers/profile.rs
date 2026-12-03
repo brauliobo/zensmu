@@ -1,8 +1,8 @@
 //! Profile save, load, validate, diff, list, and guard-clear handlers.
 
 use super::mutation::{
-    confirm_before_write, emit_mutation, prepare_confirmation, snapshot_for_mutation,
-    wait_for_confirmation_or_rollback,
+    confirm_before_write, emit_mutation, prepare_confirmation, report_mutation_outcome,
+    snapshot_for_mutation, wait_for_confirmation_or_rollback,
 };
 use super::{guard_path, parse_confirm_secs, probe_hw, state_dir, CliOutcome};
 use crate::commands::{Cli, ProfileAction};
@@ -14,7 +14,7 @@ use crate::output::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zensmu_core::config::profile::Profile;
 use zensmu_core::error::{Error, Result};
 use zensmu_core::safety::guard::BootLoopGuard;
@@ -177,57 +177,44 @@ pub(super) fn cmd_profile(
                     }
                 })?;
 
-            if let Some((secs, rollback)) = confirmation {
-                let outcome = wait_for_confirmation_or_rollback(
-                    cli,
-                    transport,
-                    &hw,
-                    &rollback,
-                    secs,
-                    &format!("profile apply {}", path.display()),
-                    ops,
-                )?;
-                if let Some(armed) = armed_guard {
-                    // Cleanly disarm after interactive confirmation or clean rollback
-                    armed.disarm()?;
+            let applied_at = Instant::now();
+            let action = format!("profile apply {}", path.display());
+            let out = if let Some((secs, rollback)) = confirmation {
+                wait_for_confirmation_or_rollback(
+                    cli, transport, &hw, &rollback, secs, &action, ops,
+                )?
+            } else {
+                MutationOutput {
+                    action,
+                    dry_run: false,
+                    applied: true,
+                    rolled_back: false,
+                    confirmed: None,
+                    operations: ops,
+                    note: boot_guard.then(|| {
+                        format!("boot-loop guard settled ({settle_secs}s) and disarmed cleanly")
+                    }),
                 }
-                return Ok(outcome);
-            }
+            };
 
             // Boot-guard settle window: if the machine crashes/freezes during settle,
             // ArmedBootGuard is never disarmed and the sentinel stays on disk.
             if let Some(armed) = armed_guard {
-                if *settle_secs > 0 {
+                let remaining =
+                    Duration::from_secs(*settle_secs).saturating_sub(applied_at.elapsed());
+                if !out.rolled_back && !remaining.is_zero() {
                     if !cli.quiet && !cli.json {
                         eprintln!(
-                            "Boot-loop guard armed: waiting {}s settle period before disarming...",
+                            "Boot-loop guard armed: waiting for the {}s settle period to finish...",
                             settle_secs
                         );
                     }
-                    thread::sleep(Duration::from_secs(*settle_secs));
+                    thread::sleep(remaining);
                 }
                 armed.disarm()?;
             }
 
-            let note = if *boot_guard {
-                Some(format!(
-                    "boot-loop guard settled ({settle_secs}s) and disarmed cleanly"
-                ))
-            } else {
-                None
-            };
-
-            let out = MutationOutput {
-                action: format!("profile apply {}", path.display()),
-                dry_run: false,
-                applied: true,
-                rolled_back: false,
-                confirmed: None,
-                operations: ops,
-                note,
-            };
-            emit_mutation(cli, &out, true);
-            Ok(CliOutcome::Success)
+            Ok(report_mutation_outcome(cli, &out))
         }
         ProfileAction::ClearGuard => cmd_profile_clear_guard(cli),
         ProfileAction::List { dir } => cmd_profile_list(cli, dir),

@@ -15,6 +15,90 @@ use zensmu_core::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
 use zensmu_core::types::{Mailbox, SmuArgs};
 
 #[test]
+fn confirming_a_profile_keeps_the_boot_guard_for_the_settle_period() {
+    use std::{
+        fs, process,
+        time::{Duration, Instant},
+    };
+
+    const CHILD: &str = "ZENSMU_TEST_CONFIRMED_BOOT_GUARD";
+    if let Ok(answer) = std::env::var(CHILD) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile.toml");
+        let guard = dir.path().join("applying.lock");
+        fs::write(
+            &profile,
+            "schema = 1\n[target]\ncodename = 'granite-ridge'\n[pbo]\nppt_w = 100\n",
+        )
+        .unwrap();
+        let cli = Cli::try_parse_from([
+            "zensmu",
+            "--no-cpuid-check",
+            "--yes",
+            "--state-dir",
+            dir.path().to_str().unwrap(),
+            "--guard-path",
+            guard.to_str().unwrap(),
+            "--confirm-within",
+            "5s",
+            "profile",
+            "apply",
+            profile.to_str().unwrap(),
+            "--boot-guard",
+            "--settle-secs",
+            "1",
+        ])
+        .unwrap();
+        let Command::Profile { action } = &cli.command else {
+            panic!("expected profile command")
+        };
+        let mock = MockTransport::granite_ridge_9700x();
+        let start = Instant::now();
+        let result = cmd_profile(&cli, &mock, action).unwrap();
+        let expected = if answer == "y" {
+            assert!(matches!(result, super::CliOutcome::Success));
+            assert!(
+                start.elapsed() >= Duration::from_secs(1),
+                "guard disarmed immediately after confirmation"
+            );
+            100.0
+        } else {
+            assert!(matches!(result, super::CliOutcome::ExitWithCode(1)));
+            88.0
+        };
+        let hw = detect_hardware(&mock, false).unwrap();
+        assert_eq!(
+            read_telemetry(&mock, &hw).unwrap().ppt_limit_w,
+            Some(expected)
+        );
+        assert!(!guard.exists());
+        return;
+    }
+
+    // The test runner shares stdin between tests; give this invocation its own confirmation.
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("answer");
+    for answer in ["y", "n"] {
+        fs::write(&input, format!("{answer}\n")).unwrap();
+        let child = process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "handlers::tests::confirming_a_profile_keeps_the_boot_guard_for_the_settle_period",
+                "--nocapture",
+            ])
+            .env(CHILD, answer)
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+}
+
+#[test]
 fn shaper_preview_needs_live_margins_only_for_unspecified_bands() {
     let mock = MockTransport::granite_ridge_9700x();
     let getter = detect_hardware(&mock, false)
