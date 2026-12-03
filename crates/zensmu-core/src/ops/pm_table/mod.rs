@@ -133,6 +133,18 @@ impl TelemetrySnapshot {
     }
 }
 
+/// Optional PM-table readings for a physical core.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CoreMetricsSample {
+    pub core: u32,
+    pub clock_mhz: Option<f32>,
+    pub effective_clock_mhz: Option<f32>,
+    pub temperature_c: Option<f32>,
+    pub voltage_v: Option<f32>,
+    pub power_w: Option<f32>,
+    pub c0_percent: Option<f32>,
+}
+
 fn read_f32_sane(raw: &[u8], offset: Option<usize>, min: f32, max: f32) -> Option<f32> {
     let off = offset?;
     let end = off.checked_add(4)?;
@@ -296,6 +308,14 @@ pub fn read_telemetry(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
 ) -> Result<TelemetrySnapshot> {
+    read_telemetry_with_cores(transport, hw, false).map(|(snapshot, _)| snapshot)
+}
+
+pub(crate) fn read_telemetry_with_cores(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    include_per_core: bool,
+) -> Result<(TelemetrySnapshot, Vec<CoreMetricsSample>)> {
     if !hw.driver.has_pm_table {
         return Err(Error::UnsupportedCapability {
             capability: "pm_table",
@@ -340,13 +360,57 @@ pub fn read_telemetry(
             capability: "pm_table_version",
             codename: hw.codename.display_name().to_string(),
         })?;
-    decode_pm_table_inner(
+    let snapshot = decode_pm_table_inner(
         hw.codename,
         version,
         &raw,
         max_size,
         Some(hw.topology.physical_cores),
-    )
+    )?;
+    let cores = if include_per_core {
+        decode_core_samples(hw, version, &raw)
+    } else {
+        Vec::new()
+    };
+    Ok((snapshot, cores))
+}
+
+fn decode_core_samples(hw: &HardwareContext, version: u32, raw: &[u8]) -> Vec<CoreMetricsSample> {
+    // ryzen_smu v0.3.0 userspace/monitor_cpu.c, pm_table_0x620205, verified on a 9950X.
+    // Harvested CCDs cannot be mapped to the 16 firmware slots from core counts alone.
+    let topology = &hw.topology;
+    if hw.codename != Codename::GraniteRidge
+        || version != 0x0062_0205
+        || raw.len() != 0x994
+        || !topology.complete
+        || topology.ccd_count != 2
+        || topology.physical_cores != 16
+        || topology.cores.len() != 16
+        || !topology
+            .cores
+            .iter()
+            .enumerate()
+            .all(|(i, core)| core.ccd as usize == i / 8 && core.core_in_ccd as usize == i % 8)
+    {
+        return Vec::new();
+    }
+    topology
+        .cores
+        .iter()
+        .enumerate()
+        .map(|(slot, core)| {
+            let read =
+                |lane: usize, min, max| read_f32_sane(raw, Some((lane + slot) * 4), min, max);
+            CoreMetricsSample {
+                core: core.index,
+                clock_mhz: read(349, 0.0, 10.0).map(|ghz| ghz * 1000.0),
+                temperature_c: read(333, -40.0, 200.0),
+                voltage_v: read(317, 0.0, 3.0),
+                power_w: read(365, 0.0, 2000.0),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// Dump raw PM table bytes to `out_path` (for offline reverse-engineering / bug reports).

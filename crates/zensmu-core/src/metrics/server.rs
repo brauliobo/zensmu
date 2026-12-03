@@ -1,5 +1,4 @@
-use super::render::render_prometheus_metrics;
-use super::MetricsServerConfig;
+use super::{render_prometheus_metrics_with_extended, ExtendedTelemetry, MetricsServerConfig};
 use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::ops::pm_table;
@@ -150,10 +149,16 @@ fn handle_connection(
     };
 
     let path = target.split('?').next().unwrap_or(target);
+    let per_core = config.include_per_core;
     match path {
-        "/metrics" => match pm_table::read_telemetry(transport, hw) {
-            Ok(snap) => {
-                let body = render_prometheus_metrics(hw, &snap, config.include_per_core);
+        "/metrics" => match pm_table::read_telemetry_with_cores(transport, hw, per_core) {
+            Ok((snap, cores)) => {
+                let extended = ExtendedTelemetry {
+                    cores,
+                    ..Default::default()
+                };
+                let body =
+                    render_prometheus_metrics_with_extended(hw, &snap, Some(&extended), per_core);
                 let _ = write_http_response(
                     stream,
                     "200 OK",

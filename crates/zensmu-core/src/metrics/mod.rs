@@ -12,6 +12,7 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::ops::pm_table::CoreMetricsSample;
 pub use render::{
     escape_prom_label, render_prometheus_metrics, render_prometheus_metrics_with_extended,
 };
@@ -38,18 +39,6 @@ impl Default for MetricsServerConfig {
             include_per_core: true,
         }
     }
-}
-
-/// Optional per-core telemetry readings exported when `include_per_core` is enabled.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CoreMetricsSample {
-    pub core: u32,
-    pub clock_mhz: Option<f32>,
-    pub effective_clock_mhz: Option<f32>,
-    pub temperature_c: Option<f32>,
-    pub voltage_v: Option<f32>,
-    pub power_w: Option<f32>,
-    pub c0_percent: Option<f32>,
 }
 
 /// Optional extended telemetry readings supplementing [`crate::ops::pm_table::TelemetrySnapshot`]

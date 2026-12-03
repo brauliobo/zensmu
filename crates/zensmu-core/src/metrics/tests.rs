@@ -348,3 +348,71 @@ fn config_default_and_service_status_helpers_are_well_formed() {
     assert_eq!(status.endpoint, "http://127.0.0.1:9452/metrics");
     assert!(!status.state.is_empty());
 }
+
+#[test]
+fn exporter_reads_verified_per_core_fields_only_for_the_matching_pm_layout() {
+    fn scrape(version: u32, cores_per_ccd: u32, include: bool) -> String {
+        let mock = MockTransport::granite_ridge_9700x();
+        let mut hw = granite_ridge_hw(&mock);
+        hw.topology = CpuTopology::synthetic(2, cores_per_ccd, 2);
+        hw.cpuid = None;
+        hw.driver.pm_table_version = Some(version);
+        hw.driver.pm_table_size = Some(0x994);
+        let mut raw = vec![0; 0x994];
+        // Little-endian float lanes from ryzen_smu pm_table_0x620205, including
+        // both ends of each 16-core array and an unavailable temperature.
+        for (lane, value) in [
+            (3, 42.5f32),
+            (317, 0.875),
+            (332, 1.125),
+            (333, 49.5),
+            (334, f32::NAN),
+            (348, 60.25),
+            (349, 3.125),
+            (364, 5.25),
+            (365, 3.25),
+            (380, 7.5),
+        ] {
+            raw[lane * 4..lane * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        mock.set_pm_table(raw);
+        let cfg = MetricsServerConfig {
+            listen_addr: "127.0.0.1:0".into(),
+            include_per_core: include,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let (ready, addr) = mpsc::channel();
+        let server = thread::spawn(move || {
+            serve_metrics(&mock, &hw, &cfg, &flag, |a| {
+                ready.send(a).unwrap();
+            })
+        });
+        let resp = http_request(
+            addr.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap().unwrap();
+        resp
+    }
+
+    let enabled = scrape(0x0062_0205, 8, true);
+    assert!(enabled.contains("zensmu_core_clock_mhz{core=\"0\"} 3125\n"));
+    assert!(enabled.contains("zensmu_core_clock_mhz{core=\"15\"} 5250\n"));
+    assert!(enabled.contains("zensmu_core_temperature_celsius{core=\"15\"} 60.25\n"));
+    assert!(enabled.contains("zensmu_core_voltage_volts{core=\"15\"} 1.125\n"));
+    assert!(enabled.contains("zensmu_core_power_watts{core=\"15\"} 7.5\n"));
+    assert!(!enabled.contains("zensmu_core_temperature_celsius{core=\"1\"}"));
+    assert!(!enabled.contains("zensmu_core_effective_clock_mhz"));
+    assert_no_duplicate_metric_headers(&enabled);
+    for resp in [
+        scrape(0x0062_0205, 8, false),
+        scrape(0x0062_1202, 8, true),
+        scrape(0x0062_0205, 6, true),
+    ] {
+        assert!(resp.contains("zensmu_ppt_watts 42.5\n"));
+        assert!(!resp.contains("{core=\""));
+    }
+    assert!(scrape(0xDEAD_BEEF, 8, true).starts_with("HTTP/1.1 503 Service Unavailable"));
+}

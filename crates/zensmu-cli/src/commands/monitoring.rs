@@ -267,7 +267,9 @@ pub struct ExportCommand {
     #[arg(long, default_value = DEFAULT_METRICS_LISTEN, value_name = "ADDR")]
     pub listen: String,
 
-    /// Omit per-core metrics and export package/socket-level metrics only
+    /// Omit per-core clock, temperature, voltage and power. These readings are available on
+    /// 16-core Granite Ridge with two full CCDs and PM table 0x00620205. Other supported
+    /// tables export package/socket-level metrics only.
     #[arg(long)]
     pub no_per_core: bool,
 
