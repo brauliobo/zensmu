@@ -42,6 +42,100 @@ fn sample_snapshot(ppt: f32, tctl: f32) -> TelemetrySnapshot {
     }
 }
 
+fn unterminated_recording(path: &Path, format: RecordFormat) -> (RecordConfig, Vec<u8>) {
+    let mut config = RecordConfig {
+        path: path.into(),
+        format,
+        append: false,
+        max_file_bytes: None,
+        ..Default::default()
+    };
+    let mut recorder = TelemetryRecorder::open(config.clone()).unwrap();
+    recorder
+        .write_sample_at(&sample_snapshot(80.0, 65.0), 1_700_000_000_000)
+        .unwrap();
+    drop(recorder);
+    let mut bytes = fs::read(path).unwrap();
+    assert_eq!(bytes.pop(), Some(b'\n'));
+    fs::write(path, &bytes).unwrap();
+    config.append = true;
+    (config, bytes)
+}
+
+#[test]
+fn append_separates_an_unterminated_final_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let pts = dir.path().join("composite.xml");
+
+    for format in [RecordFormat::Csv, RecordFormat::Jsonl] {
+        let path = dir.path().join(format!("telemetry.{}", format.extension()));
+        let (config, existing) = unterminated_recording(&path, format);
+        assert_eq!(
+            convert_jsonl_or_csv_to_pts(&path, &pts, None, None).unwrap(),
+            1
+        );
+        let mut recorder = TelemetryRecorder::open(config).unwrap();
+        recorder.flush().unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            existing,
+            "append must wait for a sample"
+        );
+
+        for timestamp in [1_700_000_001_000, 1_700_000_002_000] {
+            recorder
+                .write_sample_at(&sample_snapshot(82.0, 66.0), timestamp)
+                .unwrap();
+        }
+        recorder.flush().unwrap();
+
+        let recorded = fs::read(&path).unwrap();
+        assert!(recorded.starts_with(&existing));
+        assert_eq!(recorded[existing.len()], b'\n');
+        assert_eq!(
+            recorded.windows(2).filter(|pair| *pair == b"\n\n").count(),
+            0
+        );
+        assert_eq!(
+            recorder.stats().bytes_written,
+            (recorded.len() - existing.len()) as u64
+        );
+        assert_eq!(
+            convert_jsonl_or_csv_to_pts(&path, &pts, None, None).unwrap(),
+            3
+        );
+    }
+}
+
+#[test]
+fn append_separator_counts_towards_rotation_without_changing_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("telemetry.jsonl");
+    let backup = super::paths::rotated_path(&path, 1);
+    let pts = dir.path().join("composite.xml");
+    let (mut config, existing) = unterminated_recording(&path, RecordFormat::Jsonl);
+    let row_len = existing.len() + 1;
+    config.max_file_bytes = Some((existing.len() + row_len) as u64);
+    config.max_rotated_files = 1;
+
+    let mut recorder = TelemetryRecorder::open(config).unwrap();
+    recorder
+        .write_sample_at(&sample_snapshot(80.0, 65.0), 1_700_000_001_000)
+        .unwrap();
+    recorder.flush().unwrap();
+
+    assert_eq!(recorder.stats().rotations, 1);
+    assert_eq!(recorder.stats().bytes_written, row_len as u64);
+    assert_eq!(fs::read(&backup).unwrap(), existing);
+    let current = fs::read(&path).unwrap();
+    assert_eq!(current.len(), row_len);
+    assert_eq!(current[0], b'{');
+    assert_eq!(
+        convert_jsonl_or_csv_to_pts(&path, &pts, None, None).unwrap(),
+        1
+    );
+}
+
 #[test]
 fn csv_recording_writes_header_once_and_appends_without_duplicate_header() {
     let dir = tempfile::tempdir().unwrap();

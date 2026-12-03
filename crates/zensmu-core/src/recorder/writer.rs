@@ -9,6 +9,7 @@ use crate::safety::{map_io_err, sync_dir_best_effort, write_atomic};
 use crate::types::Codename;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Write};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 /// Default maximum in-memory samples buffered for a single PTS `composite.xml` recording.
@@ -26,6 +27,7 @@ enum RecorderBackend {
         writer: BufWriter<File>,
         current_file_bytes: u64,
         samples_since_flush: usize,
+        needs_separator: bool,
     },
     Pts {
         samples: Vec<RecordedSample>,
@@ -78,7 +80,9 @@ impl TelemetryRecorder {
         let mut opts = OpenOptions::new();
         opts.write(true).create(true);
         if config.append {
-            opts.append(true);
+            let inspect_tail = fs::metadata(&config.path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
+            opts.append(true).read(inspect_tail);
         } else {
             opts.truncate(true);
         }
@@ -86,10 +90,16 @@ impl TelemetryRecorder {
         let file = opts
             .open(&config.path)
             .map_err(|e| map_io_err(&config.path, e))?;
-        let mut current_file_bytes = file
-            .metadata()
-            .map_err(|e| map_io_err(&config.path, e))?
-            .len();
+        let metadata = file.metadata().map_err(|e| map_io_err(&config.path, e))?;
+        let mut current_file_bytes = metadata.len();
+        let mut needs_separator = false;
+        if config.append && metadata.is_file() && current_file_bytes > 0 {
+            let mut last_byte = [0];
+            file.read_exact_at(&mut last_byte, current_file_bytes - 1)
+                .map_err(|e| map_io_err(&config.path, e))?;
+            needs_separator = last_byte[0] != b'\n'
+                && !(stream_format == StreamFormat::Csv && last_byte[0] == b'\r');
+        }
 
         let mut writer = BufWriter::new(file);
         let mut bytes_written = 0u64;
@@ -112,6 +122,7 @@ impl TelemetryRecorder {
                 writer,
                 current_file_bytes,
                 samples_since_flush: 0,
+                needs_separator,
             },
             samples_written: 0,
             bytes_written,
@@ -159,6 +170,7 @@ impl TelemetryRecorder {
             RecorderBackend::Stream {
                 stream_format,
                 current_file_bytes,
+                needs_separator,
                 ..
             } => {
                 let mut line = match stream_format {
@@ -180,7 +192,7 @@ impl TelemetryRecorder {
                 };
                 line.push('\n');
 
-                let line_len = line.len() as u64;
+                let append_len = (line.len() as u64).saturating_add(u64::from(needs_separator));
                 let min_bytes_before_rotate = if stream_format == StreamFormat::Csv {
                     (CSV_HEADER.len() + 1) as u64
                 } else {
@@ -189,7 +201,7 @@ impl TelemetryRecorder {
 
                 let needs_rotate = self.config.max_file_bytes.is_some_and(|max_bytes| {
                     current_file_bytes > min_bytes_before_rotate
-                        && current_file_bytes.saturating_add(line_len) > max_bytes
+                        && current_file_bytes.saturating_add(append_len) > max_bytes
                 });
 
                 if needs_rotate {
@@ -200,12 +212,18 @@ impl TelemetryRecorder {
                     ref mut writer,
                     ref mut current_file_bytes,
                     ref mut samples_since_flush,
+                    ref mut needs_separator,
                     ..
                 } = self.backend
                 {
+                    if *needs_separator {
+                        line.insert(0, '\n');
+                    }
                     writer
                         .write_all(line.as_bytes())
                         .map_err(|e| map_io_err(&self.config.path, e))?;
+                    *needs_separator = false;
+                    let line_len = line.len() as u64;
                     self.samples_written = self.samples_written.saturating_add(1);
                     self.bytes_written = self.bytes_written.saturating_add(line_len);
                     *current_file_bytes = current_file_bytes.saturating_add(line_len);
@@ -294,6 +312,7 @@ impl TelemetryRecorder {
             writer: new_writer,
             current_file_bytes,
             samples_since_flush: 0,
+            needs_separator: false,
         };
         self.rotations = self.rotations.saturating_add(1);
         Ok(())
