@@ -925,3 +925,57 @@ fn retry_keeps_the_original_sweep_baseline_until_verified() {
     app.bench.stop_and_join().unwrap();
     assert!(app.bench.sweep_report.as_ref().unwrap().passed);
 }
+
+#[test]
+fn staged_mobile_ppt_aliases_must_agree_before_any_write() {
+    let mock = MockTransport::phoenix_apu();
+    let mut hw = detect_hardware(&mock, false).unwrap();
+    hw.codename = Codename::StrixPoint;
+    hw.capabilities = capabilities_for(hw.codename).unwrap();
+    hw.topology = CpuTopology::synthetic(1, 8, 2);
+    let mut app = App::new(100);
+    app.staged.insert(TuneParam::PboPpt, TuneValue::Int(50));
+    for (fast, agrees) in [(60, false), (50, true)] {
+        app.staged.insert(TuneParam::ApuFast, TuneValue::Int(fast));
+        let pbo = app.collect_staged_pbo_request().unwrap();
+        let apu = app.collect_staged_apu_request().unwrap();
+        let before = mock.history().len();
+        let preview = app.plan_staged_ops(
+            &mock,
+            &hw,
+            Some(-5),
+            &[],
+            None,
+            &[],
+            Some(&pbo),
+            Some(&apu),
+            false,
+        );
+        let applied = App::apply_staged_tuning(
+            &mock,
+            &hw,
+            Some(-5),
+            &[],
+            None,
+            &[],
+            Some(&pbo),
+            Some(&apu),
+            &mut Default::default(),
+            false,
+        );
+        if agrees {
+            preview.unwrap();
+            applied.unwrap();
+        } else {
+            assert!(
+                preview.is_err() && applied.is_err(),
+                "preview={preview:?}, applied={applied:?}"
+            );
+            assert_eq!(
+                mock.history().len(),
+                before,
+                "conflicting PPT aliases must be rejected before the preceding CO operation"
+            );
+        }
+    }
+}

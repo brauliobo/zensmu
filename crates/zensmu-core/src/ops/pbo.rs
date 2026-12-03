@@ -250,7 +250,7 @@ pub fn set_pbo(
         caps.set_ppt,
         "set_ppt",
         codename,
-        |v| bounds::validate_ppt_watts(v, allow_extreme),
+        |v| bounds::ppt_limits_for(hw.codename).validate("pbo.ppt_w", v, allow_extreme),
         to_milli,
         "Set PPT limit",
         "W",
@@ -329,25 +329,24 @@ pub fn set_pbo(
         let op = require_single_op(caps.set_fmax, "set_fmax", codename)?;
         bounds::validate_fmax_hard_mhz(fmax_mhz)?;
 
-        let mut current_fmax = None;
-        if !dry_run {
-            if let Some(get_fmax_op) = caps.get_fmax {
-                if let Ok(out) = send_verified(transport, hw, get_fmax_op, [0; 6]) {
-                    let cur = out[0];
-                    if cur > 0 {
-                        current_fmax = Some(cur);
-                        if !allow_extreme && fmax_mhz > cur.saturating_add(FMAX_SOFT_DELTA_MHZ) {
-                            return Err(Error::ExtremeValueBlocked {
-                                field: "pbo.fmax_mhz".into(),
-                                value: format!("{fmax_mhz} MHz"),
-                                threshold: format!(
-                                    "<= {} MHz (current {cur} + {FMAX_SOFT_DELTA_MHZ})",
-                                    cur.saturating_add(FMAX_SOFT_DELTA_MHZ)
-                                ),
-                            });
-                        }
-                    }
-                }
+        let current_fmax = if dry_run {
+            None
+        } else {
+            caps.get_fmax
+                .and_then(|get| send_verified(transport, hw, get, [0; 6]).ok())
+                .map(|out| out[0])
+                .filter(|value| (FMAX_MIN_MHZ..=FMAX_MAX_MHZ).contains(value))
+        };
+        // A preview does not read the mailbox. If a getter exists, the live
+        // write checks the actual baseline, which may allow clocks above 6200.
+        if !dry_run || caps.get_fmax.is_none() {
+            let ceiling = bounds::fmax_soft_max_mhz(current_fmax);
+            if !allow_extreme && fmax_mhz > ceiling {
+                return Err(Error::ExtremeValueBlocked {
+                    field: "pbo.fmax_mhz".into(),
+                    value: format!("{fmax_mhz} MHz"),
+                    threshold: format!("<= {ceiling} MHz"),
+                });
             }
         }
 
@@ -362,6 +361,7 @@ pub fn set_pbo(
             format!("{fmax_mhz} MHz"),
         );
         planned[index].rollback_target = Some(crate::types::RollbackTarget::Limit("pbo.fmax_mhz"));
+        planned[index].readback_unavailable = !dry_run && caps.get_fmax.is_none();
     }
 
     if dry_run || exec_ops.is_empty() {
@@ -433,6 +433,173 @@ mod tests {
             capabilities: capabilities_for(Codename::GraniteRidge).unwrap(),
         };
         (transport, hw)
+    }
+
+    #[test]
+    fn mobile_ppt_aliases_validate_the_same_firmware_limit() {
+        use crate::{
+            config::profile::Profile,
+            ops::apu::{set_apu, ApuSetRequest},
+        };
+
+        let mock = MockTransport::phoenix_apu();
+        let mut hw = mock_9700x_ctx().1;
+        hw.codename = Codename::StrixPoint;
+        hw.capabilities = capabilities_for(hw.codename).unwrap();
+        hw.driver = mock.read_info().unwrap();
+        for (watts, extreme, accepted) in [
+            (4, true, false),
+            (5, false, true),
+            (120, false, true),
+            (130, false, false),
+            (204, true, true),
+            (500, true, true),
+            (501, true, false),
+        ] {
+            let pbo = PboSetRequest {
+                ppt_w: Some(watts),
+                ..Default::default()
+            };
+            let apu = ApuSetRequest {
+                fast_w: Some(watts),
+                ..Default::default()
+            };
+            let p = set_pbo(&mock, &hw, &pbo, extreme, true);
+            let a = set_apu(&mock, &hw, &apu, extreme, true);
+            assert_eq!(p.is_ok(), accepted, "PBO PPT {watts}");
+            assert_eq!(a.is_ok(), accepted, "APU Fast PPT {watts}");
+            if let (Ok(pbo), Ok(apu)) = (p, a) {
+                assert_eq!(
+                    (pbo[0].mailbox, pbo[0].opcode, pbo[0].args),
+                    (apu[0].mailbox, apu[0].opcode, apu[0].args)
+                );
+            }
+            for field in [
+                format!("[pbo]\nppt_w={watts}"),
+                format!("[apu]\nfast_w={watts}"),
+            ] {
+                let profile = Profile::from_toml_str(&format!(
+                    "schema=1\n[target]\ncodename='strix-point'\n{field}"
+                ))
+                .unwrap();
+                assert_eq!(
+                    profile.validate_for(hw.codename, 8, extreme).is_ok(),
+                    accepted,
+                    "{field}"
+                );
+            }
+        }
+        assert!(mock.history().is_empty());
+    }
+
+    #[test]
+    fn mobile_ppt_recovery_supports_low_and_oem_baselines() {
+        use crate::{
+            config::profile::Profile,
+            session::{capture_snapshot, ConfirmationRollback},
+        };
+        let mock = MockTransport::phoenix_apu();
+        let mut hw = mock_9700x_ctx().1;
+        hw.driver = mock.read_info().unwrap();
+        hw.codename = Codename::Phoenix;
+        hw.capabilities = capabilities_for(hw.codename).unwrap();
+        let temporary = PboSetRequest {
+            ppt_w: Some(50),
+            ..Default::default()
+        };
+        for watts in [5, 204] {
+            let original = PboSetRequest {
+                ppt_w: Some(watts),
+                ..Default::default()
+            };
+            set_pbo(&mock, &hw, &original, true, false).unwrap();
+            let baseline = capture_snapshot(&mock, &hw).unwrap();
+            assert_eq!(baseline.ppt_w, Some(watts));
+            Profile::from_snapshot(&baseline)
+                .validate_for(hw.codename, hw.topology.physical_cores, true)
+                .unwrap();
+            let ops = set_pbo(&mock, &hw, &temporary, false, true).unwrap();
+            let rollback = ConfirmationRollback::plan(&hw, &baseline, &ops).unwrap();
+            set_pbo(&mock, &hw, &temporary, false, false).unwrap();
+            rollback.restore(&mock, &hw).unwrap();
+            assert_eq!(capture_snapshot(&mock, &hw).unwrap().ppt_w, Some(watts));
+        }
+    }
+
+    #[test]
+    fn getterless_fmax_uses_offline_soft_limit_and_reports_missing_readback() {
+        let (mock, mut hw) = mock_9700x_ctx();
+        hw.codename = Codename::ShimadaPeak;
+        hw.capabilities = capabilities_for(hw.codename).unwrap();
+        let set = |mhz, extreme, dry| {
+            set_pbo(
+                &mock,
+                &hw,
+                &PboSetRequest {
+                    fmax_mhz: Some(mhz),
+                    ..Default::default()
+                },
+                extreme,
+                dry,
+            )
+        };
+        for dry in [true, false] {
+            assert!(matches!(
+                set(6300, false, dry),
+                Err(Error::ExtremeValueBlocked { .. })
+            ));
+            assert!(matches!(
+                set(6501, true, dry),
+                Err(Error::OutOfBounds { .. })
+            ));
+        }
+        assert!(mock.history().is_empty());
+        let profile = crate::config::profile::Profile::from_toml_str(
+            "schema=1\n[target]\ncodename='shimada-peak'\n[pbo]\nfmax_mhz=6300",
+        )
+        .unwrap();
+        assert!(matches!(
+            crate::session::apply_profile(&mock, &hw, &profile, false, false),
+            Err(Error::ExtremeValueBlocked { .. })
+        ));
+        assert!(mock.history().is_empty());
+        assert!(set(6200, false, false).unwrap()[0].readback_unavailable);
+        assert!(set(6500, true, false).unwrap()[0].readback_unavailable);
+    }
+
+    #[test]
+    fn fmax_soft_delta_uses_only_a_valid_live_baseline() {
+        let (mock, hw) = mock_9700x_ctx();
+        let set = |mhz, extreme, dry| {
+            set_pbo(
+                &mock,
+                &hw,
+                &PboSetRequest {
+                    fmax_mhz: Some(mhz),
+                    ..Default::default()
+                },
+                extreme,
+                dry,
+            )
+        };
+        set(6200, true, false).unwrap();
+        let count = mock.history().len();
+        set(6350, false, true).unwrap();
+        assert_eq!(mock.history().len(), count);
+        assert!(!set(6350, false, false).unwrap()[0].readback_unavailable);
+        let setter = hw.capabilities.set_fmax.unwrap();
+        mock.send_command(setter.mailbox, setter.opcode, [9999, 0, 0, 0, 0, 0], None)
+            .unwrap();
+        assert!(matches!(
+            set(6300, false, false),
+            Err(Error::ExtremeValueBlocked { .. })
+        ));
+        let getter = hw.capabilities.get_fmax.unwrap();
+        mock.set_reject_opcode(getter.opcode, SmuStatus::Failed);
+        assert!(matches!(
+            set(6300, false, false),
+            Err(Error::ExtremeValueBlocked { .. })
+        ));
     }
 
     #[test]

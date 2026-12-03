@@ -2,9 +2,9 @@ use super::{Profile, PROFILE_SCHEMA_VERSION};
 use crate::error::{Error, Result, NO_VERIFIED_CAPABILITY_PROFILE};
 use crate::hw::profiles::capabilities_for;
 use crate::safety::bounds::{
-    validate_apu_fast_watts, validate_apu_soc_edc_amps, validate_apu_soc_tdc_amps,
+    ppt_limits_for, validate_apu_fast_watts, validate_apu_soc_edc_amps, validate_apu_soc_tdc_amps,
     validate_apu_time_secs, validate_apu_watts, validate_co_margin, validate_edc_amps,
-    validate_fmax_mhz, validate_igpu_co_margin, validate_pbo_scalar_checked, validate_ppt_watts,
+    validate_fmax_mhz, validate_igpu_co_margin, validate_pbo_scalar_checked,
     validate_shaper_margin, validate_skin_temp_celsius, validate_tctl_celsius_for,
     validate_tdc_amps,
 };
@@ -46,16 +46,11 @@ impl Profile {
             detail: NO_VERIFIED_CAPABILITY_PROFILE.into(),
         })?;
 
-        if let (Some(ppt), Some(fast)) = (
+        crate::safety::bounds::validate_ppt_aliases(
+            codename,
             self.pbo.as_ref().and_then(|pbo| pbo.ppt_w),
             self.apu.as_ref().and_then(|apu| apu.fast_w),
-        ) {
-            if codename.is_apu() && ppt != fast {
-                return Err(Error::InvalidInput(
-                    "pbo.ppt_w and apu.fast_w must agree on an APU".into(),
-                ));
-            }
-        }
+        )?;
 
         if let Some(co) = &self.curve_optimizer {
             let has_any_co = co.all.is_some() || !co.per_core.is_empty() || co.igpu.is_some();
@@ -132,7 +127,7 @@ impl Profile {
         if let Some(pbo) = &self.pbo {
             if let Some(ppt) = pbo.ppt_w {
                 require_cap(caps.set_ppt.is_some(), "pbo_ppt", codename)?;
-                validate_ppt_watts(ppt, allow_extreme)?;
+                ppt_limits_for(codename).validate("pbo.ppt_w", ppt, allow_extreme)?;
             }
             if let Some(tdc) = pbo.tdc_a {
                 require_cap(caps.set_tdc.is_some(), "pbo_tdc", codename)?;

@@ -154,6 +154,11 @@ impl App {
             ("Set dGPU skin", TuneParam::ApuDgpuSkinTemp, " C"),
         ];
 
+        zensmu_core::safety::bounds::validate_ppt_aliases(
+            hw.codename,
+            pbo_req.and_then(|req| req.ppt_w),
+            apu_req.and_then(|req| req.fast_w),
+        )?;
         let mut ops = Vec::new();
         if let Some(m) = co_all {
             let mut v = co::set_co_all(transport, hw, m, allow_extreme, true)?;
@@ -243,7 +248,7 @@ impl App {
         if let Some(fmax) = pbo_req.as_ref().and_then(|r| r.fmax_mhz) {
             if !self.allow_extreme {
                 if let Some(cur) = self.pbo_state.as_loaded().and_then(|p| p.fmax_mhz) {
-                    let ceiling = cur.saturating_add(pbo::FMAX_SOFT_DELTA_MHZ);
+                    let ceiling = zensmu_core::safety::bounds::fmax_soft_max_mhz(Some(cur));
                     if fmax > ceiling {
                         self.set_flash_kind(
                             format!(

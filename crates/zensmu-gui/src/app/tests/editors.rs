@@ -222,7 +222,7 @@ fn pbo_editor_respects_dirty_flags_clamps_full_bounds_and_resyncs() {
     assert_eq!(pbo.tctl_c, 95);
 
     let caps = capabilities_for(Codename::GraniteRidge).unwrap();
-    assert!(pbo.has_any_extreme_for(&caps)); // TDC 480 > 180 soft max
+    assert!(pbo.has_any_extreme_for(&caps, None)); // TDC 480 > 180 soft max
 
     // Status sync respects dirty when force=false, overwrites when force=true.
     let status = PboStatus {
@@ -256,7 +256,7 @@ fn pbo_editor_respects_dirty_flags_clamps_full_bounds_and_resyncs() {
     assert_eq!(cez_pbo.tctl_c, 100);
     let cez_caps = capabilities_for(Codename::Cezanne).unwrap();
     assert_eq!(cez_pbo.build_request_for(&cez_caps).tctl_c, Some(100));
-    assert!(cez_pbo.has_any_extreme_for(&cez_caps));
+    assert!(cez_pbo.has_any_extreme_for(&cez_caps, None));
 }
 
 #[test]

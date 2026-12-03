@@ -14,10 +14,10 @@ use crate::views::widgets::{
 use apu::render_apu_dptc_card;
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::ops::pbo::{
-    tctl_max_c_for, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ, FMAX_MIN_MHZ, PPT_MAX_W,
-    PPT_MIN_W, PPT_SOFT_MAX_W, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MIN_C,
-    TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
+    tctl_max_c_for, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ, FMAX_MIN_MHZ, SCALAR_MAX,
+    SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MIN_C, TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
 };
+use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
 
 const BOARD_CAP_DISCLAIMER: &str = "Motherboard BIOS/VRM firmware may cap PPT/TDC/EDC unless BIOS PBO Limits are set to Manual/Motherboard.";
 
@@ -38,6 +38,8 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
     let fused = app.pbo_status.as_ref().map(|s| s.fused.clone());
     let telem = app.latest_telemetry.clone();
     let caps = &hw.capabilities;
+    let ppt = ppt_limits_for(hw.codename);
+    let current_fmax = app.pbo_status.as_ref().and_then(|status| status.fmax_mhz);
     let board_summary = format_board_summary(&app.board_info);
     let ppt_cap = app.board_caps.get("pbo.ppt_w").copied();
     let tdc_cap = app.board_caps.get("pbo.tdc_a").copied();
@@ -130,7 +132,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         enabled: &mut app.pbo_editor.ppt_enabled,
                         value: &mut app.pbo_editor.ppt_w,
                         dirty: Some(&mut app.pbo_editor.ppt_dirty),
-                        range: PPT_MIN_W..=PPT_MAX_W,
+                        range: ppt.min_w..=ppt.max_w,
                         step_by: None,
                         suffix: " W",
                         live_display: opt_f32(ppt_live, "W"),
@@ -139,7 +141,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                             fused_soft_note(
                                 fused.as_ref().and_then(|f| f.ppt_w),
                                 "Fused",
-                                PPT_SOFT_MAX_W,
+                                ppt.soft_max_w,
                                 "W",
                             )
                         } else {
@@ -302,7 +304,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         live_display: fmax_live,
                         live_is_muted: false,
                         note: if fmax_supported {
-                            "Soft delta ≤ +200 MHz above current".into()
+                            format!("Soft ceiling {} MHz", fmax_soft_max_mhz(current_fmax))
                         } else {
                             capability_disabled_hint(caps.get_fmax.is_some()).into()
                         },
@@ -320,7 +322,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
         );
         ui.checkbox(&mut app.pbo_editor.allow_extreme, extreme_label);
 
-        if app.pbo_editor.has_any_extreme_for(caps) && !app.pbo_editor.allow_extreme {
+        if app.pbo_editor.has_any_extreme_for(caps,current_fmax) && !app.pbo_editor.allow_extreme {
             render_extreme_warning(
                 ui,
                 "One or more enabled PBO values exceed conservative soft limits; enable 'Allow Extreme' to override.",

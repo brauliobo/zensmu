@@ -137,6 +137,11 @@ impl App {
         limits: &mut LimitScope,
         allow_extreme: bool,
     ) -> zensmu_core::Result<Vec<PlannedOp>> {
+        zensmu_core::safety::bounds::validate_ppt_aliases(
+            hw.codename,
+            pbo.and_then(|req| req.ppt_w),
+            apu.and_then(|req| req.fast_w),
+        )?;
         let mut applied = Vec::new();
         if let Some(m) = co_all {
             applied.extend(co::set_co_all(transport, hw, m, allow_extreme, false)?);

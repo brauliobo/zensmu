@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Cell;
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::{apu, co, pbo, shaper};
+use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
 use zensmu_core::types::ApuPowerMode;
 
 pub(super) fn format_tune_param_label(param: TuneParam, hw: &HardwareContext) -> String {
@@ -141,7 +142,8 @@ pub(super) fn param_base_bounds_summary(
             true,
         ),
         TuneParam::PboPpt => {
-            format_limit_range(pbo::PPT_MIN_W, pbo::PPT_MAX_W, pbo::PPT_SOFT_MAX_W, "W")
+            let ppt = ppt_limits_for(hw.codename);
+            format_limit_range(ppt.min_w, ppt.max_w, ppt.soft_max_w, "W")
         }
         TuneParam::PboTdc => {
             format_limit_range(pbo::TDC_MIN_A, pbo::TDC_MAX_A, pbo::TDC_SOFT_MAX_A, "A")
@@ -163,18 +165,12 @@ pub(super) fn param_base_bounds_summary(
             pbo::SCALAR_MAX,
             pbo::SCALAR_SOFT_MAX
         ),
-        TuneParam::PboFmax => {
-            if let Some(cur) = app.pbo_state.as_loaded().and_then(|p| p.fmax_mhz) {
-                format!(
-                    "{}..={} MHz (soft <= {})",
-                    pbo::FMAX_MIN_MHZ,
-                    pbo::FMAX_MAX_MHZ,
-                    cur.saturating_add(pbo::FMAX_SOFT_DELTA_MHZ)
-                )
-            } else {
-                format!("{}..={} MHz", pbo::FMAX_MIN_MHZ, pbo::FMAX_MAX_MHZ)
-            }
-        }
+        TuneParam::PboFmax => format_limit_range(
+            pbo::FMAX_MIN_MHZ,
+            pbo::FMAX_MAX_MHZ,
+            fmax_soft_max_mhz(app.pbo_state.as_loaded().and_then(|p| p.fmax_mhz)),
+            "MHz",
+        ),
         TuneParam::ApuStapm | TuneParam::ApuSlow | TuneParam::ApuApuSlow => format_limit_range(
             apu::APU_POWER_MIN_W,
             apu::APU_POWER_MAX_W,

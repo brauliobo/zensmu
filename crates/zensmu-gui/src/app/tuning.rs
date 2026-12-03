@@ -11,10 +11,11 @@ use zensmu_core::ops::apu::{
 };
 use zensmu_core::ops::pbo::{
     tctl_max_c_for, PboSetRequest, PboStatus, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ,
-    FMAX_MIN_MHZ, PPT_MAX_W, PPT_MIN_W, PPT_SOFT_MAX_W, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX,
-    TCTL_MIN_C, TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
+    FMAX_MIN_MHZ, SCALAR_MAX, SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MIN_C, TCTL_SOFT_MAX_C, TDC_MAX_A,
+    TDC_MIN_A, TDC_SOFT_MAX_A,
 };
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
+use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
 use zensmu_core::types::{ApuPowerMode, CurveShaperState};
 
 /// Editable Curve Optimizer UI state.
@@ -101,12 +102,13 @@ impl Default for PboEditorState {
 impl PboEditorState {
     /// Sync live hardware PBO limits from a PM table telemetry snapshot into non-dirty slider fields.
     pub fn sync_from_telemetry(&mut self, snap: &TelemetrySnapshot) {
+        let ppt = ppt_limits_for(snap.codename);
         sync_u32_limit(
             &mut self.ppt_w,
             self.ppt_dirty,
             snap.ppt_limit_w,
-            PPT_MIN_W,
-            PPT_MAX_W,
+            ppt.min_w,
+            ppt.max_w,
         );
         sync_u32_limit(
             &mut self.tdc_a,
@@ -187,9 +189,13 @@ impl PboEditorState {
     }
 
     /// Returns true if any enabled PBO field exceeds its conservative soft ceiling.
-    pub fn has_any_extreme_for(&self, caps: &CpuCapabilities) -> bool {
+    pub fn has_any_extreme_for(&self, caps: &CpuCapabilities, current_fmax: Option<u32>) -> bool {
         let req = self.build_request_for(caps);
-        req.ppt_w.is_some_and(|v| v > PPT_SOFT_MAX_W)
+        req.ppt_w
+            .is_some_and(|v| v > ppt_limits_for(caps.codename).soft_max_w)
+            || req
+                .fmax_mhz
+                .is_some_and(|v| v > fmax_soft_max_mhz(current_fmax))
             || req.tdc_a.is_some_and(|v| v > TDC_SOFT_MAX_A)
             || req.edc_a.is_some_and(|v| v > EDC_SOFT_MAX_A)
             || req.tctl_c.is_some_and(|v| v > TCTL_SOFT_MAX_C)

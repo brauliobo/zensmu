@@ -8,6 +8,7 @@ use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::pbo::{self, FusedLimits};
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::ops::{apu, co, shaper};
+use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
 use zensmu_core::types::{ApuPowerMode, FreqTier, TempBand};
 
 impl App {
@@ -303,7 +304,10 @@ impl App {
             TuneParam::Shaper { .. } => {
                 (i32::from(shaper::SHAPER_MIN), i32::from(shaper::SHAPER_MAX))
             }
-            TuneParam::PboPpt => (pbo::PPT_MIN_W as i32, pbo::PPT_MAX_W as i32),
+            TuneParam::PboPpt => {
+                let ppt = ppt_limits_for(hw.codename);
+                (ppt.min_w as i32, ppt.max_w as i32)
+            }
             TuneParam::PboTdc => (pbo::TDC_MIN_A as i32, pbo::TDC_MAX_A as i32),
             TuneParam::PboEdc => (pbo::EDC_MIN_A as i32, pbo::EDC_MAX_A as i32),
             TuneParam::PboTctl => (
@@ -368,16 +372,14 @@ impl App {
             }
             TuneParam::CoIgpu => v < co::IGPU_CO_SOFT_MIN,
             TuneParam::Shaper { .. } => v < i32::from(shaper::SHAPER_SOFT_MIN),
-            TuneParam::PboPpt => v > pbo::PPT_SOFT_MAX_W as i32,
+            TuneParam::PboPpt => v > ppt_limits_for(hw.codename).soft_max_w as i32,
             TuneParam::PboTdc => v > pbo::TDC_SOFT_MAX_A as i32,
             TuneParam::PboEdc => v > pbo::EDC_SOFT_MAX_A as i32,
             TuneParam::PboTctl => v > pbo::TCTL_SOFT_MAX_C as i32,
             TuneParam::PboScalar => v > pbo::SCALAR_SOFT_MAX as i32,
-            TuneParam::PboFmax => self
-                .pbo_state
-                .as_loaded()
-                .and_then(|p| p.fmax_mhz)
-                .is_some_and(|cur| v > (cur.saturating_add(pbo::FMAX_SOFT_DELTA_MHZ)) as i32),
+            TuneParam::PboFmax => {
+                v > fmax_soft_max_mhz(self.pbo_state.as_loaded().and_then(|p| p.fmax_mhz)) as i32
+            }
             TuneParam::ApuStapm | TuneParam::ApuSlow | TuneParam::ApuApuSlow => {
                 v > apu::APU_POWER_SOFT_MAX_W as i32
             }

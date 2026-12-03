@@ -56,6 +56,57 @@ pub const APU_POWER_MAX_W: u32 = 500;
 pub const APU_POWER_SOFT_MAX_W: u32 = 100;
 pub const APU_FAST_POWER_SOFT_MAX_W: u32 = 120;
 
+/// Fast PPT and PBO PPT address the same register on an APU.
+#[derive(Clone, Copy, Debug)]
+pub struct PptLimits {
+    pub min_w: u32,
+    pub max_w: u32,
+    pub soft_max_w: u32,
+}
+
+const DESKTOP_PPT: PptLimits = PptLimits {
+    min_w: PPT_MIN_W,
+    max_w: PPT_MAX_W,
+    soft_max_w: PPT_SOFT_MAX_W,
+};
+const APU_FAST_PPT: PptLimits = PptLimits {
+    min_w: APU_POWER_MIN_W,
+    max_w: APU_POWER_MAX_W,
+    soft_max_w: APU_FAST_POWER_SOFT_MAX_W,
+};
+
+pub fn ppt_limits_for(codename: Codename) -> PptLimits {
+    if codename.is_apu() {
+        APU_FAST_PPT
+    } else {
+        DESKTOP_PPT
+    }
+}
+
+/// A batch can specify both names for Fast PPT only if they request the same limit.
+pub fn validate_ppt_aliases(codename: Codename, ppt: Option<u32>, fast: Option<u32>) -> Result<()> {
+    if codename.is_apu() && matches!((ppt, fast), (Some(ppt), Some(fast)) if ppt != fast) {
+        return Err(Error::InvalidInput(
+            "pbo.ppt_w and apu.fast_w must agree on an APU".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl PptLimits {
+    pub fn validate(self, field: &str, watts: u32, allow_extreme: bool) -> Result<()> {
+        validate_u32_with_soft_max(
+            field,
+            watts,
+            self.min_w,
+            self.max_w,
+            self.soft_max_w,
+            "W",
+            allow_extreme,
+        )
+    }
+}
+
 pub const APU_TIME_MIN_S: u32 = 1;
 pub const APU_TIME_MAX_S: u32 = 600;
 
@@ -553,15 +604,7 @@ pub fn validate_shaper_margin(field: &str, margin: i32, allow_extreme: bool) -> 
 
 /// Validate PBO Package Power Tracking (PPT) limit in watts.
 pub fn validate_ppt_watts(watts: u32, allow_extreme: bool) -> Result<()> {
-    validate_u32_with_soft_max(
-        "pbo.ppt_w",
-        watts,
-        PPT_MIN_W,
-        PPT_MAX_W,
-        PPT_SOFT_MAX_W,
-        "W",
-        allow_extreme,
-    )
+    DESKTOP_PPT.validate("pbo.ppt_w", watts, allow_extreme)
 }
 
 /// Validate PBO Thermal Design Current (TDC) limit in amps.
@@ -651,6 +694,16 @@ pub fn validate_pbo_scalar_checked(scalar: u32, allow_extreme: bool) -> Result<(
     )
 }
 
+/// A live Fmax baseline permits a +200 MHz increase. Use the offline soft
+/// ceiling if the baseline is absent or outside the supported clock range.
+pub fn fmax_soft_max_mhz(current: Option<u32>) -> u32 {
+    current
+        .filter(|value| (FMAX_MIN_MHZ..=FMAX_MAX_MHZ).contains(value))
+        .map_or(FMAX_SOFT_MAX_MHZ, |value| {
+            (value + FMAX_SOFT_DELTA_MHZ).min(FMAX_MAX_MHZ)
+        })
+}
+
 /// Validate Fmax boost clock ceiling in MHz (hard range `2000..=6500` + offline soft ceiling `6200`).
 pub fn validate_fmax_mhz(mhz: u32, allow_extreme: bool) -> Result<()> {
     validate_u32_with_soft_max(
@@ -685,15 +738,7 @@ pub fn validate_apu_watts(field: &str, watts: u32, allow_extreme: bool) -> Resul
 
 /// Validate an APU Fast PPT power limit in watts (soft ceiling `120W`, hard ceiling `500W`).
 pub fn validate_apu_fast_watts(field: &str, watts: u32, allow_extreme: bool) -> Result<()> {
-    validate_u32_with_soft_max(
-        field,
-        watts,
-        APU_POWER_MIN_W,
-        APU_POWER_MAX_W,
-        APU_FAST_POWER_SOFT_MAX_W,
-        "W",
-        allow_extreme,
-    )
+    APU_FAST_PPT.validate(field, watts, allow_extreme)
 }
 
 /// Validate an APU STAPM/Slow time constant in seconds (`1..=600s`).
