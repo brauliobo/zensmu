@@ -7,6 +7,7 @@ pub mod snapshot;
 use crate::error::{Error, Result};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -98,37 +99,32 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Atomically create `target` ONLY if it does not already exist.
 ///
-/// Uses POSIX `hard_link` for race-free create-if-absent, falling back to `rename`
-/// if the filesystem does not support hard links. Always cleans up its temp file.
+/// Syncs a temporary sibling before publishing with a no-overwrite operation.
+/// Returns an error if the filesystem cannot publish without overwriting.
 /// Returns `Ok(true)` if created, or `Ok(false)` if `target` already existed.
 pub(crate) fn write_atomic_create_new(target: &Path, bytes: &[u8]) -> Result<bool> {
     if target.exists() {
         return Ok(false);
     }
 
-    let (parent, tmp_path) = write_temp_sibling(target, bytes)?;
-    match fs::hard_link(&tmp_path, target) {
-        Ok(()) => {
-            let _ = fs::remove_file(&tmp_path);
-            sync_dir_best_effort(&parent);
+    let parent = parent_dir(target);
+    fs::create_dir_all(parent).map_err(|e| map_io_err(parent, e))?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".zensmu-")
+        .permissions(fs::Permissions::from_mode(0o666))
+        .tempfile_in(parent)
+        .map_err(|e| map_io_err(parent, e))?;
+    temporary
+        .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|e| map_io_err(temporary.path(), e))?;
+    match temporary.persist_noclobber(target) {
+        Ok(_) => {
+            sync_dir_best_effort(parent);
             Ok(true)
         }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&tmp_path);
-            Ok(false)
-        }
-        Err(_) => {
-            if target.exists() {
-                let _ = fs::remove_file(&tmp_path);
-                return Ok(false);
-            }
-            fs::rename(&tmp_path, target).map_err(|e| {
-                let _ = fs::remove_file(&tmp_path);
-                map_io_err(target, e)
-            })?;
-            sync_dir_best_effort(&parent);
-            Ok(true)
-        }
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(map_io_err(target, e.error)),
     }
 }
 
@@ -144,5 +140,36 @@ pub(crate) fn remove_file_if_exists(path: &Path) -> Result<bool> {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(map_io_err(path, e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Barrier, thread};
+
+    #[test]
+    fn concurrent_create_new_keeps_one_complete_file_with_normal_permissions() {
+        let fixture = tempfile::tempdir().unwrap();
+        let target = &fixture.path().join("baseline.json");
+        let barrier = &Barrier::new(2);
+        let payloads = [b"first save".as_slice(), b"second save".as_slice()];
+        let winners = thread::scope(|scope| {
+            let attempts = payloads.map(|payload| {
+                scope.spawn(move || {
+                    barrier.wait();
+                    write_atomic_create_new(target, payload).unwrap()
+                })
+            });
+            attempts.map(|attempt| attempt.join().unwrap())
+        });
+        assert_ne!(winners[0], winners[1]);
+        assert_eq!(fs::read(target).unwrap(), payloads[usize::from(winners[1])]);
+        assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+
+        let regular = fixture.path().join("ordinary.json");
+        fs::write(&regular, b"comparison").unwrap();
+        let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(target.as_path()), mode(regular.as_path()));
     }
 }
