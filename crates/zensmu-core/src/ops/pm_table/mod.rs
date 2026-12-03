@@ -351,19 +351,38 @@ pub fn read_telemetry(
 
 /// Dump raw PM table bytes to `out_path` (for offline reverse-engineering / bug reports).
 ///
-/// Refuses tables exceeding the driver's safe sysfs limit before writing.
+/// Checks the payload against the driver's safe sysfs limit and any positive
+/// reported size before opening the output.
 pub fn dump_raw_pm_table(transport: &dyn SmuTransport, out_path: &Path) -> Result<usize> {
     let info = transport.read_info()?;
     let max_size = crate::hw::identity::max_safe_pm_table_size_for(&info.drv_version);
-    if let Some(sz) = info.pm_table_size {
-        if sz > max_size {
-            return Err(Error::PmTableTooLarge { size: sz });
-        }
+    let expected_size = info.pm_table_size.unwrap_or_default();
+    if expected_size > max_size {
+        return Err(Error::PmTableTooLarge {
+            size: expected_size,
+        });
     }
     let raw = transport.read_pm_table()?;
-    if raw.len() > max_size {
-        return Err(Error::PmTableTooLarge { size: raw.len() });
+    let size = raw.len();
+    if size > max_size {
+        return Err(Error::PmTableTooLarge { size });
+    }
+    if size == 0 || (expected_size != 0 && size != expected_size) {
+        let kind = if size <= expected_size {
+            std::io::ErrorKind::UnexpectedEof
+        } else {
+            std::io::ErrorKind::InvalidData
+        };
+        let detail = if expected_size == 0 {
+            "PM table returned no bytes".into()
+        } else {
+            format!("expected {expected_size} bytes, got {size}")
+        };
+        return Err(map_io_err(
+            Path::new("pm_table"),
+            std::io::Error::new(kind, detail),
+        ));
     }
     std::fs::write(out_path, &raw).map_err(|source| map_io_err(out_path, source))?;
-    Ok(raw.len())
+    Ok(size)
 }

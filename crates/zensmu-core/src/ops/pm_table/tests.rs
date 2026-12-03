@@ -761,6 +761,77 @@ fn dump_raw_pm_table_writes_file() {
 }
 
 #[test]
+fn dump_raw_pm_table_keeps_previous_file_on_a_size_mismatch() {
+    use std::{fs, io::ErrorKind};
+
+    let transport = MockTransport::granite_ridge_9700x();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("pm_table.bin");
+    dump_raw_pm_table(&transport, &out).unwrap();
+    let previous = fs::read(&out).unwrap();
+    let expected = previous.len();
+    for (size, kind) in [
+        (expected - 1, ErrorKind::UnexpectedEof),
+        (0, ErrorKind::UnexpectedEof),
+        (expected + 1, ErrorKind::InvalidData),
+    ] {
+        transport.set_pm_table(vec![0x2a; size]);
+        let error = dump_raw_pm_table(&transport, &out).unwrap_err();
+        assert!(matches!(error, Error::Io { source, .. } if source.kind() == kind));
+        assert_eq!(fs::read(&out).unwrap(), previous);
+    }
+}
+
+#[test]
+fn dump_raw_pm_table_preserves_unknown_layouts_and_output_aliases() {
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+    };
+
+    let mut transport = MockTransport::granite_ridge_9700x();
+    transport.info.pm_table_version = Some(0xdead_beef);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("pm_table.bin");
+    let alias = dir.path().join("alias.bin");
+    fs::write(&out, b"previous").unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&out, &alias).unwrap();
+
+    for reported in [Some(17), Some(0), None] {
+        let raw = vec![0x2a; 17];
+        transport.info.pm_table_size = reported;
+        transport.set_pm_table(raw.clone());
+        assert_eq!(dump_raw_pm_table(&transport, &alias).unwrap(), raw.len());
+        assert_eq!(fs::read(&out).unwrap(), raw);
+    }
+    assert!(fs::symlink_metadata(&alias)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn dump_raw_pm_table_reports_output_write_errors() {
+    use std::fs;
+
+    let transport = MockTransport::granite_ridge_9700x();
+    let directory_sink = tempfile::tempdir().unwrap();
+    let previous = directory_sink.path().join("kept");
+    fs::write(&previous, b"previous").unwrap();
+
+    let error = dump_raw_pm_table(&transport, directory_sink.path()).unwrap_err();
+    assert!(
+        matches!(error, Error::Io { source, .. } if source.raw_os_error() == Some(libc::EISDIR))
+    );
+    assert_eq!(fs::read(previous).unwrap(), b"previous");
+}
+
+#[test]
 fn idle_vermeer_floors_edc_at_tdc() {
     let mut raw = vec![0; 0x8f0];
     write_f32(&mut raw, 0x00c, 12.0);
