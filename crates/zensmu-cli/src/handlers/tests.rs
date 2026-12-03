@@ -567,3 +567,37 @@ impl SmuTransport for LimitFaults {
         self.backend.read_smn(addr)
     }
 }
+
+#[test]
+fn closed_confirmation_pipe_uses_any_final_answer_or_rejects_immediately() {
+    use super::mutation::{poll_confirmation, ConfirmOutcome};
+    use std::io::{pipe, Write};
+
+    for (answer, expected) in [
+        ("", ConfirmOutcome::InputUnavailable),
+        ("\n", ConfirmOutcome::Confirmed),
+        ("y\n", ConfirmOutcome::Confirmed),
+        ("YES", ConfirmOutcome::Confirmed),
+        ("n\n", ConfirmOutcome::Rejected),
+    ] {
+        let (mut reader, mut writer) = pipe().unwrap();
+        writer.write_all(answer.as_bytes()).unwrap();
+        drop(writer);
+        assert_eq!(poll_confirmation(&mut reader), Some(expected), "{answer:?}");
+    }
+}
+
+#[test]
+fn interrupted_confirmation_input_retries_but_fatal_io_errors_roll_back() {
+    use super::mutation::ConfirmOutcome;
+
+    for (errno, expected) in [
+        (libc::EINTR, None),
+        (libc::EIO, Some(ConfirmOutcome::InputUnavailable)),
+    ] {
+        assert_eq!(
+            ConfirmOutcome::from_input_error(std::io::Error::from_raw_os_error(errno)),
+            expected
+        );
+    }
+}

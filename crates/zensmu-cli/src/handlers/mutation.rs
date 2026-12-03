@@ -5,6 +5,7 @@ use super::{state_dir, CliOutcome};
 use crate::commands::Cli;
 use crate::output::{print_json, print_mutation, print_planned_ops, MutationOutput};
 use std::io::{self, IsTerminal, Read, Write};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use zensmu_core::error::{Error, Result};
@@ -242,6 +243,7 @@ pub(super) fn confirm_before_write(cli: &Cli, planned: &[PlannedOp], action: &st
 pub(super) enum ConfirmOutcome {
     Confirmed,
     Rejected,
+    InputUnavailable,
     TimedOut,
     Interrupted,
 }
@@ -251,10 +253,51 @@ impl ConfirmOutcome {
         match self {
             Self::Confirmed => None,
             Self::Rejected => Some("rejected by user"),
+            Self::InputUnavailable => Some("confirmation input unavailable"),
             Self::TimedOut => Some("confirmation timed out"),
             Self::Interrupted => Some("interrupted (Ctrl-C)"),
         }
     }
+
+    pub(super) fn from_input_error(error: io::Error) -> Option<Self> {
+        (error.kind() != io::ErrorKind::Interrupted).then_some(Self::InputUnavailable)
+    }
+}
+
+pub(super) fn poll_confirmation(input: &mut (impl AsRawFd + Read)) -> Option<ConfirmOutcome> {
+    let mut pfd = libc::pollfd {
+        fd: input.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
+    if rc < 0 {
+        return ConfirmOutcome::from_input_error(io::Error::last_os_error());
+    }
+    // A closing pipe can still hold the user's answer (POLLIN | POLLHUP).
+    if pfd.revents & libc::POLLIN == 0 {
+        return (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0)
+            .then_some(ConfirmOutcome::InputUnavailable);
+    }
+
+    let mut buf = [0u8; 64];
+    let n = match input.read(&mut buf) {
+        Ok(0) => return Some(ConfirmOutcome::InputUnavailable),
+        Ok(n) => n,
+        Err(error) => return ConfirmOutcome::from_input_error(error),
+    };
+    let input = String::from_utf8_lossy(&buf[..n]);
+    let trimmed = input.trim();
+    Some(
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("y")
+            || trimmed.eq_ignore_ascii_case("yes")
+        {
+            ConfirmOutcome::Confirmed
+        } else {
+            ConfirmOutcome::Rejected
+        },
+    )
 }
 
 pub(super) fn wait_for_confirmation_or_rollback(
@@ -299,28 +342,8 @@ pub(super) fn wait_for_confirmation_or_rollback(
             last_shown = rem_secs;
         }
 
-        let mut pfd = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
-        if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
-            let mut buf = [0u8; 64];
-            let n = io::stdin().read(&mut buf).unwrap_or(0);
-            if n == 0 {
-                break ConfirmOutcome::Rejected;
-            }
-            let input = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
-            let trimmed = input.trim();
-            if trimmed.is_empty()
-                || trimmed.eq_ignore_ascii_case("y")
-                || trimmed.eq_ignore_ascii_case("yes")
-            {
-                break ConfirmOutcome::Confirmed;
-            } else {
-                break ConfirmOutcome::Rejected;
-            }
+        if let Some(decision) = poll_confirmation(&mut io::stdin()) {
+            break decision;
         }
     };
 
