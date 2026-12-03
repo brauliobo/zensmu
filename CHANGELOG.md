@@ -2,6 +2,13 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.8.2] - 2026-12-03
+- Added hardware-verified PM table telemetry decoding for 12-CCD Zen 5 Threadripper PRO 9995WX (`Shimada Peak`, `0x0073_0C04`, `0x23A4` = 9,124 bytes: PPT, core rail 0 TDC, Tctl limit & die temperature at `0x05C`, `FCLK`/`UCLK`/`MCLK`, `VDDCR_SOC`, `VDDCR_MISC`, and `CLDO_VDDP`, leaving untested EDC and non-VDDG slots `None`, #23).
+- Exported verified per-core Prometheus metrics (clock, temperature, voltage, power) in `zensmu export` for 16-core 2-CCD Granite Ridge (`0x0062_0205`, #35).
+- Unified mobile APU `pbo.ppt_w` and `apu.fast_w` validation/bounds (`5..=500 W`, soft `120 W`) and conflict checks across core, TUI, and GUI, and applied the `6200 MHz` offline soft ceiling + `readback_unavailable` flag for getterless `set_fmax` platforms such as Shimada Peak (#31).
+- Hardened confirmation, rollback, and boot-guard safety: honored `--boot-guard --settle-secs` after `--confirm-within` confirmation (#28), rolled back immediately when confirmation stdin closes (`POLLHUP`/`EIO`, #29), preserved the original TUI `last-state.json` rollback target across retries (#26), wrote `modules-load.d` before saving `active.toml` (#27), and replaced `write_atomic_create_new` with `tempfile::Builder::persist_noclobber` (#25).
+- Hardened telemetry recording & raw PM dumps: separated unterminated CSV/JSONL lines cleanly on `--append` with accurate rotation accounting (#32) and validated raw PM table sizes before overwriting dump files (#33).
+
 ## [v0.8.1] - 2026-12-02
 - Added verified RSMU-only Curve Optimizer (`0xA3`/`0x06`/`0x07`) and PBO/status opcodes for Zen 5 Threadripper / Threadripper PRO 9000WX (`Shimada Peak`, 12-CCD / 96-core addressing verified, without inheriting `zen5_desktop()` so `RSMU 0xA6` stays `GetLN2Mode`, #23).
 - Raised hard APU power ceiling (`APU_POWER_MAX_W`) from `150 W` to `500 W` so OEM EC-governed mobile profiles (e.g. Ryzen 9 6900HX factory `STAPM=204 W`, `Slow=170 W`) validate cleanly in live snapshots, rollbacks, and `zensmu persist save`, while preserving conservative `100 W`/`120 W` interactive soft limits (#24).
