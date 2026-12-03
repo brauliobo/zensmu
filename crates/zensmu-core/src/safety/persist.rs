@@ -186,9 +186,8 @@ pub fn persist_profile(
     allow_extreme: bool,
 ) -> Result<()> {
     profile.validate_for(host_codename, host_physical_cores, allow_extreme)?;
-    profile.save(&paths.active_profile)?;
     ensure_modules_load_conf(&paths.modules_load)?;
-    Ok(())
+    profile.save(&paths.active_profile)
 }
 
 /// Validate that the active boot profile exists and passes validation for this CPU
@@ -449,6 +448,23 @@ mod tests {
         let status = read_persist_status(&paths, None, None);
         assert_eq!(status.active_profile_valid, Some(false));
         assert!(status.active_profile_error.unwrap().contains("schema"));
+    }
+
+    #[test]
+    fn autoload_failure_keeps_the_previous_boot_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PersistPaths {
+            active_profile: dir.path().join("active.toml"),
+            modules_load: dir.path().join("modules-load.conf"),
+            ..PersistPaths::default()
+        };
+        let old = "schema = 1\n[target]\ncodename = 'granite-ridge'\n[pbo]\ntctl_c = 80\n";
+        fs::write(&paths.active_profile, old).unwrap();
+        fs::create_dir(&paths.modules_load).unwrap();
+        let updated = Profile::from_toml_str(&old.replace("80", "85")).unwrap();
+
+        assert!(persist_profile(&paths, &updated, Codename::GraniteRidge, 8, false).is_err());
+        assert_eq!(fs::read_to_string(&paths.active_profile).unwrap(), old);
     }
 
     #[test]
