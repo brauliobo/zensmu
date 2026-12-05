@@ -1,5 +1,6 @@
 //! Confirmation and diagnostic modals (persistence, dry-run preview, GitHub report).
 
+use super::autotune::AUTOTUNE_RISK_WARNING;
 use super::theme::*;
 use super::widgets::{cta_button, split_or_wrap_row};
 use crate::app::{open_url_in_browser, PersistConfirmTarget, ZensmuApp};
@@ -18,6 +19,7 @@ pub fn render_disclaimer_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
 
     let mut cancel_clicked = false;
     let mut accept_clicked = false;
+    let is_autotune_apply = matches!(&pending, CliAction::AutotuneApply { .. });
 
     let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
     let max_h = (ctx.screen_rect().height() - 32.0).max(240.0);
@@ -86,7 +88,7 @@ pub fn render_disclaimer_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                 |ui| {
                     if ui
                         .add_enabled(
-                            !app.runner.is_busy(),
+                            !app.runner.is_busy() && !(is_autotune_apply && app.bench.running),
                             cta_button("I Understand — Continue", CTA_CRIMSON),
                         )
                         .clicked()
@@ -212,6 +214,8 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
 
     let mut close_modal = false;
     let mut confirm_action: Option<CliAction> = None;
+    let is_autotune = matches!(&modal.live_action, CliAction::Autotune { .. });
+    let is_autotune_apply = matches!(&modal.live_action, CliAction::AutotuneApply { .. });
 
     let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
     let max_h = (ctx.screen_rect().height() - 32.0).max(260.0);
@@ -224,13 +228,47 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
         .max_height(max_h)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new(
-                    "Review every planned SMU mailbox command below before elevating privileges to write to hardware.",
-                )
-                .color(TEXT_MUTED),
-            );
-            ui.add_space(8.0);
+            let intro_top = ui.cursor().top();
+            if let CliAction::Autotune {
+                floor,
+                probe_secs,
+                verify_secs,
+                ..
+            } = &modal.live_action
+            {
+                ui.label(
+                    RichText::new(format!(
+                        "These rows show the lowest offset that may be tried on each core ({floor} CO), not changes that will all be applied. The search uses {probe_secs} s probes; the final check runs {verify_secs} s per core with all candidate offsets set together, one core at a time.",
+                    ))
+                    .color(TEXT_MUTED),
+                );
+                ui.label(RichText::new(AUTOTUNE_RISK_WARNING).color(ACCENT_AMBER));
+            } else if is_autotune_apply {
+                ui.label(
+                    RichText::new(
+                        "Apply only the CPU per-core Curve Optimizer offsets shown below. The recommendation reflects only the tests already run.",
+                    )
+                    .color(TEXT_MUTED),
+                );
+                ui.label(
+                    RichText::new(
+                        "The offsets remain active until changed or rebooted. Nothing is saved for boot.",
+                    )
+                    .color(TEXT_MUTED),
+                );
+            } else {
+                ui.label(
+                    RichText::new(
+                        "Review every planned SMU mailbox command below before elevating privileges to write to hardware.",
+                    )
+                    .color(TEXT_MUTED),
+                );
+            }
+            let extra_intro_height = if is_autotune || is_autotune_apply {
+                ui.cursor().top() - intro_top
+            } else {
+                0.0
+            };
 
             if modal.ops.is_empty() {
                 ui.label(
@@ -240,7 +278,7 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
             } else {
                 egui::ScrollArea::both()
                     .id_salt("dry_run_ops_scroll")
-                    .max_height((max_h - 140.0).clamp(110.0, 320.0))
+                    .max_height((max_h - 140.0 - extra_intro_height).clamp(64.0, 320.0))
                     .show(ui, |ui| {
                         egui::Grid::new("dry_run_ops_table")
                             .num_columns(6)
@@ -261,10 +299,14 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                                     RichText::new("Encoded Args").small().strong().color(TEXT_MUTED),
                                 );
                                 ui.label(
-                                    RichText::new("Current → Target")
-                                        .small()
-                                        .strong()
-                                        .color(TEXT_MUTED),
+                                    RichText::new(if is_autotune {
+                                        "Possible floor"
+                                    } else {
+                                        "Current → Target"
+                                    })
+                                    .small()
+                                    .strong()
+                                    .color(TEXT_MUTED),
                                 );
                                 ui.end_row();
 
@@ -294,15 +336,19 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                                         .small()
                                         .monospace(),
                                     );
-                                    let transition = format!(
-                                        "{} → {}",
-                                        op.current.as_deref().unwrap_or("—"),
-                                        op.target
-                                    );
+                                    let transition = if is_autotune {
+                                        op.target.clone()
+                                    } else {
+                                        format!(
+                                            "{} → {}",
+                                            op.current.as_deref().unwrap_or("—"),
+                                            op.target
+                                        )
+                                    };
                                     ui.label(
                                         RichText::new(transition)
                                             .monospace()
-                                            .color(ACCENT_EMERALD),
+                                            .color(if is_autotune { ACCENT_AMBER } else { ACCENT_EMERALD }),
                                     );
                                     ui.end_row();
                                 }
@@ -325,14 +371,17 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                     }
                 },
                 |ui| {
-                    let confirm_label = if app.is_root {
-                        "Confirm & Apply"
-                    } else {
-                        "Confirm & Apply (pkexec)"
+                    let confirm_label = match (is_autotune, app.is_root) {
+                        (true, true) => "Start Auto Tune",
+                        (true, false) => "Start Auto Tune (pkexec)",
+                        (false, true) => "Confirm & Apply",
+                        (false, false) => "Confirm & Apply (pkexec)",
                     };
                     if ui
                         .add_enabled(
-                            !modal.ops.is_empty() && !app.runner.is_busy(),
+                            !modal.ops.is_empty()
+                                && !app.runner.is_busy()
+                                && !((is_autotune || is_autotune_apply) && app.bench.running),
                             cta_button(confirm_label, CTA_CRIMSON),
                         )
                         .clicked()

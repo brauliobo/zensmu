@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use zensmu_core::bench::autotune::{AutotuneProgress, AutotuneRecoveryPreview, AutotuneReport};
 use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::CoSnapshot;
@@ -177,7 +178,7 @@ impl CliError {
     }
 }
 
-/// Result delivered asynchronously from the background CLI worker thread back to the GUI.
+/// Message delivered asynchronously from the background CLI worker to the GUI.
 #[derive(Debug, Clone)]
 pub enum ElevatedResult {
     Status(Box<StatusPayload>),
@@ -208,6 +209,9 @@ pub enum ElevatedResult {
     },
     DriverLoaded(Box<DriverActionOutput>),
     SweepFinished(Box<SweepReport>),
+    AutotuneRecoveryPreview(Box<AutotuneRecoveryPreview>),
+    AutotuneProgress(AutotuneProgress),
+    AutotuneFinished(Box<AutotuneReport>),
     HardwareClamped {
         message: String,
         caps: Vec<(String, u32)>,

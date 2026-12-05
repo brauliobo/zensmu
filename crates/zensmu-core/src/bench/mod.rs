@@ -7,6 +7,7 @@
 //! run to catch silent computational corruption and hardware Machine Check
 //! Exceptions caused by unstable Curve Optimizer undervolts.
 
+pub mod autotune;
 mod mce;
 mod runner;
 pub mod sweep;

@@ -734,6 +734,386 @@ fn keyboard_shortcuts_switch_tabs_and_toggle_pause() {
     assert!(!app.telemetry_paused);
 }
 
+fn autotune_card_texts(
+    app: &mut ZensmuApp,
+    hw: &HardwareContext,
+    ctx: &egui::Context,
+    window_size: Vec2,
+) -> Vec<RenderedText> {
+    // Render with the tab's chrome and content width, but keep the card in view.
+    let output = (0..3)
+        .map(|_| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window_size)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    views::render_top_bar(app, ctx);
+                    views::render_bottom_bar(app, ctx);
+                    views::render_sidebar(app, ctx);
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::central_panel(&ctx.style())
+                                .fill(views::BG_CANVAS)
+                                .inner_margin(egui::Margin::same(16)),
+                        )
+                        .show(ctx, |ui| views::render_autotune_card(app, hw, ui, ctx));
+                },
+            )
+        })
+        .last()
+        .unwrap();
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_texts_from_shape(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+    texts
+}
+
+#[test]
+fn autotune_populated_card_renders_results_and_restoration_without_overlap() {
+    use zensmu_core::bench::autotune::{
+        AutotuneAttempt, AutotuneCoreResult,
+        AutotuneOutcome::{Cancelled, Completed, Failed},
+        AutotunePhase, AutotuneReport,
+        AutotuneRestoration::{Failed as RestoreFailed, Verified},
+    };
+    use zensmu_core::bench::{CoreBenchResult, CoreBenchStatus};
+
+    let window_size = Vec2::new(960.0, 900.0);
+    let hw = hw_9950x3d();
+    for (outcome, restoration, recommendation_count, show_profile_actions) in [
+        (Completed, Verified, Some(hw.topology.cores.len()), true),
+        (Failed, RestoreFailed, None, false),
+        (Completed, RestoreFailed, Some(1), false),
+        (Cancelled, Verified, Some(1), false),
+        (Completed, Verified, None, false),
+        (Completed, Verified, Some(0), false),
+    ] {
+        let ctx = egui::Context::default();
+        configure_dark_cockpit_theme(&ctx);
+        let cores: Vec<_> = hw
+            .topology
+            .cores
+            .iter()
+            .map(|core| AutotuneCoreResult {
+                index: core.index,
+                original: match core.index {
+                    0 => 2,
+                    1 => -6,
+                    _ => 0,
+                },
+                deepest_passed: Some(if core.index == 0 { -11 } else { -13 }),
+                floor_reached: core.index != 0,
+            })
+            .collect();
+        let attempts = hw
+            .topology
+            .cores
+            .iter()
+            .map(|core| AutotuneAttempt {
+                phase: AutotunePhase::Verify,
+                core_index: core.index,
+                logical_cpu: core.linux_cpus[0],
+                co: if core.index == 0 { -9 } else { -11 },
+                result: Some(CoreBenchResult {
+                    pass: 1,
+                    core_index: core.index,
+                    logical_cpu: core.linux_cpus[0],
+                    status: CoreBenchStatus::Passed,
+                    duration_secs: 120.0,
+                    iterations: 40,
+                    peak_freq_mhz: Some(5400.0),
+                    peak_temp_c: Some(81.0),
+                    peak_power_w: None,
+                    min_voltage_v: None,
+                    max_voltage_v: None,
+                    mce_delta_corrected: 0,
+                    mce_delta_uncorrected: 0,
+                    new_mce_lines: Vec::new(),
+                    error: None,
+                }),
+                dmesg_readable: Some(core.index != 0),
+            })
+            .collect::<Vec<_>>();
+        let report = AutotuneReport {
+            outcome,
+            recommendation: recommendation_count
+                .map(|count| attempts.iter().take(count).map(|a| (a.core_index, a.co)).collect()),
+            attempts,
+            restore_co: hw.topology.cores.iter().map(|core| (core.index, 0)).collect(),
+            cores,
+            restoration,
+            error: None,
+            restore_error: (restoration == RestoreFailed)
+                .then(|| "Readback mismatch. Run zensmu rollback.".into()),
+        };
+
+        let mut app = ZensmuApp::new_for_test(Some(hw.clone()), Some(telemetry_9950x3d()));
+        app.active_tab = Tab::CurveOptimizer;
+        app.autotune.floor = Some(-13);
+        app.autotune.last_report = Some(report);
+
+        let texts = autotune_card_texts(&mut app, &hw, &ctx, window_size);
+        assert_no_text_overlaps(&texts, "populated Auto Tune report");
+
+        let title = find_text(&texts, "Per-core Auto Tune");
+        assert!(find_text(&texts, "Original CO").rect.top() > title.rect.bottom());
+        find_text(&texts, "Recommended CO");
+        find_text(&texts, "+2");
+        find_text(&texts, "Reached");
+        find_text(
+            &texts,
+            "Kernel logs were unreadable for at least one check; MCE detection was limited.",
+        );
+        find_text(
+            &texts,
+            "A recommendation reflects only these tests and is never applied automatically.",
+        );
+        if show_profile_actions {
+            let path = find_text(&texts, "Profile path:");
+            let save = find_text(&texts, "Save Profile");
+            let apply = find_text(&texts, "Preview & Apply Profile");
+            assert!(path.clip_rect.contains_rect(path.rect));
+            assert!(save.clip_rect.contains_rect(save.rect));
+            assert!(apply.clip_rect.contains_rect(apply.rect));
+            assert!(apply.rect.left() > save.rect.right());
+            find_text(&texts, "Tune outcome: Completed");
+            find_text(&texts, "Restoration: Verified");
+            find_text(&texts, "-9");
+        } else {
+            assert!(
+                !texts
+                    .iter()
+                    .any(|text| matches!(
+                        text.text.as_str(),
+                        "Profile path:" | "Save Profile" | "Preview & Apply Profile"
+                    )),
+                "profile controls shown for {outcome:?}, {restoration:?}, {recommendation_count:?}"
+            );
+        }
+        if outcome == Failed {
+            find_text(&texts, "Tune outcome: Failed");
+            find_text(&texts, "Restoration: Failed");
+            find_text(&texts, "Readback mismatch. Run zensmu rollback.");
+            assert!(!texts.iter().any(|text| text.text == "-9"));
+        }
+    }
+}
+
+#[test]
+fn autotune_live_panel_distinguishes_current_pending_and_unconfirmed_offsets() {
+    use crate::elevate::{CliAction, ElevatedResult};
+    use zensmu_core::bench::autotune::{
+        AutotuneOutcome, AutotunePhase::{Neutral, Search, Verify}, AutotuneProgress::*,
+        AutotuneReport, AutotuneRestoration,
+    };
+
+    let hw = hw_9950x3d();
+    let core_index = hw.topology.cores[0].index;
+    let logical_cpu = hw.topology.cores[0].linux_cpus[0];
+    let neutral: BTreeMap<_, _> = hw.topology.cores.iter().map(|core| (core.index, 0)).collect();
+    let offsets = |co| {
+        let mut values = neutral.clone();
+        values.insert(core_index, co);
+        values
+    };
+    let active_core = format!("Active physical core {core_index}");
+    let cpu = format!("Logical CPU {logical_cpu}");
+
+    for (width, returns_report) in [(760.0, false), (1300.0, true)] {
+        let ctx = egui::Context::default();
+        configure_dark_cockpit_theme(&ctx);
+        let mut app = ZensmuApp::new_for_test(Some(hw.clone()), None);
+        app.active_tab = Tab::CurveOptimizer;
+        app.autotune.probe_secs = 17;
+        app.autotune.verify_secs = 61;
+        app.runner.mark_in_flight_for_test(&CliAction::Autotune {
+            floor: -13,
+            probe_secs: 17,
+            verify_secs: 61,
+            dry_run: false,
+        });
+        let draw = |app: &mut ZensmuApp| {
+            // Preserve the narrow layout while leaving room for the stacked activity log.
+            let texts = autotune_card_texts(app, &hw, &ctx, Vec2::new(width, 1100.0));
+            assert_no_text_overlaps(&texts, "live Auto Tune panel");
+            texts
+        };
+
+        let texts = draw(&mut app);
+        find_text(&texts, "Live tuning panel");
+        find_text(&texts, "No offset readback yet");
+        find_text(&texts, &format!("Core {core_index}: ?"));
+
+        for event in [
+            Started { offsets: offsets(3) },
+            Setting { phase: Neutral, updates: vec![(core_index, 0)] },
+            OffsetsVerified { offsets: neutral.clone() },
+            Testing { phase: Neutral, core_index, logical_cpu, co: 0 },
+        ] {
+            app.autotune.record_progress(event);
+        }
+        let texts = draw(&mut app);
+        let now = find_text(&texts, "Now");
+        let next = find_text_below(&texts, "Next", now.rect.bottom());
+        assert!(find_text(&texts, "Neutral baseline test.").rect.top() < next.rect.top());
+        find_text(&texts, "If the baseline passes, start the per-core search.");
+        find_text(&texts, "Current CO +0");
+        find_text(&texts, "17 s per-core target");
+
+        // Fill the activity log with earlier work. The bottom should follow new events.
+        for core in &hw.topology.cores[1..] {
+            app.autotune.record_progress(Testing {
+                phase: Neutral,
+                core_index: core.index,
+                logical_cpu: core.linux_cpus[0],
+                co: 0,
+            });
+        }
+        for event in [
+            Setting { phase: Search, updates: vec![(core_index, -5)] },
+            OffsetsVerified { offsets: offsets(-5) },
+            Testing { phase: Search, core_index, logical_cpu, co: -5 },
+            ProbeFinished { core_index, co: -5, passed: true },
+            Setting { phase: Search, updates: vec![(core_index, -10)] },
+            OffsetsVerified { offsets: offsets(-10) },
+            Testing { phase: Search, core_index, logical_cpu, co: -10 },
+        ] {
+            app.autotune.record_progress(event);
+        }
+        let texts = draw(&mut app);
+        find_text(&texts, "Search step probe.");
+        find_text(&texts, &active_core);
+        find_text(&texts, &cpu);
+        find_text(&texts, "Current CO -10");
+        find_text(&texts, &format!("Core {core_index}: -10"));
+        find_text(&texts, &format!("Probe: core {core_index} / CPU {logical_cpu} at -10 CO."));
+
+        app.autotune.record_progress(ProbeFinished { core_index, co: -10, passed: false });
+        let texts = draw(&mut app);
+        find_text(&texts, "Return to the last passing CO; refine if the interval allows.");
+        let probe = find_text(&texts, &format!("Probe: core {core_index} / CPU {logical_cpu} at -10 CO."));
+        let rejected = find_text(&texts, &format!("Core {core_index}: -10 CO rejected."));
+        assert!(rejected.rect.top() > probe.rect.bottom());
+        assert!(!texts.iter().any(|text| text.text == active_core));
+
+        app.autotune.record_progress(Setting { phase: Search, updates: vec![(core_index, -5)] });
+        let texts = draw(&mut app);
+        find_text(&texts, "Readback pending; last verified offsets");
+        find_text(&texts, "Read back the offsets before continuing.");
+        find_text(&texts, "Requested CO -5");
+        find_text(&texts, "Last verified CO -10");
+        assert!(!texts.iter().any(|text| text.text.starts_with("Current CO")));
+
+        for event in [
+            OffsetsVerified { offsets: offsets(-5) },
+            Setting { phase: Search, updates: vec![(core_index, -7)] },
+            OffsetsVerified { offsets: offsets(-7) },
+            Testing { phase: Search, core_index, logical_cpu, co: -7 },
+        ] {
+            app.autotune.record_progress(event);
+        }
+        let texts = draw(&mut app);
+        find_text(&texts, "Refinement probe.");
+        find_text(&texts, "Current CO -7");
+
+        // Skip the remaining probes and resume as search returns the core to neutral.
+        for event in [
+            Setting { phase: Search, updates: vec![(core_index, 0)] },
+            OffsetsVerified { offsets: neutral.clone() },
+            Setting { phase: Verify, updates: vec![(core_index, -5)] },
+            OffsetsVerified { offsets: offsets(-5) },
+            Testing { phase: Verify, core_index, logical_cpu, co: -5 },
+        ] {
+            app.autotune.record_progress(event);
+        }
+        let texts = draw(&mut app);
+        find_text(&texts, "Final verification, one core at a time.");
+        find_text(&texts, "61 s per-core target");
+        find_text(&texts, "After verification, restore the original offsets.");
+
+        app.autotune.stopping = true;
+        let texts = draw(&mut app);
+        find_text(&texts, "Stopping Auto Tune.");
+        assert!(!texts.iter().any(|text| text.text == active_core));
+        app.autotune.record_progress(Restoring);
+        let texts = draw(&mut app);
+        find_text(&texts, "Restoring the original offsets.");
+        find_text(&texts, "Verify the restored offsets and finish the report.");
+        app.autotune.record_progress(Restored { verified: false });
+
+        app.runner.send_result_for_test(if returns_report {
+            ElevatedResult::AutotuneFinished(Box::new(AutotuneReport {
+                outcome: AutotuneOutcome::Cancelled,
+                restoration: AutotuneRestoration::Failed,
+                error: None,
+                restore_error: Some("Restoration readback mismatch.".into()),
+                attempts: Vec::new(),
+                cores: Vec::new(),
+                restore_co: [(core_index, 0)].into(),
+                recommendation: None,
+            }))
+        } else {
+            ElevatedResult::Error { title: "Per-core Auto Tune".into(), message: "No CLI output.".into() }
+        });
+        app.drain_cli_results(&ctx);
+        let texts = draw(&mut app);
+        find_text(&texts, "Current offsets unknown; last verified values below");
+        find_text(&texts, &format!("Core {core_index}: -5"));
+        find_text(&texts, "Restoration readback not verified.");
+        assert!(!texts.iter().any(|text| text.text == active_core));
+        assert!(!texts.iter().any(|text| text.text == "Current per-core CO (verified)"));
+        if returns_report {
+            find_text(&texts, "Check the restoration error before tuning again.");
+            find_text(&texts, "Tune outcome: Cancelled");
+            find_text(&texts, "Restoration: Failed");
+        } else {
+            find_text(&texts, "No final Auto Tune report.");
+            find_text(&texts, "Check the CPU offsets before tuning again.");
+            find_text(&texts, "No CLI output.");
+        }
+    }
+}
+
+#[test]
+fn autotune_apply_preview_renders_cpu_scope_and_live_confirmation() {
+    use crate::elevate::CliAction;
+    use zensmu_core::types::{Mailbox, PlannedOp};
+
+    let ctx = egui::Context::default();
+    configure_dark_cockpit_theme(&ctx);
+    let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+    app.pending_modal = Some(DryRunModal {
+        title: "Apply Auto Tune Profile".into(),
+        ops: vec![PlannedOp {
+            description: "Set CPU CO offset for core 0".into(),
+            mailbox: Mailbox::Rsmu,
+            opcode: 0x07,
+            args: [0xFFF7, 0, 0, 0, 0, 0],
+            current: Some("0".into()),
+            target: "-9".into(),
+            readback_unavailable: false,
+            rollback_target: None,
+        }],
+        live_action: CliAction::AutotuneApply {
+            updates: vec![(0, -9)],
+            dry_run: false,
+        },
+    });
+
+    let texts = render_settled_texts(&mut app, &ctx, Vec2::new(960.0, 660.0), 1.0, 5);
+    assert!(texts.iter().any(|text| text
+        .text
+        .contains("Apply only the CPU per-core Curve Optimizer offsets shown below.")));
+    assert!(texts
+        .iter()
+        .any(|text| text.text.contains("Nothing is saved for boot.")));
+    let confirm = find_text(&texts, "Confirm & Apply (pkexec)");
+    assert!(confirm.clip_rect.contains_rect(confirm.rect));
+}
+
 #[test]
 fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
     use crate::elevate::{CliAction, ReportPayload};

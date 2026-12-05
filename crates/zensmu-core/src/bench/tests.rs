@@ -322,3 +322,89 @@ fn run_core_cycler_cancels_cleanly_via_stop_flag() {
     assert_eq!(report.results[0].status, CoreBenchStatus::Cancelled);
     assert!(report.total_duration_secs < 2.0);
 }
+
+#[test]
+fn autotune_runner_reports_worker_affinity_failure_with_target() {
+    let transport = MockTransport::granite_ridge_9700x();
+    let mut hw = mock_hw_9700x(&transport, 0);
+    let core_index = 3;
+    let logical_cpu = u32::MAX;
+    hw.topology.cores[core_index as usize].linux_cpus = vec![logical_cpu];
+
+    let config = BenchConfig {
+        cores: vec![core_index],
+        ..BenchConfig::default()
+    };
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let error = run_core_cycler(&transport, &hw, &config, &stop_flag, |_| {})
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("pin benchmark worker"), "{error}");
+    assert!(error.contains(&format!("physical core {core_index}")), "{error}");
+    assert!(error.contains(&format!("logical CPU {logical_cpu}")), "{error}");
+}
+
+#[test]
+fn autotune_runner_detects_worker_panic_before_readiness_and_during_polling() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let core_index = 3;
+    let logical_cpu = 211;
+    for panic_before_ready in [true, false] {
+        let (report_tx, report_rx) = mpsc::channel();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let coordinator_stop = Arc::clone(&stop_flag);
+        let coordinator = thread::spawn(move || {
+            let transport = MockTransport::granite_ridge_9700x();
+            let mut hw = mock_hw_9700x(&transport, 0);
+            hw.topology.cores[core_index as usize].linux_cpus = vec![logical_cpu];
+            let config = BenchConfig {
+                cores: vec![core_index],
+                duration_per_core_secs: 20,
+                workload: BenchWorkload::Integer,
+                ..BenchConfig::default()
+            };
+            let sampled = Arc::new(AtomicBool::new(false));
+            let worker_sampled = Arc::clone(&sampled);
+            let worker_stop = Arc::clone(&coordinator_stop);
+            let result = super::runner::run_core_cycler_with_worker(
+                &transport,
+                &hw,
+                &config,
+                &coordinator_stop,
+                |_| sampled.store(true, Ordering::Release),
+                move |_| {
+                    assert!(!panic_before_ready, "panic during worker setup");
+                    Ok(())
+                },
+                move |_, _, _| {
+                    while !worker_sampled.load(Ordering::Acquire) {
+                        if worker_stop.load(Ordering::Relaxed) {
+                            return Ok(0);
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    panic!("panic after the first workload sample");
+                },
+            );
+            let _ = report_tx.send(result);
+        });
+
+        let result = report_rx.recv_timeout(Duration::from_secs(5));
+        // Let the coordinator and worker stop even if the watchdog catches a regression.
+        stop_flag.store(true, Ordering::Relaxed);
+        let (report, failure) = result.expect("worker panic was not detected promptly").unwrap();
+        coordinator.join().unwrap();
+        let failure = failure.expect("worker panic must be an infrastructure error");
+        assert_eq!((failure.core_index, failure.logical_cpu), (core_index, logical_cpu));
+        let error = failure.error.to_string();
+        assert!(error.contains("panicked"), "{error}");
+        assert!(error.contains(&format!("physical core {core_index}")), "{error}");
+        assert!(error.contains(&format!("logical CPU {logical_cpu}")), "{error}");
+        assert!(!report.passed);
+        assert!(report.results.is_empty());
+    }
+}

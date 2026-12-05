@@ -398,6 +398,17 @@ pub(crate) fn get_cpu_co(
     hw: &HardwareContext,
     health: &mut MailboxHealthCache,
 ) -> Result<Vec<CoreCoMargin>> {
+    Ok(read_cpu_co_resolved(transport, hw, health)?
+        .into_iter()
+        .map(|(core, _mask)| core)
+        .collect())
+}
+
+fn read_cpu_co_resolved(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    health: &mut MailboxHealthCache,
+) -> Result<Vec<(CoreCoMargin, u32)>> {
     let get_op = hw
         .capabilities
         .get_co_per_core
@@ -405,13 +416,8 @@ pub(crate) fn get_cpu_co(
             capability: "get_co_per_core",
             codename: hw.codename.display_name().to_string(),
         })?;
-
     health.ensure_healthy(transport, hw, get_op.mailbox)?;
-
-    Ok(read_co_cores_resolved(transport, hw, get_op)?
-        .into_iter()
-        .map(|(core, _mask)| core)
-        .collect())
+    read_co_cores_resolved(transport, hw, get_op)
 }
 
 pub(crate) fn get_igpu_co(
@@ -573,7 +579,22 @@ pub fn set_co_cores(
     allow_extreme: bool,
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
-    set_co_cores_inner(transport, hw, updates, allow_extreme, dry_run, false)
+    let mode = if dry_run {
+        CoreCoWriteMode::Preview { allow_extreme }
+    } else {
+        CoreCoWriteMode::Manual { allow_extreme }
+    };
+    set_co_cores_inner(transport, hw, updates, mode)
+}
+
+/// Write soft-bound autotune updates only when CPU readback resolves the masks.
+/// The caller independently verifies the entire CPU vector after every write.
+pub(crate) fn set_co_cores_strict(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<Vec<PlannedOp>> {
+    set_co_cores_inner(transport, hw, updates, CoreCoWriteMode::Autotune)
 }
 
 pub(crate) fn restore_co_cores(
@@ -581,16 +602,31 @@ pub(crate) fn restore_co_cores(
     hw: &HardwareContext,
     updates: &[(u32, i32)],
 ) -> Result<()> {
-    set_co_cores_inner(transport, hw, updates, true, false, true).map(drop)
+    set_co_cores_inner(transport, hw, updates, CoreCoWriteMode::Restore).map(drop)
+}
+
+pub(crate) fn restore_co_cores_strict(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<()> {
+    set_co_cores_inner(transport, hw, updates, CoreCoWriteMode::AutotuneRestore).map(drop)
+}
+
+#[derive(Clone, Copy)]
+enum CoreCoWriteMode {
+    Preview { allow_extreme: bool },
+    Manual { allow_extreme: bool },
+    Autotune,
+    Restore,
+    AutotuneRestore,
 }
 
 fn set_co_cores_inner(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
     updates: &[(u32, i32)],
-    allow_extreme: bool,
-    dry_run: bool,
-    continue_on_error: bool,
+    mode: CoreCoWriteMode,
 ) -> Result<Vec<PlannedOp>> {
     let op = hw
         .capabilities
@@ -602,6 +638,15 @@ fn set_co_cores_inner(
 
     let is_f17 = hw.capabilities.is_family_17h;
     let is_apu = hw.codename.is_apu();
+    let allow_extreme = match mode {
+        CoreCoWriteMode::Preview { allow_extreme } | CoreCoWriteMode::Manual { allow_extreme } => {
+            allow_extreme
+        }
+        CoreCoWriteMode::Restore | CoreCoWriteMode::AutotuneRestore => true,
+        CoreCoWriteMode::Autotune => false,
+    };
+    let verify_manual =
+        matches!(mode, CoreCoWriteMode::Manual { .. }) && hw.capabilities.get_co_per_core.is_some();
 
     // Validate all inputs up front before touching hardware.
     let mut validated_updates = Vec::with_capacity(updates.len());
@@ -618,28 +663,51 @@ fn set_co_cores_inner(
             })?;
         let validated = validate_co_margin(hw, margin, allow_extreme)?;
         validated_updates.push((core, validated));
-        expected_final.insert(core_index, validated);
+        if verify_manual {
+            expected_final.insert(core_index, validated);
+        }
     }
 
     if validated_updates.is_empty() {
         return Ok(Vec::new());
     }
 
-    // For dry-run, perform zero SMU reads/writes and use direct topology masks.
-    // For live writes, discover active physical silicon masks so harvested dies
-    // (fused-off slots) target the true hardware core masks.
-    let resolved_masks = if dry_run {
-        None
-    } else {
-        Some(resolve_active_core_masks(transport, hw)?)
+    let mut health = MailboxHealthCache::default();
+    // Dry-run needs no mailbox access. Manual writes retain their legacy fallback
+    // on unavailable readback; autotune must read the true physical address.
+    let (resolved_masks, strict_cores) = match mode {
+        CoreCoWriteMode::Preview { .. } => (None, None),
+        CoreCoWriteMode::Manual { .. } | CoreCoWriteMode::Restore => {
+            (Some(resolve_active_core_masks(transport, hw)?), None)
+        }
+        CoreCoWriteMode::Autotune | CoreCoWriteMode::AutotuneRestore => (
+            None,
+            Some(read_cpu_co_resolved(transport, hw, &mut health)?),
+        ),
     };
 
     let mut planned = Vec::with_capacity(validated_updates.len());
     for (core, validated) in validated_updates {
-        let mask = resolved_masks
-            .as_ref()
-            .and_then(|m| m.get(&core.index).copied())
-            .unwrap_or_else(|| core.smu_mask(is_f17, is_apu));
+        let mask = if let Some(resolved) = &strict_cores {
+            let (current, mask) = resolved
+                .iter()
+                .find(|(current, _)| current.core_index == core.index)
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "CPU readback did not resolve a Curve Optimizer mask for core {}",
+                        core.index
+                    ))
+                })?;
+            if matches!(mode, CoreCoWriteMode::AutotuneRestore) && current.margin == validated {
+                continue;
+            }
+            *mask
+        } else {
+            resolved_masks
+                .as_ref()
+                .and_then(|m| m.get(&core.index).copied())
+                .unwrap_or_else(|| core.smu_mask(is_f17, is_apu))
+        };
         let arg0 = encode_per_core_arg(mask, is_apu, i32::from(validated));
 
         planned.push(PlannedOp {
@@ -657,11 +725,14 @@ fn set_co_cores_inner(
         });
     }
 
-    if dry_run {
+    if matches!(mode, CoreCoWriteMode::Preview { .. }) {
         return Ok(planned);
     }
 
-    let mut health = MailboxHealthCache::default();
+    let continue_on_error = matches!(
+        mode,
+        CoreCoWriteMode::Restore | CoreCoWriteMode::AutotuneRestore
+    );
     let mut write_errors = Vec::new();
     for p in &planned {
         if let Err(error) = health.execute_dual(transport, hw, op, p.args) {
@@ -673,16 +744,11 @@ fn set_co_cores_inner(
         }
     }
 
-    // Timed rollback verifies the complete restored state after its writes.
-    if continue_on_error {
-        return if write_errors.is_empty() {
-            Ok(planned)
-        } else {
-            Err(Error::InvalidInput(write_errors.join("; ")))
-        };
+    if !write_errors.is_empty() {
+        return Err(Error::InvalidInput(write_errors.join("; ")));
     }
 
-    if hw.capabilities.get_co_per_core.is_some() {
+    if verify_manual {
         match get_co(transport, hw) {
             Ok(after) => {
                 for (core_index, expected) in expected_final {

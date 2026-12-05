@@ -45,12 +45,13 @@ fn main() -> ExitCode {
 /// Returns `true` if the driver was successfully loaded/installed and the caller should retry.
 fn maybe_prompt_and_setup_driver(cli: &Cli) -> bool {
     // Never prompt in JSON mode, quiet mode, dry-run mode, non-TTY pipelines,
-    // custom mock sysfs paths, or when already running `zensmu driver`.
+    // custom mock sysfs paths, `zensmu driver`, or recovery resume (no setup/retry).
     if cli.json
         || cli.quiet
         || cli.dry_run
         || cli.sysfs_path.is_some()
         || matches!(cli.command, Command::Driver { .. })
+        || matches!(&cli.command, Command::Autotune(cmd) if cmd.resume)
         || !io::stdin().is_terminal()
         || !io::stderr().is_terminal()
     {

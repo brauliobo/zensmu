@@ -2,11 +2,17 @@
 
 use crate::elevate::{CliAction, ReportPayload};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
+use zensmu_core::bench::autotune::{
+    AutotuneConfig, AutotuneOutcome, AutotuneProgress, AutotuneRecoveryPreview,
+    AutotuneRecoverySummary, AutotuneReport, AutotuneRestoration, DEFAULT_AUTOTUNE_PROBE_SECS,
+    DEFAULT_AUTOTUNE_VERIFY_SECS,
+};
 use zensmu_core::bench::sweep::{
     SweepReport, DEFAULT_SWEEP_COOLDOWN_SECS, DEFAULT_SWEEP_DURATION_SECS,
 };
@@ -350,6 +356,154 @@ impl Default for SweepUiState {
             allow_extreme: false,
             last_report: None,
             error: None,
+        }
+    }
+}
+
+const AUTOTUNE_PROGRESS_CAPACITY: usize = 160;
+
+/// Per-core Curve Optimizer autotune settings and last diagnostic result.
+#[derive(Debug, Clone)]
+pub struct AutotuneUiState {
+    pub floor: Option<i32>,
+    pub probe_secs: u64,
+    pub verify_secs: u64,
+    pub last_report: Option<AutotuneReport>,
+    pub profile_save_path: String,
+    pub error: Option<String>,
+    pub stopping: bool,
+    pub progress_log: VecDeque<AutotuneProgress>,
+    pub live_offsets: BTreeMap<u32, i32>,
+    pub offsets_uncertain: bool,
+    /// Configuration of the resumed run, separate from the next fresh run's draft.
+    pub resume_config: Option<AutotuneConfig>,
+    pub recovery: Option<AutotuneRecoverySummary>,
+    pub recovery_error: Option<String>,
+    pub recovery_action_error: Option<String>,
+    pub recovery_prompt: bool,
+    pub recovery_preview: Option<Box<AutotuneRecoveryPreview>>,
+    restore_target: Option<BTreeMap<u32, i32>>,
+    restoration_pending: bool,
+}
+
+impl AutotuneUiState {
+    pub(super) fn reset_run(&mut self) {
+        self.last_report = None;
+        self.error = None;
+        self.stopping = false;
+        self.progress_log.clear();
+        self.live_offsets.clear();
+        self.offsets_uncertain = false;
+        self.resume_config = None;
+        self.restore_target = None;
+        self.restoration_pending = false;
+    }
+
+    pub(super) fn record_progress(&mut self, event: AutotuneProgress) {
+        match &event {
+            AutotuneProgress::Started { offsets } => {
+                self.live_offsets.clone_from(offsets);
+            }
+            AutotuneProgress::Resumed { config, restore_co, .. } => {
+                self.resume_config = Some(*config);
+                self.restore_target = Some(restore_co.clone());
+                // Recovery can write the target before its first offset-readback event.
+                self.restoration_pending = true;
+                self.offsets_uncertain = true;
+            }
+            AutotuneProgress::Setting { .. } | AutotuneProgress::Restoring => {
+                self.restoration_pending = true;
+                self.offsets_uncertain = true;
+            }
+            AutotuneProgress::OffsetsVerified { offsets } => {
+                // A fresh run's starting offsets are also its restoration target.
+                if self.restore_target.is_none() {
+                    self.restore_target = Some(std::mem::take(&mut self.live_offsets));
+                }
+                self.live_offsets.clone_from(offsets);
+                self.restoration_pending = true;
+                self.offsets_uncertain = false;
+            }
+            AutotuneProgress::Restored { verified } => {
+                self.offsets_uncertain = !verified;
+                if *verified {
+                    if let Some(offsets) = self.restore_target.take() {
+                        self.live_offsets = offsets;
+                    }
+                    self.restoration_pending = false;
+                }
+            }
+            AutotuneProgress::Testing { .. } | AutotuneProgress::ProbeFinished { .. } => {}
+        }
+        if self.progress_log.len() == AUTOTUNE_PROGRESS_CAPACITY {
+            self.progress_log.pop_front();
+        }
+        self.progress_log.push_back(event);
+    }
+
+    pub(super) fn finish_run(&mut self, report: &AutotuneReport) {
+        if report.restoration == AutotuneRestoration::Verified {
+            if !report.restore_co.is_empty() {
+                if self.live_offsets != report.restore_co {
+                    self.live_offsets.clone_from(&report.restore_co);
+                }
+            } else if self.restoration_pending || self.live_offsets.is_empty() {
+                // Older reports did not include the target vector.
+                self.live_offsets = self.restore_target.take().unwrap_or_else(|| {
+                    report.cores.iter().map(|core| (core.index, core.original)).collect()
+                });
+            }
+        }
+        self.offsets_uncertain = report.restoration == AutotuneRestoration::Failed;
+        self.stopping = false;
+        self.error = None;
+        self.restore_target = None;
+        self.restoration_pending = false;
+    }
+
+    pub(super) fn fail_run_without_report(&mut self, message: String) {
+        self.offsets_uncertain |= self.restoration_pending;
+        self.stopping = false;
+        self.error = Some(message);
+        self.restore_target = None;
+        self.restoration_pending = false;
+    }
+
+    pub fn savable_recommendation(&self) -> Option<&BTreeMap<u32, i32>> {
+        let report = self.last_report.as_ref()?;
+        if report.outcome != AutotuneOutcome::Completed
+            || report.restoration != AutotuneRestoration::Verified
+        {
+            return None;
+        }
+        report
+            .recommendation
+            .as_ref()
+            .filter(|cores| !cores.is_empty())
+    }
+}
+
+impl Default for AutotuneUiState {
+    fn default() -> Self {
+        Self {
+            floor: None,
+            probe_secs: DEFAULT_AUTOTUNE_PROBE_SECS,
+            verify_secs: DEFAULT_AUTOTUNE_VERIFY_SECS,
+            last_report: None,
+            profile_save_path: String::new(),
+            error: None,
+            stopping: false,
+            progress_log: VecDeque::new(),
+            live_offsets: BTreeMap::new(),
+            offsets_uncertain: false,
+            resume_config: None,
+            recovery: None,
+            recovery_error: None,
+            recovery_action_error: None,
+            recovery_prompt: false,
+            recovery_preview: None,
+            restore_target: None,
+            restoration_pending: false,
         }
     }
 }

@@ -1,14 +1,22 @@
 use super::super::*;
-use crate::elevate::CliAction;
+use crate::elevate::{AutotuneRecoveryActionKind, CliAction, ElevatedResult};
 use eframe::egui;
 use std::fs;
+use zensmu_core::bench::autotune::{
+    AutotuneCheckpoint, AutotuneConfig, AutotuneCursor, AutotuneIdentity, AutotuneOutcome,
+    AutotunePhase, AutotuneProgress, AutotuneRecoveryPreview, AutotuneRecoveryState,
+    AutotuneReport, AutotuneRestoration, AutotuneRestoreSource, AutotuneResumePreview,
+    AutotuneResumeStep,
+};
 use zensmu_core::bench::BenchWorkload;
+use zensmu_core::config::profile::{Profile, PROFILE_SCHEMA_VERSION};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::apu::ApuSetRequest;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::recorder::RecordFormat;
 use zensmu_core::report::SystemBoardInfo;
+use zensmu_core::safety::autotune_checkpoint::{AutotuneCheckpointOwner, AutotuneCheckpointStore};
 use zensmu_core::types::{ApuPowerMode, Codename};
 
 #[test]
@@ -491,6 +499,729 @@ fn sweep_ui_state_defaults_match_spec() {
     assert!(!state.allow_extreme);
     assert!(state.last_report.is_none());
     assert!(state.error.is_none());
+}
+
+fn autotune_action(dry_run: bool) -> CliAction {
+    CliAction::Autotune {
+        floor: -13,
+        probe_secs: 30,
+        verify_secs: 120,
+        dry_run,
+    }
+}
+
+fn autotune_previous_report() -> AutotuneReport {
+    AutotuneReport {
+        outcome: AutotuneOutcome::Completed,
+        attempts: Vec::new(),
+        cores: Vec::new(),
+        recommendation: Some([(0, -9)].into_iter().collect()),
+        restoration: AutotuneRestoration::Verified,
+        restore_co: [(0, 0)].into(),
+        error: None,
+        restore_error: None,
+    }
+}
+
+struct AutotuneSaveDir(PathBuf);
+
+impl AutotuneSaveDir {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "zensmu-gui-autotune-save-{}-{seq}",
+                std::process::id()
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("create test directory '{}': {err}", dir.display()),
+            }
+        }
+    }
+
+    fn app(&self) -> ZensmuApp {
+        let mut app = ZensmuApp::new_for_test(None, None);
+        app.persist_status.active_profile_path = self.0.join("active.toml").to_str().unwrap().into();
+        app
+    }
+}
+
+impl Drop for AutotuneSaveDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn autotune_profile_hardware() -> HardwareContext {
+    use zensmu_core::hw::profiles::capabilities_for;
+    use zensmu_core::hw::topology::CpuTopology;
+    use zensmu_core::transport::DriverSysfsInfo;
+
+    let codename = Codename::GraniteRidge;
+    HardwareContext {
+        driver: DriverSysfsInfo {
+            drv_version: "0.1.7".into(),
+            smu_version: "0.0.0".into(),
+            codename_id: codename as u32,
+            mp1_if_version: 0,
+            has_rsmu: true,
+            has_pm_table: false,
+            pm_table_version: None,
+            pm_table_size: None,
+        },
+        codename,
+        cpuid: None,
+        topology: CpuTopology::synthetic(1, 2, 2),
+        capabilities: capabilities_for(codename).unwrap(),
+    }
+}
+
+#[test]
+fn autotune_save_profile_roundtrips_as_standalone_per_core_toml() {
+    let dir = AutotuneSaveDir::new();
+    let path = dir.0.join("recommended.toml");
+    let hw = autotune_profile_hardware();
+    let mut app = dir.app();
+    let mut report = autotune_previous_report();
+    let expected = [(0, -9), (1, -11)].into_iter().collect::<BTreeMap<_, _>>();
+    report.recommendation = Some(expected.clone());
+    app.autotune.last_report = Some(report);
+    app.autotune.profile_save_path = path.to_str().unwrap().into();
+    app.profile_editor.toml_text = "unsaved editor draft".into();
+    let persist_status = app.persist_status.clone();
+
+    app.save_autotune_profile(&hw);
+
+    let profile = Profile::load(&path).unwrap();
+    profile
+        .validate_for(hw.codename, hw.topology.physical_cores, false)
+        .unwrap();
+    assert_eq!(profile.schema, PROFILE_SCHEMA_VERSION);
+    assert_eq!(profile.target.codename, Codename::GraniteRidge);
+    assert_eq!(profile.target.physical_cores, Some(2));
+    let co = profile.curve_optimizer.unwrap();
+    assert_eq!(co.per_core, expected);
+    assert_eq!(co.all, None);
+    assert_eq!(co.igpu, None);
+    assert!(profile.curve_shaper.is_none() && profile.pbo.is_none() && profile.apu.is_none());
+    assert_eq!(app.profile_editor.toml_text, "unsaved editor draft");
+    assert_eq!(app.persist_status, persist_status);
+    let toast = app.toast.as_ref().unwrap();
+    assert!(matches!(toast.level, ToastLevel::Success));
+    assert!(toast.message.contains(path.to_str().unwrap()));
+}
+
+#[test]
+fn autotune_save_profile_rejects_failed_cancelled_unrestored_and_empty_reports() {
+    let dir = AutotuneSaveDir::new();
+    let path = dir.0.join("recommended.toml");
+    let hw = autotune_profile_hardware();
+    let mut app = dir.app();
+    app.autotune.profile_save_path = path.to_str().unwrap().into();
+    for (outcome, restoration) in [
+        (AutotuneOutcome::Failed, AutotuneRestoration::Verified),
+        (AutotuneOutcome::Cancelled, AutotuneRestoration::Verified),
+        (AutotuneOutcome::Completed, AutotuneRestoration::Failed),
+        (AutotuneOutcome::Completed, AutotuneRestoration::NotNeeded),
+    ] {
+        app.autotune.last_report = Some(AutotuneReport {
+            outcome,
+            restoration,
+            ..autotune_previous_report()
+        });
+        app.save_autotune_profile(&hw);
+    }
+    app.autotune.last_report = Some(AutotuneReport {
+        recommendation: Some(BTreeMap::new()),
+        ..autotune_previous_report()
+    });
+    app.save_autotune_profile(&hw);
+    assert!(!path.exists());
+}
+
+#[test]
+fn autotune_save_profile_preserves_existing_destination() {
+    let dir = AutotuneSaveDir::new();
+    let path = dir.0.join("already-saved.toml");
+    fs::write(&path, b"leave existing profile bytes alone").unwrap();
+    let mut app = dir.app();
+    app.autotune.last_report = Some(autotune_previous_report());
+    app.autotune.profile_save_path = path.to_str().unwrap().into();
+
+    app.save_autotune_profile(&autotune_profile_hardware());
+
+    assert_eq!(fs::read(&path).unwrap(), b"leave existing profile bytes alone");
+    let toast = app.toast.as_ref().unwrap();
+    assert!(matches!(toast.level, ToastLevel::Error));
+    assert!(toast.message.contains("already exists"));
+    assert!(toast.message.contains(path.to_str().unwrap()));
+}
+
+#[test]
+fn autotune_save_profile_rejects_active_profile_alias_and_dangling_target() {
+    use std::os::unix::fs::symlink;
+
+    let dir = AutotuneSaveDir::new();
+    let active_parent = dir.0.join("persistence");
+    let alias_parent = dir.0.join("alias");
+    fs::create_dir(&active_parent).unwrap();
+    symlink(&active_parent, &alias_parent).unwrap();
+    let active_path = active_parent.join("active.toml");
+    let active_target = dir.0.join("target.toml");
+    let mut app = ZensmuApp::new_for_test(None, None);
+    app.autotune.last_report = Some(autotune_previous_report());
+    app.persist_status.active_profile_path = active_path.to_str().unwrap().into();
+    let hw = autotune_profile_hardware();
+
+    app.autotune.profile_save_path = alias_parent.join("active.toml").to_str().unwrap().into();
+    app.save_autotune_profile(&hw);
+    assert!(!active_path.exists());
+    assert!(app.toast.as_ref().unwrap().message.contains("active boot profile"));
+
+    symlink("../target.toml", &active_path).unwrap();
+    app.autotune.profile_save_path = active_target.to_str().unwrap().into();
+    app.save_autotune_profile(&hw);
+    assert!(!active_target.exists());
+    assert!(app.toast.as_ref().unwrap().message.contains("active boot profile"));
+}
+
+#[test]
+fn autotune_clears_stale_results_on_accepted_preview_or_live_request() {
+    for dry_run in [true, false] {
+        let mut app = ZensmuApp::new_for_test(None, None);
+        app.autotune.last_report = Some(autotune_previous_report());
+        app.autotune.record_progress(AutotuneProgress::Started {
+            offsets: [(2, -6)].into_iter().collect(),
+        });
+        app.autotune.record_progress(AutotuneProgress::Restoring);
+
+        assert!(app.admit_cli_action(autotune_action(dry_run)).is_some());
+        assert!(app.autotune.last_report.is_none());
+        assert!(app.autotune.progress_log.is_empty());
+        assert!(app.autotune.live_offsets.is_empty());
+        assert!(!app.autotune.offsets_uncertain);
+    }
+}
+
+#[test]
+fn autotune_rejects_preview_and_live_when_core_cycler_or_runner_is_busy() {
+    for dry_run in [true, false] {
+        let mut app = ZensmuApp::new_for_test(None, None);
+        let previous = autotune_previous_report();
+        app.autotune.last_report = Some(previous.clone());
+        let event = AutotuneProgress::Started {
+            offsets: [(2, -6)].into_iter().collect(),
+        };
+        app.autotune.record_progress(event.clone());
+
+        app.bench.running = true;
+        assert!(app.admit_cli_action(autotune_action(dry_run)).is_none());
+        assert_eq!(app.autotune.last_report.as_ref(), Some(&previous));
+        assert_eq!(app.autotune.progress_log.back(), Some(&event));
+        assert!(app.autotune.error.as_deref().unwrap().contains("Core-Cycler"));
+
+        app.bench.running = false;
+        app.runner.mark_in_flight_for_test(&CliAction::Status);
+        assert!(app.admit_cli_action(autotune_action(dry_run)).is_none());
+        assert_eq!(app.autotune.last_report.as_ref(), Some(&previous));
+        assert_eq!(app.autotune.progress_log.back(), Some(&event));
+        assert!(app.autotune.error.as_deref().unwrap().contains("already running"));
+    }
+}
+
+fn autotune_testing_fixture() -> (ZensmuApp, egui::Context) {
+    let mut app = ZensmuApp::new_for_test(None, None);
+    let ctx = egui::Context::default();
+    app.runner.mark_in_flight_for_test(&autotune_action(false));
+    for event in [
+        AutotuneProgress::Started {
+            offsets: [(2, -6)].into_iter().collect(),
+        },
+        AutotuneProgress::Setting {
+            phase: AutotunePhase::Search,
+            updates: vec![(2, -10)],
+        },
+    ] {
+        app.runner
+            .send_result_for_test(ElevatedResult::AutotuneProgress(event));
+    }
+    app.drain_cli_results(&ctx);
+    assert_eq!(app.autotune.live_offsets.get(&2), Some(&-6));
+    assert!(app.autotune.offsets_uncertain);
+
+    for event in [
+        AutotuneProgress::OffsetsVerified {
+            offsets: [(2, -10)].into_iter().collect(),
+        },
+        AutotuneProgress::Testing {
+            phase: AutotunePhase::Search,
+            core_index: 2,
+            logical_cpu: 3,
+            co: -10,
+        },
+    ] {
+        app.runner
+            .send_result_for_test(ElevatedResult::AutotuneProgress(event));
+    }
+    app.drain_cli_results(&ctx);
+    assert_eq!(app.autotune.live_offsets.get(&2), Some(&-10));
+    assert!(!app.autotune.offsets_uncertain);
+    (app, ctx)
+}
+
+#[test]
+fn autotune_retains_progress_and_recovers_originals_when_stop_restores() {
+    let (mut app, ctx) = autotune_testing_fixture();
+    app.request_autotune_stop();
+    for _ in 0..200 {
+        app.runner
+            .send_result_for_test(ElevatedResult::AutotuneProgress(AutotuneProgress::ProbeFinished {
+                core_index: 2,
+                co: -10,
+                passed: true,
+            }));
+    }
+    app.runner
+        .send_result_for_test(ElevatedResult::AutotuneProgress(AutotuneProgress::Restoring));
+    app.drain_cli_results(&ctx);
+    assert!(app.runner.is_autotune_running());
+    assert!(app.autotune.stopping);
+    assert!(app.autotune.offsets_uncertain);
+    assert!(!app.autotune.progress_log.iter().any(|event| matches!(
+        event,
+        AutotuneProgress::Started { .. }
+    )));
+
+    let restored = AutotuneProgress::Restored { verified: true };
+    app.runner
+        .send_result_for_test(ElevatedResult::AutotuneProgress(restored.clone()));
+    app.drain_cli_results(&ctx);
+    assert!(app.runner.is_autotune_running());
+    assert!(app.autotune.stopping);
+    assert_eq!(app.autotune.live_offsets.get(&2), Some(&-6));
+    assert!(!app.autotune.offsets_uncertain);
+
+    let mut report = autotune_previous_report();
+    report.outcome = AutotuneOutcome::Cancelled;
+    report.recommendation = None;
+    report.restore_co = [(2, -6)].into();
+    app.runner
+        .send_result_for_test(ElevatedResult::AutotuneFinished(Box::new(report)));
+    app.drain_cli_results(&ctx);
+    assert!(!app.runner.is_busy());
+    assert!(!app.autotune.stopping);
+    assert_eq!(app.autotune.progress_log.back(), Some(&restored));
+    assert_eq!(app.autotune.live_offsets.get(&2), Some(&-6));
+    assert!(!app.autotune.offsets_uncertain);
+}
+
+#[test]
+fn autotune_marks_last_probe_offset_unknown_if_result_is_lost_after_writes() {
+    let (mut app, ctx) = autotune_testing_fixture();
+    app.request_autotune_stop();
+    app.runner.send_result_for_test(ElevatedResult::Error {
+        title: autotune_action(false).title(),
+        message: "SMU disconnected".into(),
+    });
+    app.drain_cli_results(&ctx);
+
+    assert!(!app.runner.is_busy());
+    assert!(!app.autotune.stopping);
+    assert!(app.autotune.offsets_uncertain);
+    assert!(matches!(
+        app.autotune.progress_log.back(),
+        Some(AutotuneProgress::Testing { co: -10, .. })
+    ));
+}
+
+fn release_autotune_fixture_lock(owner: AutotuneCheckpointOwner, store: &AutotuneCheckpointStore) {
+    drop(owner);
+    // Other GUI tests spawn subprocesses. A concurrent fork can briefly hold
+    // the inherited descriptor until it execs, even though it is close-on-exec.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while store.is_locked().unwrap() {
+        assert!(std::time::Instant::now() < deadline, "fixture lock did not release");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn autotune_recovery_fixture() -> (AutotuneSaveDir, AutotuneCheckpointStore, AutotuneCheckpoint) {
+    let dir = AutotuneSaveDir::new();
+    let store = AutotuneCheckpointStore::new(dir.0.join("recovery"));
+    let hw = autotune_profile_hardware();
+    let targets = hw.topology.cores.iter().map(|core| (core.index, core.linux_cpus[0])).collect();
+    let mut saved = AutotuneCheckpoint::new(
+        "previous-boot".into(),
+        AutotuneConfig { floor: -25, probe_secs: 19, verify_secs: 47 },
+        AutotuneIdentity {
+            codename: hw.codename,
+            cpuid: hw.cpuid,
+            smu_version: hw.driver.smu_version,
+            topology: hw.topology.cores,
+            targets,
+        },
+        "/fixture/driver".into(),
+        [(0, -3), (1, -4)].into(),
+    ).unwrap();
+    let owner = store.try_lock().unwrap();
+    owner.start(&mut saved).unwrap();
+    saved.revision += 1;
+    saved.cores[0].deepest_passed = Some(-12);
+    saved.cores[1].deepest_passed = Some(-15);
+    saved.cursor = AutotuneCursor::ProbeArmed {
+        core_index: 1, last_pass: -15, first_fail: None, candidate: -20,
+    };
+    owner.commit(&saved).unwrap();
+    release_autotune_fixture_lock(owner, &store);
+    (dir, store, saved)
+}
+
+fn autotune_dispatch_queued_recovery_for_test(app: &mut ZensmuApp) -> CliAction {
+    let queued = app.pending_autotune_recovery_action.take().expect("recovery action was queued");
+    let action = app.admit_cli_action(queued).expect("recovery action was admitted");
+    app.runner.mark_in_flight_for_test(&action);
+    action
+}
+
+#[test]
+fn autotune_recovery_startup_skips_running_and_later_keeps_card_access() {
+    let (_dir, store, saved) = autotune_recovery_fixture();
+    let owner = store.try_lock().unwrap();
+    let mut app = ZensmuApp::new_for_test(None, None);
+    app.set_autotune_recovery_store_for_test(store.clone());
+    assert_eq!(app.autotune.recovery.as_ref().unwrap().state, AutotuneRecoveryState::Running);
+    assert!(!app.autotune.recovery_prompt);
+    app.preview_autotune_recovery();
+    assert!(app.pending_autotune_recovery_action.is_none());
+    release_autotune_fixture_lock(owner, &store);
+
+    app.select_tab(Tab::CurveOptimizer);
+    assert!(app.autotune.recovery_prompt);
+    assert_eq!(
+        app.autotune.recovery.as_ref().unwrap().session.as_ref().unwrap().next,
+        Some(AutotuneResumeStep::Search {
+            core_index: 1, logical_cpu: saved.identity.targets[1].1,
+            last_pass: -15, first_fail: Some(-20), candidate: Some(-17),
+        }),
+    );
+    app.autotune.recovery_prompt = false; // Later
+    app.select_tab(Tab::Dashboard);
+    app.select_tab(Tab::CurveOptimizer);
+    assert!(!app.autotune.recovery_prompt);
+    assert!(app.admit_cli_action(autotune_action(true)).is_none());
+    app.preview_autotune_recovery();
+    assert!(matches!(
+        app.pending_autotune_recovery_action,
+        Some(CliAction::AutotuneResume { kind: AutotuneRecoveryActionKind::Resume, token: None }),
+    ));
+    assert_eq!(store.load().unwrap(), Some(saved));
+}
+
+#[test]
+fn autotune_recovery_denial_keeps_checkpoint_and_changed_revision_requires_new_preview() {
+    let (_dir, store, mut saved) = autotune_recovery_fixture();
+    let mut app = ZensmuApp::new_for_test(None, None);
+    let ctx = egui::Context::default();
+    app.set_autotune_recovery_store_for_test(store.clone());
+
+    let session = app.autotune.recovery.as_ref().unwrap().session.as_ref().unwrap();
+    let preview = AutotuneRecoveryPreview::Resume(AutotuneResumePreview {
+        session_id: session.session_id.clone(),
+        revision: session.revision,
+        config: session.config,
+        current_co: [(0, 0), (1, 0)].into(),
+        restore_co: [(0, -8), (1, -10)].into(),
+        restore_source: AutotuneRestoreSource::ActiveProfile,
+        new_boot: true,
+        interruption: session.interruption.clone(),
+        next: session.next.clone().unwrap(),
+        token: "checked-fixture-plan".into(),
+    });
+    app.preview_autotune_recovery();
+    autotune_dispatch_queued_recovery_for_test(&mut app);
+    app.runner.send_result_for_test(ElevatedResult::AutotuneRecoveryPreview(Box::new(preview.clone())));
+    app.drain_cli_results(&ctx);
+    assert_eq!(app.autotune.recovery_preview.as_deref(), Some(&preview));
+    assert!(!app.runner.is_autotune_running());
+
+    app.confirm_autotune_recovery(preview.clone());
+    let live = autotune_dispatch_queued_recovery_for_test(&mut app);
+    assert!(matches!(&live, CliAction::AutotuneResume { token: Some(token), .. } if token == preview.token()));
+    assert!(app.runner.is_autotune_running());
+    app.runner.send_result_for_test(ElevatedResult::Error {
+        title: live.title(),
+        message: "PolicyKit authentication was dismissed.".into(),
+    });
+    app.drain_cli_results(&ctx);
+    assert_eq!(app.autotune.recovery.as_ref().unwrap().state, AutotuneRecoveryState::Interrupted);
+    assert!(app.autotune.recovery_action_error.as_deref().unwrap().contains("authentication"));
+    assert!(!app.autotune.recovery_prompt);
+    assert!(!app.runner.is_busy());
+    assert_eq!(store.load().unwrap().as_ref(), Some(&saved));
+
+    app.preview_autotune_recovery();
+    autotune_dispatch_queued_recovery_for_test(&mut app);
+    app.runner.send_result_for_test(ElevatedResult::AutotuneRecoveryPreview(Box::new(preview.clone())));
+    app.drain_cli_results(&ctx);
+    let owner = store.try_lock().unwrap();
+    saved.revision += 1;
+    owner.commit(&saved).unwrap();
+    release_autotune_fixture_lock(owner, &store);
+    app.confirm_autotune_recovery(preview);
+    assert!(app.pending_autotune_recovery_action.is_none());
+    assert!(app.autotune.recovery_preview.is_none());
+    assert!(app.autotune.recovery_action_error.as_deref().unwrap().contains("new preview"));
+}
+
+#[test]
+fn autotune_recovery_acknowledging_finished_report_never_installs_historical_offsets() {
+    let (_dir, store, mut saved) = autotune_recovery_fixture();
+    let report = AutotuneReport {
+        cores: saved.cores.clone(),
+        restore_co: saved.restore_co.clone(),
+        recommendation: Some([(0, -10), (1, -13)].into()),
+        ..autotune_previous_report()
+    };
+    let owner = store.try_lock().unwrap();
+    saved.revision += 1;
+    saved.cursor = AutotuneCursor::Finished { report: report.clone() };
+    owner.commit(&saved).unwrap();
+    release_autotune_fixture_lock(owner, &store);
+    let proposal = AutotuneRecoveryPreview::finished(&saved).unwrap();
+    let mut app = ZensmuApp::new_for_test(None, None);
+    let ctx = egui::Context::default();
+    app.autotune.live_offsets = [(0, -5), (1, -6)].into();
+    app.disclaimer_accepted = false;
+    app.set_autotune_recovery_store_for_test(store.clone());
+
+    app.preview_autotune_recovery();
+    assert!(matches!(
+        autotune_dispatch_queued_recovery_for_test(&mut app),
+        CliAction::AutotuneResume { kind: AutotuneRecoveryActionKind::Finished, token: None },
+    ));
+    app.runner.send_result_for_test(ElevatedResult::AutotuneRecoveryPreview(Box::new(proposal.clone())));
+    app.drain_cli_results(&ctx);
+    assert_eq!(app.autotune.recovery_preview.as_deref(), Some(&proposal));
+    assert!(app.autotune.savable_recommendation().is_none());
+    assert!(store.load().unwrap().is_some());
+
+    app.confirm_autotune_recovery(proposal);
+    assert!(matches!(
+        autotune_dispatch_queued_recovery_for_test(&mut app),
+        CliAction::AutotuneResume { kind: AutotuneRecoveryActionKind::Finished, token: Some(_) },
+    ));
+    assert!(!app.runner.is_autotune_running());
+    let owner = store.try_lock().unwrap();
+    owner.discard().unwrap();
+    release_autotune_fixture_lock(owner, &store);
+    app.runner.send_result_for_test(ElevatedResult::AutotuneFinished(Box::new(report)));
+    app.drain_cli_results(&ctx);
+    assert!(app.autotune.recovery.is_none());
+    assert!(app.autotune.last_report.is_none());
+    assert_eq!(app.autotune.live_offsets, [(0, -5), (1, -6)].into());
+}
+
+#[test]
+fn autotune_resumed_progress_and_report_use_restore_target_not_starting_offsets() {
+    let mut app = ZensmuApp::new_for_test(None, None);
+    let state = &mut app.autotune;
+    let config = AutotuneConfig { floor: -25, probe_secs: 19, verify_secs: 47 };
+    let restore_co = BTreeMap::from([(0, -8), (1, -10)]);
+    state.record_progress(AutotuneProgress::Resumed {
+        config,
+        restore_co: restore_co.clone(),
+        next: AutotuneResumeStep::Neutral,
+        interruption: None,
+    });
+    state.record_progress(AutotuneProgress::Started { offsets: [(0, 3), (1, 3)].into() });
+    assert!(state.offsets_uncertain, "the initial restoration has not been verified");
+    state.record_progress(AutotuneProgress::OffsetsVerified { offsets: [(0, 0), (1, 0)].into() });
+    assert!(!state.offsets_uncertain);
+    state.record_progress(AutotuneProgress::Restoring);
+    state.record_progress(AutotuneProgress::Restored { verified: true });
+    assert_eq!(state.live_offsets, restore_co);
+    assert_eq!(state.resume_config, Some(config));
+    assert_ne!(state.probe_secs, config.probe_secs, "do not rewrite the new-run draft");
+
+    state.live_offsets = [(0, -17), (1, 0)].into();
+    state.finish_run(&AutotuneReport { restore_co: restore_co.clone(), ..autotune_previous_report() });
+    assert_eq!(state.live_offsets, restore_co);
+
+    state.reset_run();
+    let mut legacy = autotune_previous_report();
+    legacy.restore_co.clear();
+    legacy.cores = vec![zensmu_core::bench::autotune::AutotuneCoreResult {
+        index: 1, original: -3, deepest_passed: Some(-15), floor_reached: false,
+    }];
+    state.finish_run(&legacy);
+    assert_eq!(state.live_offsets, [(1, -3)].into());
+}
+
+#[test]
+fn autotune_live_run_blocks_core_cycler_start() {
+    let mut app = ZensmuApp::new_for_test(None, None);
+    app.runner.mark_in_flight_for_test(&autotune_action(false));
+    app.start_bench(&egui::Context::default());
+
+    assert!(!app.bench.running);
+    assert!(app.bench.error.as_deref().unwrap().contains("Per-core Auto Tune"));
+}
+
+const AUTOTUNE_RECOMMENDATION: [(u32, i32); 2] = [(0, -9), (1, -11)];
+
+fn autotune_apply_app() -> ZensmuApp {
+    let mut app = ZensmuApp::new_for_test(Some(autotune_profile_hardware()), None);
+    app.autotune.last_report = Some(AutotuneReport {
+        recommendation: Some(AUTOTUNE_RECOMMENDATION.into_iter().collect()),
+        ..autotune_previous_report()
+    });
+    app
+}
+
+fn autotune_apply_action(dry_run: bool) -> CliAction {
+    CliAction::AutotuneApply {
+        updates: AUTOTUNE_RECOMMENDATION.to_vec(),
+        dry_run,
+    }
+}
+
+#[test]
+fn autotune_apply_selects_a_preview_without_staging_a_profile_or_requesting_consent() {
+    let mut app = autotune_apply_app();
+    app.disclaimer_accepted = false;
+    app.autotune.profile_save_path = "unused.toml".into();
+    app.profile_editor.toml_text = "unsaved invalid TOML draft".into();
+    let persist_status = app.persist_status.clone();
+
+    let preview = app.autotune_apply_preview_action().unwrap();
+    let admitted = app.admit_cli_action(preview).unwrap();
+    assert!(matches!(
+        admitted,
+        CliAction::AutotuneApply { updates, dry_run: true }
+            if updates == AUTOTUNE_RECOMMENDATION
+    ));
+    assert!(app.disclaimer_modal.is_none());
+    assert!(app.staging_profile_path.is_none());
+    assert_eq!(app.autotune.profile_save_path, "unused.toml");
+    assert_eq!(app.profile_editor.toml_text, "unsaved invalid TOML draft");
+    assert_eq!(app.persist_status, persist_status);
+}
+
+#[test]
+fn autotune_apply_rejects_unverified_failed_missing_or_empty_recommendations() {
+    let mut app = autotune_apply_app();
+    let report = app.autotune.last_report.take().unwrap();
+    for candidate in [
+        None,
+        Some(AutotuneReport { outcome: AutotuneOutcome::Failed, ..report.clone() }),
+        Some(AutotuneReport { outcome: AutotuneOutcome::Cancelled, ..report.clone() }),
+        Some(AutotuneReport { restoration: AutotuneRestoration::Failed, ..report.clone() }),
+        Some(AutotuneReport { recommendation: Some(BTreeMap::new()), ..report }),
+    ] {
+        app.autotune.last_report = candidate;
+        assert!(app.autotune_apply_preview_action().is_none());
+        for dry_run in [true, false] {
+            assert!(app.admit_cli_action(autotune_apply_action(dry_run)).is_none());
+            assert!(app.autotune.error.as_deref().unwrap().contains("verified restoration"));
+        }
+    }
+}
+
+#[test]
+fn autotune_apply_rejects_unsupported_incomplete_or_mismatched_topology() {
+    for change in [
+        (|hw: &mut HardwareContext| hw.capabilities.get_co_per_core = None) as fn(&mut HardwareContext),
+        |hw| hw.capabilities.set_co_per_core = None,
+        |hw| hw.topology.complete = false,
+        |hw| { hw.topology.cores.pop(); },
+        |hw| hw.topology.cores[1].index = 2,
+    ] {
+        let mut app = autotune_apply_app();
+        change(app.hw.as_mut().unwrap());
+        for dry_run in [true, false] {
+            assert!(app.admit_cli_action(autotune_apply_action(dry_run)).is_none());
+        }
+    }
+}
+
+#[test]
+fn autotune_apply_rejects_recommendations_outside_soft_bounds() {
+    let mut app = autotune_apply_app();
+    let bounds = app.hw.as_ref().unwrap().capabilities.co_bounds.unwrap();
+    for margin in [bounds.soft_min - 1, bounds.max + 1] {
+        app.autotune.last_report.as_mut().unwrap().recommendation.as_mut().unwrap().insert(1, margin);
+        let preview = app.autotune_apply_preview_action().unwrap();
+        assert!(app.admit_cli_action(preview.clone()).is_none());
+        assert!(app.admit_cli_action(preview.into_live()).is_none());
+        assert!(app.autotune.error.as_deref().unwrap().contains("core 1"));
+    }
+}
+
+#[test]
+fn autotune_apply_rejects_preview_and_live_when_core_cycler_or_runner_is_busy() {
+    for dry_run in [true, false] {
+        let mut app = autotune_apply_app();
+        let previous = app.autotune.last_report.clone();
+        app.disclaimer_accepted = false;
+        app.bench.running = true;
+        assert!(app.admit_cli_action(autotune_apply_action(dry_run)).is_none());
+        assert!(app.autotune.error.as_deref().unwrap().contains("Core-Cycler"));
+
+        app.bench.running = false;
+        app.runner.mark_in_flight_for_test(&CliAction::Status);
+        assert!(app.admit_cli_action(autotune_apply_action(dry_run)).is_none());
+        assert!(app.autotune.error.as_deref().unwrap().contains("already running"));
+        assert!(app.disclaimer_modal.is_none());
+        assert_eq!(app.autotune.last_report, previous);
+    }
+}
+
+#[test]
+fn autotune_apply_rechecks_obsolete_actions_at_confirmation_and_after_disclaimer() {
+    let mut app = autotune_apply_app();
+    app.disclaimer_accepted = false;
+    let preview = app.autotune_apply_preview_action().unwrap();
+    let live = app.admit_cli_action(preview).unwrap().into_live();
+
+    // Confirming a preview of a changed recommendation must not open the first-write disclaimer.
+    let mut changed = app.autotune.last_report.clone().unwrap();
+    changed.recommendation.as_mut().unwrap().insert(0, -8);
+    let original = app.autotune.last_report.replace(changed.clone()).unwrap();
+    assert!(app.admit_cli_action(live.clone()).is_none());
+    assert!(app.disclaimer_modal.is_none());
+    assert!(app.autotune.error.as_deref().unwrap().contains("Preview it again"));
+
+    app.autotune.last_report = Some(original);
+    assert!(app.admit_cli_action(live).is_none());
+    let pending = app.disclaimer_modal.take().unwrap();
+    assert!(matches!(
+        &pending,
+        CliAction::AutotuneApply { updates, dry_run: false }
+            if updates == &AUTOTUNE_RECOMMENDATION
+    ));
+
+    // Acknowledge and re-admit as accept_disclaimer_modal does, without spawning a command.
+    app.disclaimer_accepted = true;
+    assert!(app.admit_cli_action(pending.clone()).is_some());
+    app.autotune.last_report = Some(changed);
+    assert!(app.admit_cli_action(pending).is_none());
+    assert!(app.disclaimer_modal.is_none());
+    assert!(app.autotune.error.as_deref().unwrap().contains("Preview it again"));
+}
+
+#[test]
+fn autotune_live_apply_blocks_core_cycler_start() {
+    let mut app = ZensmuApp::new_for_test(None, None);
+    app.runner.mark_in_flight_for_test(&autotune_apply_action(false));
+    app.start_bench(&egui::Context::default());
+
+    assert!(!app.bench.running);
+    assert!(app.bench.error.as_deref().unwrap().contains("recommendation"));
 }
 
 #[test]

@@ -1,3 +1,4 @@
+pub mod autotune_checkpoint;
 pub mod bounds;
 pub mod disclaimer;
 pub mod guard;
@@ -7,7 +8,8 @@ pub mod snapshot;
 use crate::error::{Error, Result};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +45,25 @@ pub(crate) fn sync_dir_best_effort(dir: &Path) {
     }
 }
 
+/// Directory `fsync` whose failure must stop the caller from relying on durability.
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
+    File::open(dir)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| map_io_err(dir, error))
+}
+
+fn set_file_group(file: &File, group: u32) -> std::io::Result<()> {
+    if file.metadata()?.gid() == group {
+        return Ok(());
+    }
+    // SAFETY: The descriptor is live; -1 keeps the current user owner.
+    if unsafe { libc::fchown(file.as_raw_fd(), !0, group) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -52,9 +73,8 @@ fn parent_dir(path: &Path) -> &Path {
 /// Create a unique sibling temporary file with `O_EXCL` (`create_new(true)`),
 /// write all `bytes`, `fsync`, and close before returning its path.
 /// Cleans up the temp file on any write/sync failure.
-fn write_temp_sibling(target: &Path, bytes: &[u8]) -> Result<(PathBuf, PathBuf)> {
-    let parent = parent_dir(target).to_path_buf();
-    fs::create_dir_all(&parent).map_err(|e| map_io_err(&parent, e))?;
+fn write_temp_sibling(target: &Path, bytes: &[u8], attributes: Option<(u32, u32)>) -> Result<PathBuf> {
+    let parent = parent_dir(target);
 
     let file_name = target
         .file_name()
@@ -68,6 +88,7 @@ fn write_temp_sibling(target: &Path, bytes: &[u8]) -> Result<(PathBuf, PathBuf)>
         match OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(if attributes.is_some() { 0o600 } else { 0o666 })
             .open(&candidate)
         {
             Ok(f) => break (f, candidate),
@@ -76,25 +97,46 @@ fn write_temp_sibling(target: &Path, bytes: &[u8]) -> Result<(PathBuf, PathBuf)>
         }
     };
 
-    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    let write_res = file
+        .write_all(bytes)
+        .and_then(|()| {
+            if let Some((mode, group)) = attributes {
+                set_file_group(&file, group)?;
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
+            file.sync_all()
+        });
     drop(file);
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(map_io_err(&tmp_path, e));
     }
 
-    Ok((parent, tmp_path))
+    Ok(tmp_path)
 }
 
 /// Atomically write `bytes` to `target` (temp file + `fsync` + `rename` + dir `fsync`).
 pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
-    let (parent, tmp_path) = write_temp_sibling(target, bytes)?;
+    let parent = parent_dir(target);
+    fs::create_dir_all(parent).map_err(|e| map_io_err(parent, e))?;
+    publish_atomic(target, bytes, None)?;
+    sync_dir_best_effort(parent);
+    Ok(())
+}
+
+/// Atomically replace a file in an existing trusted directory and require a successful
+/// directory `fsync`. A sync error after rename leaves an indeterminate durable revision.
+pub(crate) fn write_atomic_durable(target: &Path, bytes: &[u8], mode: u32, group: u32) -> Result<()> {
+    publish_atomic(target, bytes, Some((mode, group)))?;
+    sync_dir(parent_dir(target))
+}
+
+fn publish_atomic(target: &Path, bytes: &[u8], attributes: Option<(u32, u32)>) -> Result<()> {
+    let tmp_path = write_temp_sibling(target, bytes, attributes)?;
     fs::rename(&tmp_path, target).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         map_io_err(target, e)
-    })?;
-    sync_dir_best_effort(&parent);
-    Ok(())
+    })
 }
 
 /// Atomically create `target` ONLY if it does not already exist.

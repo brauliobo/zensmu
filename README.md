@@ -122,8 +122,9 @@ sudo zensmu shaper set --freq high --temp med=-15
 sudo zensmu pbo set --ppt 105W --tdc 80A --edc 150A --tctl 85C --scalar 1 --fmax 5550
 sudo zensmu apu set --stapm 25W --fast 35W --slow 28W --tdc-soc 15A --apu-skin 70C --mode max-performance
 
-# Per-core stability test, automated undervolt sweep, recording & Prometheus exporter
+# Per-core stability test and tuning, all-core sweep, recording & Prometheus exporter
 sudo zensmu test --duration 30s --workload mixed --rollback-on-fail
+zensmu autotune --floor -25 --probe-duration 30s --verify-duration 120s --dry-run
 sudo zensmu sweep --steps 0,-10,-15,-20,-25,-30 --markdown          # built-in all-core stress
 sudo zensmu sweep --steps 0,-15,-20,-25,-30 --markdown -- stress-ng --cpu 0 --timeout 60s --verify
 zensmu record --interval 1s --duration 10m --pts-name ryzen-co20
@@ -135,6 +136,16 @@ sudo zensmu reset
 sudo zensmu persist save --enable              # /etc/zensmu/active.toml + boot/resume guard
 zensmu report --raw-pm-table --open            # privacy-safe CPU support / bug report
 ```
+
+`zensmu autotune` (also **Per-core Auto Tune** on the GUI Curve Optimizer tab) searches each physical core separately, then tests the recommended offsets together with one sequential pass through all cores. It verifies restoration before recommending offsets and never applies the recommendation automatically. A passing result only covers the workloads and durations tested.
+
+While Auto Tune runs, the **Live tuning panel** shows the active core, the last verified offsets, and a running log of the current and next steps. An offset being written or restored is not shown as verified until it is read back.
+
+After a successful run and verified restoration, use **Preview & Apply Profile** to review the recommended CPU offsets and apply them only after confirmation. This changes the current per-core CO settings, not boot persistence. To keep a copy instead, use **Save Profile** to export a new TOML file that you can load later under **Profiles & Safety**.
+
+Do not change Curve Optimizer settings from another tool during a run. Use Ctrl+C in the CLI or **Stop and restore** in the GUI to cancel and let restoration finish. A hang, SIGKILL, or power loss can prevent automatic restoration, but the saved search does not restart by itself. The GUI offers to continue an interrupted session; choosing **Later** leaves it available on the Curve Optimizer tab.
+
+From the CLI, use `zensmu autotune --recovery-status` to inspect the saved session and `sudo zensmu autotune --resume --dry-run --json` to preview the next step. Run `sudo zensmu autotune --resume` and confirm to proceed. After a reboot, the restoration target comes from the CPU CO in `/etc/zensmu/active.toml`: `all` applies to every core, then per-core entries override it. Without `all`, unspecified cores keep their current offsets. If the file is absent, Auto Tune uses the original offsets. An interrupted probe is not counted as a compute failure or tested again. If only restoration remains, `--resume` restores the target without running a workload. `--discard-recovery` deletes the saved session; it does not restore or otherwise change CPU settings.
 
 > Conservative soft bounds (e.g., CO `-35` on Zen 4/5, `-25` on Zen 3; PPT `230 W`) require `--allow-extreme`; hardware ceilings (e.g., `95 °C` Tctl) cannot be bypassed.
 

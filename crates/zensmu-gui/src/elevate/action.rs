@@ -1,5 +1,6 @@
 //! Structured CLI action definitions and argument batch builders.
 
+use std::fmt::Write;
 use std::path::PathBuf;
 use zensmu_core::bench::BenchWorkload;
 use zensmu_core::driver::DriverInstallMethod;
@@ -13,6 +14,14 @@ pub const TITLE_PERSIST_LIVE_ENABLE: &str = "Persist Live SMU & Enable Boot Serv
 pub const TITLE_ENABLE_BOOT_SERVICE: &str = "Enable Boot Service";
 pub const TITLE_DISABLE_BOOT_SERVICE: &str = "Disable Boot Service";
 pub const TITLE_COLLECT_HARDWARE_REPORT: &str = "Collect Hardware Report";
+
+/// The action presented for a saved Auto Tune session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutotuneRecoveryActionKind {
+    Resume,
+    RestoreOnly,
+    Finished,
+}
 
 /// Structured representation of a `zensmu` CLI invocation requested by the GUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +44,11 @@ pub enum CliAction {
     CoSetCores {
         updates: Vec<(u32, i32)>,
         allow_extreme: bool,
+        dry_run: bool,
+    },
+    /// Apply a verified Auto Tune recommendation with `zensmu co set --core <spec>`.
+    AutotuneApply {
+        updates: Vec<(u32, i32)>,
         dry_run: bool,
     },
     /// `zensmu co set --igpu=<margin>`
@@ -120,6 +134,19 @@ pub enum CliAction {
         custom_cmd: Option<String>,
         dry_run: bool,
     },
+    /// `zensmu autotune --floor <margin> --probe-duration <duration> --verify-duration <duration>`
+    Autotune {
+        floor: i32,
+        probe_secs: u64,
+        verify_secs: u64,
+        dry_run: bool,
+    },
+    /// `zensmu autotune --resume` with the saved configuration. Only a typed preview
+    /// can supply the token for the confirmed invocation.
+    AutotuneResume {
+        kind: AutotuneRecoveryActionKind,
+        token: Option<String>,
+    },
 }
 
 impl CliAction {
@@ -146,6 +173,13 @@ impl CliAction {
                     format!("Preview Per-Core CO ({} cores)", updates.len())
                 } else {
                     format!("Apply Per-Core CO ({} cores)", updates.len())
+                }
+            }
+            Self::AutotuneApply { dry_run, .. } => {
+                if *dry_run {
+                    "Preview Auto Tune Recommendation".into()
+                } else {
+                    "Apply Auto Tune Recommendation".into()
                 }
             }
             Self::CoSetIgpu {
@@ -260,29 +294,67 @@ impl CliAction {
                     format!("Run Undervolt Sweep ({} steps)", steps.len())
                 }
             }
+            Self::Autotune { dry_run, .. } => {
+                if *dry_run {
+                    "Preview Per-core Auto Tune".into()
+                } else {
+                    "Run Per-core Auto Tune".into()
+                }
+            }
+            Self::AutotuneResume { kind, token } => match (kind, token.is_some()) {
+                (AutotuneRecoveryActionKind::Resume, false) => "Preview Auto Tune Resume".into(),
+                (AutotuneRecoveryActionKind::Resume, true) => "Resume Per-core Auto Tune".into(),
+                (AutotuneRecoveryActionKind::RestoreOnly, false) => {
+                    "Preview CPU CO Restoration".into()
+                }
+                (AutotuneRecoveryActionKind::RestoreOnly, true) => {
+                    "Restore CPU CO (No Workload)".into()
+                }
+                (AutotuneRecoveryActionKind::Finished, false) => "View Saved Auto Tune Report".into(),
+                (AutotuneRecoveryActionKind::Finished, true) => "Acknowledge Auto Tune Report".into(),
+            },
         }
     }
 
-    /// Returns `true` for live tuning/persistence actions that require a one-time risk disclaimer.
-    /// Read-only queries, dry-run previews, and recovery/reset actions bypass the disclaimer.
-    pub fn requires_tuning_disclaimer(&self) -> bool {
+    /// Whether this is a fresh Auto Tune or an action on its saved session.
+    pub fn is_autotune(&self) -> bool {
+        matches!(self, Self::Autotune { .. } | Self::AutotuneResume { .. })
+    }
+
+    pub(super) fn is_cancellable_autotune(&self) -> bool {
         matches!(
             self,
-            Self::CoSetAll { dry_run: false, .. }
-                | Self::CoSetCores { dry_run: false, .. }
-                | Self::CoSetIgpu { dry_run: false, .. }
-                | Self::ShaperSetTier { dry_run: false, .. }
-                | Self::ShaperSetAll { dry_run: false, .. }
-                | Self::PboSet { dry_run: false, .. }
-                | Self::ApuSet { dry_run: false, .. }
-                | Self::ProfileApply { dry_run: false, .. }
-                | Self::Sweep { dry_run: false, .. }
-                | Self::PersistSave { .. }
-                | Self::PersistSetService { enable: true, .. }
+            Self::Autotune { dry_run: false, .. }
+                | Self::AutotuneResume {
+                    kind: AutotuneRecoveryActionKind::Resume | AutotuneRecoveryActionKind::RestoreOnly,
+                    token: Some(_),
+                }
         )
     }
 
+    /// Returns `true` for live tuning/persistence actions that require a one-time risk disclaimer.
+    /// Read-only queries, previews, and non-tuning recovery/reset actions bypass the disclaimer.
+    pub fn requires_tuning_disclaimer(&self) -> bool {
+        self.is_cancellable_autotune()
+            || matches!(
+                self,
+                Self::CoSetAll { dry_run: false, .. }
+                    | Self::CoSetCores { dry_run: false, .. }
+                    | Self::AutotuneApply { dry_run: false, .. }
+                    | Self::CoSetIgpu { dry_run: false, .. }
+                    | Self::ShaperSetTier { dry_run: false, .. }
+                    | Self::ShaperSetAll { dry_run: false, .. }
+                    | Self::PboSet { dry_run: false, .. }
+                    | Self::ApuSet { dry_run: false, .. }
+                    | Self::ProfileApply { dry_run: false, .. }
+                    | Self::Sweep { dry_run: false, .. }
+                    | Self::PersistSave { .. }
+                    | Self::PersistSetService { enable: true, .. }
+            )
+    }
+
     /// Return the live (non-dry-run) counterpart of a dry-run action.
+    /// Auto Tune recovery is intentionally separate: confirmation needs the token from its preview.
     pub fn into_live(self) -> Self {
         match self {
             Self::CoSetAll {
@@ -301,6 +373,10 @@ impl CliAction {
             } => Self::CoSetCores {
                 updates,
                 allow_extreme,
+                dry_run: false,
+            },
+            Self::AutotuneApply { updates, .. } => Self::AutotuneApply {
+                updates,
                 dry_run: false,
             },
             Self::CoSetIgpu {
@@ -379,6 +455,17 @@ impl CliAction {
                 custom_cmd,
                 dry_run: false,
             },
+            Self::Autotune {
+                floor,
+                probe_secs,
+                verify_secs,
+                ..
+            } => Self::Autotune {
+                floor,
+                probe_secs,
+                verify_secs,
+                dry_run: false,
+            },
             other => other,
         }
     }
@@ -389,6 +476,7 @@ impl CliAction {
             self,
             Self::CoSetAll { dry_run: true, .. }
                 | Self::CoSetCores { dry_run: true, .. }
+                | Self::AutotuneApply { dry_run: true, .. }
                 | Self::CoSetIgpu { dry_run: true, .. }
                 | Self::CoReset { dry_run: true }
                 | Self::ShaperSetTier { dry_run: true, .. }
@@ -401,6 +489,8 @@ impl CliAction {
                 | Self::Rollback { dry_run: true }
                 | Self::Reset { dry_run: true }
                 | Self::Sweep { dry_run: true, .. }
+                | Self::Autotune { dry_run: true, .. }
+                | Self::AutotuneResume { token: None, .. }
         )
     }
 
@@ -453,16 +543,9 @@ impl CliAction {
                 updates,
                 allow_extreme,
                 dry_run,
-            } => {
-                let spec = updates
-                    .iter()
-                    .map(|(core, margin)| format!("{core}={margin}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let mut args = vec!["co".into(), "set".into(), "--core".into(), spec];
-                append_write_flags(&mut args, *allow_extreme, *dry_run);
-                args.push("--json".into());
-                vec![args]
+            } => vec![build_co_cores_args(updates, *allow_extreme, *dry_run)],
+            Self::AutotuneApply { updates, dry_run } => {
+                vec![build_co_cores_args(updates, false, *dry_run)]
             }
             Self::CoSetIgpu {
                 margin,
@@ -744,7 +827,42 @@ impl CliAction {
                 args.push("--json".into());
                 vec![args]
             }
+            Self::Autotune {
+                floor,
+                probe_secs,
+                verify_secs,
+                ..
+            } => {
+                let args = vec![
+                    "autotune".into(),
+                    "--floor".into(),
+                    floor.to_string(),
+                    "--probe-duration".into(),
+                    format!("{probe_secs}s"),
+                    "--verify-duration".into(),
+                    format!("{verify_secs}s"),
+                ];
+                self.with_autotune_flags(args)
+            }
+            Self::AutotuneResume { token, .. } => {
+                let mut args = vec!["autotune".into(), "--resume".into()];
+                if let Some(token) = token {
+                    args.push("--resume-token".into());
+                    args.push(token.clone());
+                }
+                self.with_autotune_flags(args)
+            }
         }
+    }
+
+    fn with_autotune_flags(&self, mut args: Vec<String>) -> Vec<Vec<String>> {
+        append_write_flags(&mut args, false, self.is_dry_run());
+        if self.is_cancellable_autotune() {
+            args.push("--cancel-on-stdin-close".into());
+            args.push("--progress-json".into());
+        }
+        args.push("--json".into());
+        vec![args]
     }
 }
 
@@ -757,6 +875,20 @@ fn append_write_flags(args: &mut Vec<String>, allow_extreme: bool, dry_run: bool
     } else {
         args.push("--yes".into());
     }
+}
+
+fn build_co_cores_args(updates: &[(u32, i32)], allow_extreme: bool, dry_run: bool) -> Vec<String> {
+    let mut spec = String::new();
+    for (i, (core, margin)) in updates.iter().enumerate() {
+        if i != 0 {
+            spec.push(',');
+        }
+        write!(spec, "{core}={margin}").unwrap();
+    }
+    let mut args = vec!["co".into(), "set".into(), "--core".into(), spec];
+    append_write_flags(&mut args, allow_extreme, dry_run);
+    args.push("--json".into());
+    args
 }
 
 fn build_shaper_tier_args(

@@ -391,6 +391,69 @@ fn harvested_vermeer_5600x_discovers_active_slots_for_get_and_set() {
 }
 
 #[test]
+fn autotune_harvested_masks_are_required_for_writes_and_rollback() {
+    use crate::safety::snapshot::SmuStateSnapshot;
+    use crate::session::ConfirmationRollback;
+
+    let transport = HarvestedMockTransport::new_vermeer_5600x();
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::Vermeer,
+        cpuid: None,
+        topology: CpuTopology::synthetic(1, 6, 2),
+        capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+    };
+    let original = hw.capabilities.co_bounds.unwrap().min;
+    // Logical core 3 is physical slot 5 on this harvested CCD.
+    transport
+        .margins
+        .lock()
+        .unwrap()
+        .insert(5 << 20, original as i16);
+    let mut snapshot = SmuStateSnapshot::new(hw.codename, hw.topology.physical_cores);
+    snapshot.co_per_core = Some(
+        get_cpu_co(&transport, &hw, &mut MailboxHealthCache::default())
+            .unwrap()
+            .into_iter()
+            .map(|core| (core.core_index, core.margin))
+            .collect(),
+    );
+    let updates = [(1, -5), (3, -10)];
+    let operations = set_co_cores(&transport, &hw, &updates, false, true).unwrap();
+    let rollback = ConfirmationRollback::plan_strict_cpu_co(&hw, &snapshot, &operations).unwrap();
+
+    set_co_cores_strict(&transport, &hw, &updates).unwrap();
+    assert_eq!(transport.margins.lock().unwrap()[&(5 << 20)], -10);
+
+    // An incomplete scan rejects strict writes and strict rollback, even though
+    // writing sequential slot 1 would succeed.
+    let unreadable = 7 << 20;
+    let saved_margin = transport
+        .margins
+        .lock()
+        .unwrap()
+        .remove(&unreadable)
+        .unwrap();
+    assert!(matches!(
+        set_co_cores_strict(&transport, &hw, &[(1, -15)]),
+        Err(Error::SmuRejected { .. })
+    ));
+    assert!(rollback.restore(&transport, &hw).is_err());
+    assert_eq!(transport.margins.lock().unwrap()[&(1 << 20)], -5);
+    assert_eq!(transport.margins.lock().unwrap()[&(5 << 20)], -10);
+
+    transport
+        .margins
+        .lock()
+        .unwrap()
+        .insert(unreadable, saved_margin);
+    rollback.restore(&transport, &hw).unwrap();
+    let margins = transport.margins.lock().unwrap();
+    assert_eq!(margins[&(1 << 20)], 0);
+    assert_eq!(margins[&(5 << 20)], original as i16);
+}
+
+#[test]
 fn cezanne_co_and_igpu_writes_succeed_when_rsmu_readback_or_primary_is_locked() {
     use std::sync::Mutex;
 

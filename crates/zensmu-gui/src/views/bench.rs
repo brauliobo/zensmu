@@ -20,6 +20,8 @@ fn format_bench_workload_label(workload: BenchWorkload) -> &'static str {
 
 pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
     let running = app.bench.running;
+    let autotune_running = app.runner.is_autotune_running();
+    let applying_autotune = app.runner.is_applying_autotune();
     let mut start_clicked = false;
     let mut stop_clicked = false;
 
@@ -60,12 +62,17 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                     }
                 } else if ui
                     .add_enabled(
-                        app.hw.is_some(),
+                        app.hw.is_some() && !autotune_running && !applying_autotune,
                         cta_button("Run Core-Cycler", CTA_EMERALD),
                     )
                     .on_hover_text(
                         "Pin deterministic self-checking stress threads core-by-core without root",
                     )
+                    .on_disabled_hover_text(if applying_autotune {
+                        "Wait for the Auto Tune profile to finish applying before starting Core-Cycler"
+                    } else {
+                        "Wait for Per-core Auto Tune to finish before starting Core-Cycler"
+                    })
                     .clicked()
                 {
                     start_clicked = true;

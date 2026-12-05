@@ -8,7 +8,7 @@ mod tests;
 mod validate;
 
 use crate::error::{Error, Result};
-use crate::safety::{map_io_err, write_atomic};
+use crate::safety::{map_io_err, write_atomic, write_atomic_create_new};
 use crate::types::{ApuPowerMode, Codename, FreqTier};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -142,5 +142,11 @@ impl Profile {
     pub fn save(&self, path: &Path) -> Result<()> {
         let content = self.to_toml_string()?;
         write_atomic(path, content.as_bytes())
+    }
+
+    /// Atomically save a new TOML profile, returning `false` if the destination already exists.
+    pub fn save_new(&self, path: &Path) -> Result<bool> {
+        let content = self.to_toml_string()?;
+        write_atomic_create_new(path, content.as_bytes())
     }
 }

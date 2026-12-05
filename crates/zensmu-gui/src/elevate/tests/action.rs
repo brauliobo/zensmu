@@ -603,3 +603,138 @@ fn sweep_cli_action_builds_builtin_and_custom_cmd_args() {
         ]]
     );
 }
+
+#[test]
+fn autotune_cli_action_builds_preview_and_live_commands() {
+    let bin = Path::new("/usr/bin/zensmu");
+    let preview = CliAction::Autotune {
+        floor: -13,
+        probe_secs: 17,
+        verify_secs: 61,
+        dry_run: true,
+    };
+    assert!(!preview.requires_tuning_disclaimer());
+    let args = preview.to_arg_batches();
+    assert_eq!(
+        args,
+        vec![vec![
+            "autotune",
+            "--floor",
+            "-13",
+            "--probe-duration",
+            "17s",
+            "--verify-duration",
+            "61s",
+            "--dry-run",
+            "--json",
+        ]]
+    );
+    let direct = build_command_spec(bin, &args[0], preview.requires_privilege(), false);
+    assert_eq!(direct.program, bin);
+    assert!(!direct.uses_pkexec);
+
+    let live = preview.into_live();
+    assert!(live.requires_tuning_disclaimer());
+    let args = live.to_arg_batches();
+    assert_eq!(
+        args,
+        vec![vec![
+            "autotune",
+            "--floor",
+            "-13",
+            "--probe-duration",
+            "17s",
+            "--verify-duration",
+            "61s",
+            "--yes",
+            "--cancel-on-stdin-close",
+            "--progress-json",
+            "--json",
+        ]]
+    );
+    let elevated = build_command_spec(bin, &args[0], live.requires_privilege(), false);
+    assert_eq!(elevated.program, Path::new("pkexec"));
+    assert!(elevated.uses_pkexec);
+    assert_eq!(elevated.args[0], "/usr/bin/zensmu");
+    assert_eq!(elevated.args[1..], args[0]);
+
+    let root = build_command_spec(bin, &args[0], live.requires_privilege(), true);
+    assert_eq!(root.program, bin);
+    assert_eq!(root.args, args[0]);
+}
+
+#[test]
+fn autotune_recovery_cli_actions_scope_consent_and_preserve_opaque_token() {
+    for kind in [
+        AutotuneRecoveryActionKind::Resume,
+        AutotuneRecoveryActionKind::RestoreOnly,
+        AutotuneRecoveryActionKind::Finished,
+    ] {
+        let preview = CliAction::AutotuneResume { kind, token: None };
+        assert!(preview.is_autotune());
+        assert!(preview.is_dry_run());
+        assert!(!preview.requires_privilege());
+        assert!(!preview.requires_tuning_disclaimer());
+        assert_eq!(
+            preview.to_arg_batches(),
+            vec![vec!["autotune", "--resume", "--dry-run", "--json"]]
+        );
+
+        let token = "opaque token; no shell interpretation";
+        let confirmed = CliAction::AutotuneResume {
+            kind,
+            token: Some(token.into()),
+        };
+        let hardware = kind != AutotuneRecoveryActionKind::Finished;
+        assert!(!confirmed.is_dry_run());
+        assert!(confirmed.requires_privilege());
+        assert_eq!(confirmed.requires_tuning_disclaimer(), hardware);
+        let mut expected = vec!["autotune", "--resume", "--resume-token", token, "--yes"];
+        if hardware {
+            expected.extend(["--cancel-on-stdin-close", "--progress-json"]);
+        }
+        expected.push("--json");
+        let args = confirmed.to_arg_batches();
+        assert_eq!(args, vec![expected]);
+        let bin = Path::new("/usr/bin/zensmu");
+        let elevated = build_command_spec(bin, &args[0], confirmed.requires_privilege(), false);
+        assert!(elevated.uses_pkexec);
+        assert_eq!(elevated.args[1..], args[0]);
+    }
+}
+
+#[test]
+fn autotune_apply_cli_action_only_sets_the_recommended_per_core_vector() {
+    let bin = Path::new("/usr/bin/zensmu");
+    let preview = CliAction::AutotuneApply {
+        updates: vec![(7, -9), (1, 0), (3, -11)],
+        dry_run: true,
+    };
+    assert_eq!(preview.title(), "Preview Auto Tune Recommendation");
+    assert!(preview.is_dry_run());
+    assert!(!preview.requires_tuning_disclaimer());
+    let args = preview.to_arg_batches();
+    assert_eq!(
+        args,
+        vec![vec!["co", "set", "--core", "7=-9,1=0,3=-11", "--dry-run", "--json"]]
+    );
+    let direct = build_command_spec(bin, &args[0], preview.requires_privilege(), false);
+    assert_eq!(direct.program, bin);
+    assert!(!direct.uses_pkexec);
+    assert_eq!(direct.args, args[0]);
+
+    let live = preview.into_live();
+    assert_eq!(live.title(), "Apply Auto Tune Recommendation");
+    assert!(!live.is_dry_run());
+    assert!(live.requires_tuning_disclaimer());
+    let args = live.to_arg_batches();
+    assert_eq!(
+        args,
+        vec![vec!["co", "set", "--core", "7=-9,1=0,3=-11", "--yes", "--json"]]
+    );
+    let elevated = build_command_spec(bin, &args[0], live.requires_privilege(), false);
+    assert_eq!(elevated.program, Path::new("pkexec"));
+    assert!(elevated.uses_pkexec);
+    assert_eq!(elevated.args[0], "/usr/bin/zensmu");
+    assert_eq!(elevated.args[1..], args[0]);
+}

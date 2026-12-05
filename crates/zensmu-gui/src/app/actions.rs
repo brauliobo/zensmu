@@ -4,24 +4,85 @@ use super::state::{DryRunModal, StatusToast, ToastLevel};
 use super::tuning::finite_positive_u32;
 use super::ZensmuApp;
 use crate::elevate::{
-    CliAction, ElevatedResult, ReportPayload, StatusPayload, TITLE_COLLECT_HARDWARE_REPORT,
+    AutotuneRecoveryActionKind as RecoveryKind, CliAction, ElevatedResult, ReportPayload,
+    StatusPayload, TITLE_COLLECT_HARDWARE_REPORT,
 };
 use eframe::egui;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
-use zensmu_core::config::profile::Profile;
-use zensmu_core::ops::co::CoSnapshot;
+use zensmu_core::bench::autotune::{AutotuneOutcome, AutotuneRecoveryState, AutotuneRestoration};
+use zensmu_core::config::profile::{CoProfile, Profile, ProfileTarget, PROFILE_SCHEMA_VERSION};
+use zensmu_core::hw::identity::HardwareContext;
+use zensmu_core::ops::co::{validate_co_margin, CoSnapshot};
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::report::{collect_debug_report, ReportOptions};
 use zensmu_core::safety::disclaimer;
+use zensmu_core::safety::persist::DEFAULT_ACTIVE_PROFILE_PATH;
 use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::transport::sysfs::SysfsTransport;
 
 const ERR_COMMAND_ALREADY_RUNNING: &str = "Another SMU command is already running — please wait.";
+const ERR_NO_AUTOTUNE_RECOMMENDATION: &str =
+    "No completed Auto Tune recommendation with verified restoration is available.";
 
 fn format_invalid_toml(err: &impl std::fmt::Display) -> String {
     format!("Invalid TOML: {err}")
+}
+
+fn profile_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn is_active_profile_path(destination: &Path, active: &Path) -> io::Result<bool> {
+    let mut link_target;
+    let mut active = active;
+    // Check the directory entry even when the active file (or its symlink target) does not exist.
+    for _ in 0..=40 {
+        let parent = match profile_parent(active).canonicalize() {
+            Ok(parent) => parent,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        if destination.parent() == Some(parent.as_path())
+            && destination.file_name() == active.file_name()
+        {
+            return Ok(true);
+        }
+        match fs::read_link(active) {
+            Ok(next) => {
+                link_target = parent.join(next);
+                active = &link_target;
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::other("too many active profile symlinks"))
+}
+
+fn standalone_autotune_destination(path: &Path, configured_active: &str) -> Result<PathBuf, String> {
+    let name = path.file_name().ok_or("Enter a new TOML file path.")?;
+    let destination = profile_parent(path)
+        .canonicalize()
+        .map_err(|err| format!("Cannot resolve destination directory: {err}"))?
+        .join(name);
+    let active = if configured_active.is_empty() {
+        DEFAULT_ACTIVE_PROFILE_PATH
+    } else {
+        configured_active
+    };
+    if is_active_profile_path(&destination, Path::new(active))
+        .map_err(|err| format!("Cannot check active profile path '{active}': {err}"))?
+    {
+        return Err("Choose a standalone file, not the active boot profile.".into());
+    }
+    Ok(destination)
 }
 
 impl ZensmuApp {
@@ -38,20 +99,119 @@ impl ZensmuApp {
     /// Live tuning/persistence writes are intercepted once by the hardware risk disclaimer modal
     /// until the user acknowledges it.
     pub fn dispatch_cli(&mut self, action: CliAction, ctx: &egui::Context) {
-        if self.runner.is_busy() {
-            self.set_toast(ToastLevel::Warning, ERR_COMMAND_ALREADY_RUNNING);
-            return;
+        if let Some(action) = self.admit_cli_action(action) {
+            self.runner.dispatch(action, ctx.clone());
+        }
+    }
+
+    pub(super) fn admit_cli_action(&mut self, action: CliAction) -> Option<CliAction> {
+        let autotune = action.is_autotune();
+        let recovery = match &action {
+            CliAction::AutotuneResume { kind, token } => Some((*kind, token.is_some())),
+            _ => None,
+        };
+        let apply_autotune = matches!(action, CliAction::AutotuneApply { .. });
+        let blocked = if self.runner.is_busy() {
+            Some(ERR_COMMAND_ALREADY_RUNNING)
+        } else if self.bench.running && autotune {
+            match recovery {
+                Some((RecoveryKind::Finished, _)) => None,
+                Some((RecoveryKind::RestoreOnly, _)) => Some("Stop Core-Cycler before restoring CPU CO."),
+                _ => Some("Stop Core-Cycler before starting Per-core Auto Tune."),
+            }
+        } else if apply_autotune && self.bench.running {
+            Some("Stop Core-Cycler before applying the Auto Tune recommendation.")
+        } else {
+            None
+        };
+        if let Some(message) = blocked {
+            if recovery.is_some() {
+                self.autotune.recovery_action_error = Some(message.into());
+            } else if autotune || apply_autotune {
+                self.autotune.error = Some(message.into());
+            }
+            self.set_toast(ToastLevel::Warning, message);
+            return None;
+        }
+        if matches!(action, CliAction::Autotune { .. }) {
+            self.refresh_autotune_recovery(false);
+            let blocked = if self.autotune.recovery_error.is_some() {
+                Some("Cannot start a new Auto Tune without reading recovery status.")
+            } else {
+                self.autotune.recovery.as_ref().map(|summary| match summary.state {
+                    AutotuneRecoveryState::Running => "Another Auto Tune or guarded profile apply is running.",
+                    _ => "Handle the saved Auto Tune recovery session before starting a new one.",
+                })
+            };
+            if let Some(message) = blocked {
+                self.autotune.error = Some(message.into());
+                self.set_toast(ToastLevel::Warning, message);
+                return None;
+            }
+        }
+        if let CliAction::AutotuneApply { updates, .. } = &action {
+            if let Err(message) = self.validate_autotune_apply(updates) {
+                self.autotune.error = Some(message.clone());
+                self.set_toast(ToastLevel::Warning, message);
+                return None;
+            }
         }
         if !self.disclaimer_accepted && action.requires_tuning_disclaimer() {
             self.disclaimer_modal = Some(action);
-            return;
+            return None;
         }
-        self.runner.dispatch(action, ctx.clone());
+        if autotune && recovery.is_none_or(|(kind, live)| live && kind != RecoveryKind::Finished) {
+            self.autotune.reset_run();
+        }
+        if let Some((kind, _)) = recovery {
+            self.autotune_recovery_in_flight = Some(kind);
+            self.autotune.recovery_action_error = None;
+        }
+        if apply_autotune {
+            self.autotune.error = None;
+        }
+        Some(action)
+    }
+
+    fn validate_autotune_apply(&self, updates: &[(u32, i32)]) -> Result<(), String> {
+        let recommendation = self
+            .autotune
+            .savable_recommendation()
+            .ok_or_else(|| ERR_NO_AUTOTUNE_RECOMMENDATION.to_owned())?;
+        if !recommendation.iter().map(|(&core, &co)| (core, co)).eq(updates.iter().copied()) {
+            return Err("The Auto Tune recommendation has changed. Preview it again before applying.".into());
+        }
+
+        let hw = self.hw.as_ref().ok_or_else(|| {
+            "Cannot apply the Auto Tune recommendation: no Ryzen SMU hardware detected.".to_owned()
+        })?;
+        if hw.capabilities.set_co_per_core.is_none() || hw.capabilities.get_co_per_core.is_none() {
+            return Err("Applying the Auto Tune recommendation requires both reading and writing per-core CO.".into());
+        }
+        let topology = &hw.topology;
+        if !topology.complete
+            || topology.cores.len() != topology.physical_cores
+            || updates.len() != topology.cores.len()
+            || updates.iter().any(|&(index, _)| {
+                topology.core(index).is_none_or(|core| core.linux_cpus.is_empty())
+            })
+        {
+            return Err("The Auto Tune recommendation requires a complete CPU topology with matching physical core indices.".into());
+        }
+        for &(core, margin) in updates {
+            validate_co_margin(hw, margin, false)
+                .map_err(|err| format!("Cannot apply the Auto Tune recommendation for core {core}: {err}"))?;
+        }
+        Ok(())
     }
 
     /// Decline the first-write risk disclaimer modal and clean up any staged temporary files.
     pub fn dismiss_disclaimer_modal(&mut self) {
-        self.disclaimer_modal = None;
+        if self.disclaimer_modal.take().is_some_and(|action| {
+            action.is_autotune() || matches!(action, CliAction::AutotuneApply { .. })
+        }) {
+            return;
+        }
         self.cleanup_staging_profile();
         self.cleanup_staging_persist();
     }
@@ -66,6 +226,18 @@ impl ZensmuApp {
             let _ = disclaimer::record_acknowledgment();
         }
         self.dispatch_cli(action, ctx);
+    }
+
+    /// Stop the live run without terminating the CLI before it can restore the target offsets.
+    pub fn request_autotune_stop(&mut self) {
+        if self.runner.is_autotune_running() && !self.autotune.stopping {
+            self.runner.stop_autotune();
+            self.autotune.stopping = true;
+            self.set_toast(
+                ToastLevel::Info,
+                "Stopping Per-core Auto Tune; waiting for the result and restoration status…",
+            );
+        }
     }
 
     /// Validate the TOML buffer in-process against the detected hardware without root.
@@ -178,6 +350,57 @@ impl ZensmuApp {
         }
     }
 
+    /// Export only the verified per-core recommendation to a new standalone TOML file.
+    pub fn save_autotune_profile(&mut self, hw: &HardwareContext) {
+        let Some(recommendation) = self.autotune.savable_recommendation() else {
+            self.set_toast(ToastLevel::Error, "No verified Auto Tune recommendation to save.");
+            return;
+        };
+        let input = self.autotune.profile_save_path.trim();
+        if matches!(input.rsplit('/').next(), Some("" | "." | "..")) {
+            self.set_toast(ToastLevel::Error, "Enter a new TOML file path.");
+            return;
+        }
+        let result = (|| {
+            let destination = standalone_autotune_destination(
+                Path::new(input),
+                &self.persist_status.active_profile_path,
+            )?;
+            let profile = Profile {
+                schema: PROFILE_SCHEMA_VERSION,
+                target: ProfileTarget {
+                    codename: hw.codename,
+                    physical_cores: Some(hw.topology.physical_cores),
+                },
+                curve_optimizer: Some(CoProfile {
+                    per_core: recommendation.clone(),
+                    ..CoProfile::default()
+                }),
+                curve_shaper: None,
+                pbo: None,
+                apu: None,
+            };
+            profile
+                .validate_for(hw.codename, hw.topology.physical_cores, false)
+                .and_then(|()| profile.save_new(&destination))
+                .map_err(|err| err.to_string())
+        })();
+        match result {
+            Ok(true) => self.set_toast(
+                ToastLevel::Success,
+                format!("Saved Auto Tune profile to '{input}'."),
+            ),
+            Ok(false) => self.set_toast(
+                ToastLevel::Error,
+                format!("Cannot save Auto Tune profile to '{input}': file already exists."),
+            ),
+            Err(err) => self.set_toast(
+                ToastLevel::Error,
+                format!("Cannot save Auto Tune profile to '{input}': {err}"),
+            ),
+        }
+    }
+
     fn stage_temp_profile(&mut self, prefix: &str) -> Option<PathBuf> {
         let tmp_path = std::env::temp_dir().join(format!("{prefix}-{}.toml", std::process::id()));
         if let Err(e) = fs::write(&tmp_path, &self.profile_editor.toml_text) {
@@ -214,10 +437,36 @@ impl ZensmuApp {
             ctx,
         );
     }
+    /// Preview the current Auto Tune recommendation directly, without saving a profile.
+    pub fn preview_apply_autotune_profile(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.autotune_apply_preview_action() else {
+            self.autotune.error = Some(ERR_NO_AUTOTUNE_RECOMMENDATION.into());
+            self.set_toast(ToastLevel::Warning, ERR_NO_AUTOTUNE_RECOMMENDATION);
+            return;
+        };
+        self.dispatch_cli(action, ctx);
+    }
+
+    pub(super) fn autotune_apply_preview_action(&self) -> Option<CliAction> {
+        Some(CliAction::AutotuneApply {
+            updates: self
+                .autotune
+                .savable_recommendation()?
+                .iter()
+                .map(|(&core, &margin)| (core, margin))
+                .collect(),
+            dry_run: true,
+        })
+    }
+
 
     /// Close the dry-run confirmation modal and clean up any staged profile file.
     pub fn dismiss_dry_run_modal(&mut self) {
-        self.pending_modal = None;
+        if self.pending_modal.take().is_some_and(|modal| {
+            matches!(modal.live_action, CliAction::AutotuneApply { .. })
+        }) {
+            return;
+        }
         self.cleanup_staging_profile();
     }
 
@@ -394,6 +643,8 @@ impl ZensmuApp {
     }
 
     pub(super) fn drain_cli_results(&mut self, ctx: &egui::Context) {
+        let autotune_was_running = self.runner.is_autotune_running();
+        let autotune_apply_was_in_flight = self.runner.is_autotune_apply_in_flight();
         for result in self.runner.poll_results() {
             match result {
                 ElevatedResult::Status(payload) => {
@@ -445,12 +696,14 @@ impl ZensmuApp {
                     });
                 }
                 ElevatedResult::Applied { title, ops } => {
-                    self.cleanup_staging_profile();
-                    self.clamp_warning = None;
-                    self.pbo_editor.clear_dirty();
-                    self.apu_editor.clear_dirty();
-                    self.refresh_safety_files();
-                    self.refresh_persist_status();
+                    if !autotune_apply_was_in_flight {
+                        self.cleanup_staging_profile();
+                        self.clamp_warning = None;
+                        self.pbo_editor.clear_dirty();
+                        self.apu_editor.clear_dirty();
+                        self.refresh_safety_files();
+                        self.refresh_persist_status();
+                    }
                     let mut message = format!("{title}: applied {} SMU operation(s).", ops.len());
                     let missing: Vec<_> = ops
                         .iter()
@@ -466,7 +719,12 @@ impl ZensmuApp {
                     };
                     self.set_toast(level, message);
                     // Refresh live SMU state after a successful mutation so sliders stay in sync.
-                    self.dispatch_cli(CliAction::Status, ctx);
+                    let refresh = if autotune_apply_was_in_flight {
+                        CliAction::CoGet
+                    } else {
+                        CliAction::Status
+                    };
+                    self.dispatch_cli(refresh, ctx);
                 }
                 ElevatedResult::ProfileExported { path, toml } => {
                     self.profile_editor.toml_text = toml;
@@ -570,7 +828,60 @@ impl ZensmuApp {
                     self.suppress_next_status_toast = true;
                     self.dispatch_cli(CliAction::Status, ctx);
                 }
+                ElevatedResult::AutotuneProgress(event) => self.autotune.record_progress(event),
+                ElevatedResult::AutotuneRecoveryPreview(preview) => {
+                    self.present_autotune_recovery_preview(preview);
+                }
+                ElevatedResult::AutotuneFinished(report) => {
+                    let recovery = self.autotune_recovery_in_flight.take();
+                    self.refresh_autotune_recovery(false);
+                    if recovery == Some(RecoveryKind::Finished) {
+                        // This report was committed by an earlier process. It says nothing about
+                        // live offsets and must never enable saving or applying a recommendation.
+                        let (level, message) = if self.autotune.recovery.is_none()
+                            && self.autotune.recovery_error.is_none()
+                        {
+                            (ToastLevel::Success, "Saved Auto Tune report acknowledged; CPU CO unchanged.")
+                        } else {
+                            (ToastLevel::Warning, "Could not confirm cleanup of the saved Auto Tune report.")
+                        };
+                        self.set_toast(level, message);
+                        continue;
+                    }
+                    let (level, summary) = match (report.outcome, report.restoration) {
+                        (_, AutotuneRestoration::Failed) => (
+                            ToastLevel::Error,
+                            "Per-core Auto Tune could not verify the CPU CO restoration target.",
+                        ),
+                        (_, AutotuneRestoration::Verified) if recovery == Some(RecoveryKind::RestoreOnly) => (
+                            ToastLevel::Success,
+                            "CPU CO restoration target verified; no workload ran.",
+                        ),
+                        (AutotuneOutcome::Completed, AutotuneRestoration::Verified) => (
+                            ToastLevel::Success,
+                            "Per-core Auto Tune completed; restored CPU CO offsets verified.",
+                        ),
+                        (AutotuneOutcome::Cancelled, _) => {
+                            (ToastLevel::Warning, "Per-core Auto Tune cancelled.")
+                        }
+                        _ => (
+                            ToastLevel::Warning,
+                            "Per-core Auto Tune did not produce a recommendation.",
+                        ),
+                    };
+                    self.autotune.finish_run(&report);
+                    self.autotune.last_report = Some(*report);
+                    self.refresh_safety_files();
+                    self.set_toast(level, summary);
+                }
                 ElevatedResult::HardwareClamped { message, caps } => {
+                    if autotune_was_running {
+                        self.autotune.fail_run_without_report(message.clone());
+                    }
+                    if self.fail_autotune_recovery_action(&message) {
+                        self.set_toast(ToastLevel::Error, message);
+                        continue;
+                    }
                     self.cleanup_staging_persist();
                     self.cleanup_staging_profile();
                     self.pbo_editor.clear_dirty();
@@ -588,8 +899,19 @@ impl ZensmuApp {
                     self.dispatch_cli(CliAction::Status, ctx);
                 }
                 ElevatedResult::Error { title, message } => {
-                    self.cleanup_staging_persist();
-                    self.cleanup_staging_profile();
+                    let recovery_failed = self.fail_autotune_recovery_action(&message);
+                    if autotune_apply_was_in_flight {
+                        self.autotune.error = Some(message.clone());
+                    } else if !recovery_failed {
+                        self.cleanup_staging_persist();
+                        self.cleanup_staging_profile();
+                    }
+                    if autotune_was_running {
+                        self.autotune.fail_run_without_report(message.clone());
+                        if !recovery_failed {
+                            self.refresh_autotune_recovery(false);
+                        }
+                    }
                     if self.report_modal.open && title == TITLE_COLLECT_HARDWARE_REPORT {
                         self.report_modal.status_note =
                             Some((format!("Privileged report failed: {message}"), false));
