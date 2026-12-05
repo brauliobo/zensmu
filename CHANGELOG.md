@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.8.5] - 2026-12-05
+- Added unprivileged read-only SMU getter support via [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.3.2`'s kernel-allowlisted `O_RDONLY` `/dev/ryzen_smu` (`0644`): `zensmu top`, `zensmu co get`, `zensmu shaper get`, `zensmu pbo get`, `zensmu status`, and `zensmu-gui` now read Curve Optimizer, Curve Shaper, PBO Scalar, Fmax, and factory limits without `sudo` or `pkexec` (while mutating opcodes, SMN, and HSMP remain strictly root/`CAP_SYS_ADMIN`-gated and legacy drivers still fall back seamlessly).
+- Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.2`.
+
 ## [v0.8.4] - 2026-12-05
 - Added unprivileged per-CCD temperature readouts (`Tccd1`, `Tccd2`, ...) from Linux `hwmon` (`k10temp` / `zenpower*`) across `zensmu telemetry` (text + JSON), live TUI (`zensmu top`), GUI dashboard temperature plot pills, Prometheus exporter (`zensmu_temperature_celsius{sensor="tccd<N>"}`), and `zensmu report` (#38).
 - Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.1` (clean Debian DKMS upgrade removal matching `dh_dkms` and dry-run-safe `make -n dkms-install`, `ryzen_smu#7`, `ryzen_smu#8`).
