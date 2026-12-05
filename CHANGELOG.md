@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.8.4] - 2026-12-05
+- Added unprivileged per-CCD temperature readouts (`Tccd1`, `Tccd2`, ...) from Linux `hwmon` (`k10temp` / `zenpower*`) across `zensmu telemetry` (text + JSON), live TUI (`zensmu top`), GUI dashboard temperature plot pills, Prometheus exporter (`zensmu_temperature_celsius{sensor="tccd<N>"}`), and `zensmu report` (#38).
+- Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.1` (clean Debian DKMS upgrade removal matching `dh_dkms` and dry-run-safe `make -n dkms-install`, `ryzen_smu#7`, `ryzen_smu#8`).
+
 ## [v0.8.3] - 2026-12-03
 - Added verified 96-core per-core Prometheus exporter metrics (`clock_mhz`, `effective_clock_mhz`, `temperature_c`, `c0_percent`) for 12-CCD Threadripper PRO 9995WX (`Shimada Peak`, PM table `0x0073_0C04`, leaving unverified per-core voltage/power slots `None`, #23).
 - Added real MIT-licensed idle and 192-thread load 9,124-byte `0x0073_0C04` PM table hardware captures as regression test fixtures verifying both header telemetry and all 96 per-core readings (#23).
