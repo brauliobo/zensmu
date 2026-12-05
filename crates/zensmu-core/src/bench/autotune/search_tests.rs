@@ -614,7 +614,7 @@ fn autotune_stops_before_search_on_neutral_failure_or_unproven_work() {
 
 #[test]
 fn autotune_rejects_zero_work_and_wrong_target_during_search() {
-    for fault in [BenchFault::ZeroWork, BenchFault::ZeroWorkWithMismatch, BenchFault::WrongCpu] {
+    for fault in [BenchFault::ZeroWork, BenchFault::WrongCpu] {
         let mut io = Scenario { bench_fault: Some((BenchAt::Probe, fault)), ..Scenario::default() };
         let report = io.run();
         assert_failed_without_recommendation(&report);
@@ -622,6 +622,44 @@ fn autotune_rejects_zero_work_and_wrong_target_during_search() {
         assert_eq!(io.workloads().count(), 2);
         assert_eq!(io.writes().count(), 2);
         assert_ne!(report.cores[0].deepest_passed, Some(-5));
+    }
+}
+
+#[test]
+fn autotune_first_batch_compute_failure_narrows_search() {
+    let mut io = Scenario {
+        bench_fault: Some((BenchAt::Probe, BenchFault::ZeroWorkWithMismatch)),
+        ..Scenario::default()
+    };
+    let report = io.run();
+    io.assert_restored(&report);
+    let probes: Vec<_> = report.attempts.iter()
+        .filter(|attempt| attempt.phase == AutotunePhase::Search && attempt.core_index == FIRST)
+        .map(|attempt| {
+            let result = attempt.result.as_ref().unwrap();
+            (attempt.co, result.status, result.iterations)
+        })
+        .collect();
+    let [rejected, passing @ ..] = probes.as_slice() else { panic!("missing probes") };
+    assert_eq!(*rejected, (-5, CoreBenchStatus::FailedCompute, 0));
+    assert!(passing.iter().map(|probe| probe.0).eq([-2, -3, -4]));
+    assert!(passing.iter().all(|&(_, status, iterations)| status == CoreBenchStatus::Passed && iterations > 0));
+    assert_eq!(report.cores[0].deepest_passed, Some(-4));
+    assert_eq!(report.outcome, AutotuneOutcome::Completed);
+    assert_eq!(report.recommendation, Some(offsets([-2, -11])));
+}
+
+#[test]
+fn autotune_first_batch_compute_failure_aborts_neutral_and_verify() {
+    for (phase, at) in [("neutral", BenchAt::Neutral), ("verify", BenchAt::Verify)] {
+        let mut io = Scenario {
+            bench_fault: Some((at, BenchFault::ZeroWorkWithMismatch)),
+            ..Scenario::default()
+        };
+        let report = io.run();
+        io.assert_restored(&report);
+        assert_failed_without_recommendation(&report);
+        assert!(report.error.unwrap().starts_with(&format!("{phase}: compute failure")));
     }
 }
 

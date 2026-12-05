@@ -371,6 +371,7 @@ pub struct AutotuneUiState {
     pub last_report: Option<AutotuneReport>,
     pub profile_save_path: String,
     pub error: Option<String>,
+    pub co_readback_error: Option<String>,
     pub stopping: bool,
     pub progress_log: VecDeque<AutotuneProgress>,
     pub live_offsets: BTreeMap<u32, i32>,
@@ -380,6 +381,7 @@ pub struct AutotuneUiState {
     pub recovery: Option<AutotuneRecoverySummary>,
     pub recovery_error: Option<String>,
     pub recovery_action_error: Option<String>,
+    pub recovery_pending: bool,
     pub recovery_prompt: bool,
     pub recovery_preview: Option<Box<AutotuneRecoveryPreview>>,
     restore_target: Option<BTreeMap<u32, i32>>,
@@ -395,6 +397,7 @@ impl AutotuneUiState {
         self.live_offsets.clear();
         self.offsets_uncertain = false;
         self.resume_config = None;
+        self.recovery_pending = false;
         self.restore_target = None;
         self.restoration_pending = false;
     }
@@ -441,7 +444,7 @@ impl AutotuneUiState {
         self.progress_log.push_back(event);
     }
 
-    pub(super) fn finish_run(&mut self, report: &AutotuneReport) {
+    pub(super) fn finish_run(&mut self, report: &AutotuneReport, recovery_pending: bool) {
         if report.restoration == AutotuneRestoration::Verified {
             if !report.restore_co.is_empty() {
                 if self.live_offsets != report.restore_co {
@@ -454,7 +457,8 @@ impl AutotuneUiState {
                 });
             }
         }
-        self.offsets_uncertain = report.restoration == AutotuneRestoration::Failed;
+        self.recovery_pending = recovery_pending;
+        self.offsets_uncertain = recovery_pending || report.restoration == AutotuneRestoration::Failed;
         self.stopping = false;
         self.error = None;
         self.restore_target = None;
@@ -462,7 +466,8 @@ impl AutotuneUiState {
     }
 
     pub(super) fn fail_run_without_report(&mut self, message: String) {
-        self.offsets_uncertain |= self.restoration_pending;
+        // The CLI may have written offsets before the first progress event was received.
+        self.offsets_uncertain = true;
         self.stopping = false;
         self.error = Some(message);
         self.restore_target = None;
@@ -492,6 +497,7 @@ impl Default for AutotuneUiState {
             last_report: None,
             profile_save_path: String::new(),
             error: None,
+            co_readback_error: None,
             stopping: false,
             progress_log: VecDeque::new(),
             live_offsets: BTreeMap::new(),
@@ -500,6 +506,7 @@ impl Default for AutotuneUiState {
             recovery: None,
             recovery_error: None,
             recovery_action_error: None,
+            recovery_pending: false,
             recovery_prompt: false,
             recovery_preview: None,
             restore_target: None,

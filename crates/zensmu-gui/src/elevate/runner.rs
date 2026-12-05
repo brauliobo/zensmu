@@ -29,6 +29,8 @@ pub struct CommandRunner {
     autotune_apply_dry_run: Option<bool>,
     zensmu_bin: PathBuf,
     is_root: bool,
+    #[cfg(test)]
+    fixture_queues_results: bool,
 }
 
 impl CommandRunner {
@@ -42,6 +44,8 @@ impl CommandRunner {
             autotune_apply_dry_run: None,
             zensmu_bin: find_zensmu_binary(),
             is_root,
+            #[cfg(test)]
+            fixture_queues_results: false,
         }
     }
 
@@ -84,6 +88,10 @@ impl CommandRunner {
         if !self.start_tracking(&action) {
             return;
         }
+        #[cfg(test)]
+        if self.fixture_queues_results {
+            return;
+        }
         let autotune_stdin = self.autotune_stdin.clone();
         let tx = self.tx.clone();
         let zensmu_bin = self.zensmu_bin.clone();
@@ -124,6 +132,11 @@ impl CommandRunner {
     pub(crate) fn set_cli_fixture_for_test(&mut self, zensmu_bin: PathBuf, is_root: bool) {
         self.zensmu_bin = zensmu_bin;
         self.is_root = is_root;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_queued_results_for_test(&mut self) {
+        self.fixture_queues_results = true;
     }
 
     #[cfg(test)]

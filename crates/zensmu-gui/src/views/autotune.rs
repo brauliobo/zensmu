@@ -177,8 +177,11 @@ fn render_autotune_card_inner(
         if let Some(error) = &app.autotune.error {
             ui.label(RichText::new(error).color(ACCENT_CRIMSON));
         }
+        if let Some(error) = &app.autotune.co_readback_error {
+            ui.label(RichText::new(error).color(ACCENT_CRIMSON));
+        }
         if let Some(report) = &app.autotune.last_report {
-            render_report_summary(ui, report);
+            render_report_summary(ui, report, app.autotune.recovery_pending);
             if hw.is_some() && app.autotune.savable_recommendation().is_some() {
                 (save_profile, apply_profile) =
                     render_profile_actions(ui, &mut app.autotune.profile_save_path, busy);
@@ -628,7 +631,7 @@ fn duration_input(ui: &mut Ui, label: &str, secs: &mut u64) {
     });
 }
 
-pub(super) fn render_report_summary(ui: &mut Ui, report: &AutotuneReport) {
+pub(super) fn render_report_summary(ui: &mut Ui, report: &AutotuneReport, recovery_pending: bool) {
     ui.add_space(8.0);
     ui.separator();
     ui.horizontal_wrapped(|ui| {
@@ -639,6 +642,10 @@ pub(super) fn render_report_summary(ui: &mut Ui, report: &AutotuneReport) {
         };
         ui.label(RichText::new(outcome).strong().color(tint));
         let (restoration, tint) = match report.restoration {
+            AutotuneRestoration::NotNeeded if recovery_pending => (
+                "Restoration not performed; recovery is still pending.",
+                ACCENT_AMBER,
+            ),
             AutotuneRestoration::NotNeeded => ("Restoration: Not needed", TEXT_MUTED),
             AutotuneRestoration::Verified => ("Restoration: Verified", ACCENT_EMERALD),
             AutotuneRestoration::Failed => ("Restoration: Failed", ACCENT_CRIMSON),

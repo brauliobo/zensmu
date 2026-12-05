@@ -333,7 +333,8 @@ impl CliAction {
     }
 
     /// Returns `true` for live tuning/persistence actions that require a one-time risk disclaimer.
-    /// Read-only queries, previews, and non-tuning recovery/reset actions bypass the disclaimer.
+    /// Previews and acknowledgments of historical Auto Tune reports bypass consent.
+    /// Live restoration still writes CPU CO, even when it runs no workload.
     pub fn requires_tuning_disclaimer(&self) -> bool {
         self.is_cancellable_autotune()
             || matches!(
@@ -543,9 +544,9 @@ impl CliAction {
                 updates,
                 allow_extreme,
                 dry_run,
-            } => vec![build_co_cores_args(updates, *allow_extreme, *dry_run)],
+            } => vec![build_co_cores_args("set", updates, *allow_extreme, *dry_run)],
             Self::AutotuneApply { updates, dry_run } => {
-                vec![build_co_cores_args(updates, false, *dry_run)]
+                vec![build_co_cores_args("apply-recommendation", updates, false, *dry_run)]
             }
             Self::CoSetIgpu {
                 margin,
@@ -877,7 +878,12 @@ fn append_write_flags(args: &mut Vec<String>, allow_extreme: bool, dry_run: bool
     }
 }
 
-fn build_co_cores_args(updates: &[(u32, i32)], allow_extreme: bool, dry_run: bool) -> Vec<String> {
+fn build_co_cores_args(
+    subcommand: &str,
+    updates: &[(u32, i32)],
+    allow_extreme: bool,
+    dry_run: bool,
+) -> Vec<String> {
     let mut spec = String::new();
     for (i, (core, margin)) in updates.iter().enumerate() {
         if i != 0 {
@@ -885,7 +891,7 @@ fn build_co_cores_args(updates: &[(u32, i32)], allow_extreme: bool, dry_run: boo
         }
         write!(spec, "{core}={margin}").unwrap();
     }
-    let mut args = vec!["co".into(), "set".into(), "--core".into(), spec];
+    let mut args = vec!["co".into(), subcommand.into(), "--core".into(), spec];
     append_write_flags(&mut args, allow_extreme, dry_run);
     args.push("--json".into());
     args

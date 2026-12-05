@@ -102,6 +102,7 @@ pub struct ZensmuApp {
     pub autotune: AutotuneUiState,
     autotune_recovery_prompt_offered: bool,
     autotune_recovery_in_flight: Option<AutotuneRecoveryActionKind>,
+    autotune_co_readback_in_flight: bool,
     pending_autotune_recovery_action: Option<CliAction>,
     #[cfg(test)]
     autotune_recovery_store: Option<AutotuneCheckpointStore>,
@@ -173,6 +174,7 @@ impl ZensmuApp {
             autotune: AutotuneUiState::default(),
             autotune_recovery_prompt_offered: false,
             autotune_recovery_in_flight: None,
+            autotune_co_readback_in_flight: false,
             pending_autotune_recovery_action: None,
             #[cfg(test)]
             autotune_recovery_store: Some(AutotuneCheckpointStore::default()),
@@ -525,6 +527,7 @@ impl ZensmuApp {
             autotune: AutotuneUiState::default(),
             autotune_recovery_prompt_offered: false,
             autotune_recovery_in_flight: None,
+            autotune_co_readback_in_flight: false,
             pending_autotune_recovery_action: None,
             autotune_recovery_store: None,
             persist_status: PersistStatus {

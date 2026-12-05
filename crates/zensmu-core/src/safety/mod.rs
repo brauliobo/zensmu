@@ -145,8 +145,10 @@ fn publish_atomic(target: &Path, bytes: &[u8], attributes: Option<(u32, u32)>) -
 /// Returns an error if the filesystem cannot publish without overwriting.
 /// Returns `Ok(true)` if created, or `Ok(false)` if `target` already existed.
 pub(crate) fn write_atomic_create_new(target: &Path, bytes: &[u8]) -> Result<bool> {
-    if target.exists() {
-        return Ok(false);
+    match fs::symlink_metadata(target) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(map_io_err(target, e)),
     }
 
     let parent = parent_dir(target);
@@ -213,5 +215,21 @@ mod tests {
         fs::write(&regular, b"comparison").unwrap();
         let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(target.as_path()), mode(regular.as_path()));
+    }
+
+    #[test]
+    fn autotune_create_new_keeps_dangling_symlink_in_read_only_directory() {
+        let fixture = tempfile::tempdir().unwrap();
+        let target = fixture.path().join("profile.toml");
+        let missing = Path::new("missing.toml");
+        std::os::unix::fs::symlink(missing, &target).unwrap();
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = write_atomic_create_new(&target, b"new profile");
+
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!result.unwrap());
+        assert_eq!(fs::read_link(&target).unwrap(), missing);
+        assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
     }
 }

@@ -403,12 +403,14 @@ mod tests {
 
     fn fixture(cores: u32) -> (MockTransport, HardwareContext, AutotuneCheckpoint) {
         let transport = MockTransport::granite_ridge_9700x();
+        transport.set_desktop_co_slots(cores);
         let codename = Codename::GraniteRidge;
         let hw = HardwareContext {
             driver: transport.info.clone(),
             codename,
             cpuid: None,
-            topology: CpuTopology::synthetic(1, cores, 1),
+            topology: CpuTopology::synthetic(1, cores, 1)
+                .with_strict_smu_addresses((0..cores).map(|index| (index, (0, index)))),
             capabilities: capabilities_for(codename).unwrap(),
         };
         let config = AutotuneConfig::from_hardware(&hw).unwrap();

@@ -81,6 +81,16 @@ impl Fixture {
                 dmesg_readable: Some(true),
             });
         }
+        if let AutotuneCursor::RestorePending { candidate_vector: Some(vector), .. } = &cursor {
+            journal.attempts.extend(vector.iter().map(|(&core_index, &co)| AutotuneAttempt {
+                phase: AutotunePhase::Verify,
+                core_index,
+                logical_cpu: logical_cpu(core_index),
+                co,
+                result: Some(measured(core_index, CoreBenchStatus::Passed, CONFIG.verify_secs)),
+                dmesg_readable: Some(true),
+            }));
+        }
         journal.cursor = cursor;
         journal.revision += 1;
         owner.commit(&journal).unwrap();
@@ -462,4 +472,144 @@ fn autotune_restore_only_retries_unchecked_readback_without_any_workload() {
     assert_eq!(report.restore_co, second.live);
     assert!(matches!(second.trace.as_slice(), [Hardware::Read(vector)] if vector == &report.restore_co));
     assert!(fixture.assert_finished(&report).interruptions.is_empty());
+}
+
+#[test]
+fn autotune_late_stop_durably_revokes_candidate_before_finishing() {
+    for fail_cancellation in [false, true] {
+        let fixture = Fixture::new();
+        let candidate = offsets([-11, -5, 0]);
+        let (owner, mut journal) = fixture.seed(
+            &[-13, -7, 0],
+            AutotuneCursor::VerifyReady { vector: candidate.clone() },
+        );
+        let target = journal.restore_co.clone();
+        let initial = offsets([0; 3]);
+        let mut cpu = MockCpu::new(initial.clone(), target.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let targets = journal.identity.targets.clone();
+        let mut candidate_revision = None;
+        let report = run_search(
+            &mut cpu,
+            &targets,
+            initial,
+            false,
+            &mut journal,
+            &stop,
+            |next| {
+                match &next.cursor {
+                    AutotuneCursor::RestorePending { outcome: AutotuneOutcome::Completed, .. } => {
+                        candidate_revision = Some(next.revision);
+                    }
+                    AutotuneCursor::RestorePending { outcome: AutotuneOutcome::Cancelled, .. }
+                        if fail_cancellation =>
+                    {
+                        return Err(Error::InvalidInput("fixture cancellation commit failed".into()));
+                    }
+                    AutotuneCursor::Finished { .. } => {
+                        assert!(!fail_cancellation, "must not finish after failing to revoke the candidate");
+                        return Err(Error::InvalidInput("fixture finished commit failed".into()));
+                    }
+                    _ => {}
+                }
+                owner.commit(next)
+            },
+            |event| {
+                if matches!(event, AutotuneProgress::Restored { verified: true }) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        cpu.assert_restored(&report);
+        assert_eq!(report.outcome, AutotuneOutcome::Failed);
+        assert!(report.recommendation.is_none());
+        let failed_commit = if fail_cancellation { "cancellation" } else { "finished" };
+        assert!(report.error.unwrap().contains(&format!("fixture {failed_commit} commit failed")));
+        drop(owner);
+
+        let saved = fixture.store().load().unwrap().unwrap();
+        let candidate_revision = candidate_revision.unwrap();
+        if fail_cancellation {
+            assert_eq!(saved.revision, candidate_revision);
+            assert_eq!(saved.cursor, AutotuneCursor::RestorePending {
+                outcome: AutotuneOutcome::Completed,
+                candidate_vector: Some(candidate),
+                error: None,
+            });
+        } else {
+            assert_eq!(saved.revision, candidate_revision + 1);
+            assert_eq!(saved.cursor, AutotuneCursor::RestorePending {
+                outcome: AutotuneOutcome::Cancelled,
+                candidate_vector: None,
+                error: None,
+            });
+            let mut resumed = MockCpu::new(cpu.live, target);
+            let report = fixture.replay(&mut resumed, "boot-b", AutotuneCheckpointOwner::commit);
+            assert_eq!(report.outcome, AutotuneOutcome::Cancelled);
+            assert_eq!(report.restoration, AutotuneRestoration::Verified);
+            assert!(report.recommendation.is_none());
+            assert!(resumed.workloads().next().is_none());
+            fixture.assert_finished(&report);
+        }
+    }
+}
+
+#[test]
+fn autotune_checkpoint_load_requires_one_complete_final_verification() {
+    let fixture = Fixture::new();
+    let recommendation = offsets([-11, -5, 0]);
+    let (owner, pending) = fixture.seed(&[-13, -7, 0], AutotuneCursor::RestorePending {
+        outcome: AutotuneOutcome::Completed,
+        candidate_vector: Some(recommendation.clone()),
+        error: None,
+    });
+    assert_eq!(fixture.store().load().unwrap(), Some(pending.clone()));
+    let mut finished = pending.clone();
+    finished.revision += 1;
+    let mut report = report_for(&finished, AutotuneOutcome::Completed, None);
+    report.recommendation = Some(recommendation);
+    report.restoration = AutotuneRestoration::Verified;
+    finished.cursor = AutotuneCursor::Finished { report };
+    owner.commit(&finished).unwrap();
+    drop(owner);
+    assert_eq!(fixture.store().load().unwrap(), Some(finished.clone()));
+
+    type Corrupt = fn(&mut Vec<AutotuneAttempt>);
+    let corruptions: &[(&str, Corrupt)] = &[
+        ("missing pass", Vec::clear),
+        ("missing core", |attempts| { attempts.pop(); }),
+        ("missing result", |attempts| attempts[0].result = None),
+        ("duplicate core", |attempts| attempts[1] = attempts[0].clone()),
+        ("wrong core", |attempts| attempts[0].result.as_mut().unwrap().core_index = 1),
+        ("wrong CPU", |attempts| attempts[0].result.as_mut().unwrap().logical_cpu = 1),
+        ("wrong offset", |attempts| attempts[0].co += 1),
+        ("wrong phase", |attempts| attempts[0].phase = AutotunePhase::Search),
+        ("wrong pass", |attempts| attempts[0].result.as_mut().unwrap().pass = 2),
+        ("zero work", |attempts| attempts[0].result.as_mut().unwrap().iterations = 0),
+        ("compute failure", |attempts| attempts[0].result.as_mut().unwrap().status = CoreBenchStatus::FailedCompute),
+        ("corrected MCE", |attempts| attempts[0].result.as_mut().unwrap().mce_delta_corrected = 1),
+        ("uncorrected MCE", |attempts| attempts[0].result.as_mut().unwrap().mce_delta_uncorrected = 1),
+        ("kernel MCE", |attempts| attempts[0].result.as_mut().unwrap().new_mce_lines.push("fixture MCE".into())),
+        ("conflicting verification", |attempts| {
+            let mut other = attempts[0].clone();
+            other.co -= 2;
+            attempts.insert(0, other);
+        }),
+    ];
+    let session = fixture.0.path().join("persistent/session.json");
+    for valid in [pending, finished] {
+        let first_verify = valid.attempts.len() - valid.cores.len();
+        for (label, corrupt) in corruptions {
+            let mut invalid = valid.clone();
+            let mut verification = invalid.attempts.split_off(first_verify);
+            corrupt(&mut verification);
+            invalid.attempts.append(&mut verification);
+            if let AutotuneCursor::Finished { report } = &mut invalid.cursor {
+                report.attempts.clone_from(&invalid.attempts);
+            }
+            fs::write(&session, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            let error = fixture.store().load().expect_err(label);
+            assert!(error.to_string().contains("final Verify"), "{label}: {error}");
+        }
+    }
 }

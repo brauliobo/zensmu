@@ -22,7 +22,7 @@ pub struct DriverSysfsInfo {
 pub struct MailboxResponse {
     /// Status returned by `ryzen_smu`'s `*_cmd` file.
     pub driver_status: SmuStatus,
-    /// Optional true hardware RSP status read via read-only SMN register check
+    /// Confirmed hardware RSP from an atomic ioctl or a read-only SMN check
     /// (defeats the `smu.c:213` false-OK bug in `ryzen_smu 0.1.7`).
     pub hw_status: Option<SmuStatus>,
     /// Output arguments read back from `smu_args`.

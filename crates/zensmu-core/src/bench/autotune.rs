@@ -9,7 +9,7 @@ use super::{
 use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::CoBounds;
-use crate::ops::co::{self, MailboxHealthCache};
+use crate::ops::co;
 use crate::safety::snapshot::SmuStateSnapshot;
 use crate::session::ConfirmationRollback;
 use crate::transport::SmuTransport;
@@ -248,16 +248,7 @@ pub(crate) fn read_cpu_vector(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
 ) -> Result<BTreeMap<u32, i32>> {
-    let mut margins = BTreeMap::new();
-    for core in co::get_cpu_co(transport, hw, &mut MailboxHealthCache::default())? {
-        if margins.insert(core.core_index, i32::from(core.margin)).is_some() {
-            return Err(Error::InvalidInput(format!(
-                "CPU Curve Optimizer readback repeated physical core {}",
-                core.core_index
-            )));
-        }
-    }
-    Ok(margins)
+    co::get_cpu_co_strict_vector(transport, hw)
 }
 
 fn preflight_affinity(targets: &[(u32, u32)]) -> Result<()> {
@@ -645,15 +636,14 @@ fn run_search(
     if outcome == AutotuneOutcome::Completed && search.check_stop().is_err() {
         outcome = AutotuneOutcome::Cancelled;
         candidate_vector = None;
-        if journal_ok && restoration == AutotuneRestoration::Failed {
-            // A stop during rollback must not leave a recommendation for a later recovery.
-            if let Err(diagnostic) = search.commit(
-                AutotuneCursor::RestorePending { outcome, candidate_vector: None, error: None },
-                None,
-            ) {
-                append_error(&mut error, diagnostic);
-                outcome = AutotuneOutcome::Failed;
-            }
+        // Revoke the candidate durably before finishing, even if rollback succeeded.
+        if let Err(diagnostic) = search.commit(
+            AutotuneCursor::RestorePending { outcome, candidate_vector: None, error: None },
+            None,
+        ) {
+            journal_ok = false;
+            append_error(&mut error, diagnostic);
+            outcome = AutotuneOutcome::Failed;
         }
     }
     if restoration == AutotuneRestoration::Failed && outcome == AutotuneOutcome::Completed {
@@ -735,6 +725,13 @@ fn target_cpu(targets: &[(u32, u32)], index: u32) -> Option<u32> {
 
 fn failed(phase: AutotunePhase, diagnostic: impl fmt::Display) -> SearchError {
     SearchError::Failed(format!("{phase}: {diagnostic}"))
+}
+
+fn has_mce_evidence(result: &CoreBenchResult) -> bool {
+    result.status == CoreBenchStatus::FailedMce
+        || result.mce_delta_corrected != 0
+        || result.mce_delta_uncorrected != 0
+        || !result.new_mce_lines.is_empty()
 }
 
 fn restoration_result(
@@ -1088,12 +1085,7 @@ impl<I: AutotuneIo> Search<'_, I> {
         report: &BenchReport,
         worker_failure: Option<&BenchWorkerFailure>,
     ) -> SearchResult<bool> {
-        if report.results.iter().any(|result| {
-            result.status == CoreBenchStatus::FailedMce
-                || result.mce_delta_corrected != 0
-                || result.mce_delta_uncorrected != 0
-                || !result.new_mce_lines.is_empty()
-        }) {
+        if report.results.iter().any(has_mce_evidence) {
             let message = "system-wide machine-check (MCE) or EDAC evidence was observed";
             return Err(match worker_failure {
                 Some(failure) => failed(phase, format_args!("{message}; {}", failure.error)),
@@ -1119,7 +1111,8 @@ impl<I: AutotuneIo> Search<'_, I> {
             {
                 return Err(failed(phase, "unexpected or duplicate Core-Cycler result"));
             }
-            if result.iterations == 0 {
+            // A mismatch can occur in the first batch, before any iteration completes.
+            if result.status == CoreBenchStatus::Passed && result.iterations == 0 {
                 return Err(failed(
                     phase,
                     format_args!(
@@ -1171,12 +1164,14 @@ mod tests {
 
     fn fixture() -> (MockTransport, HardwareContext, AutotuneConfig) {
         let transport = MockTransport::granite_ridge_9700x();
+        transport.set_desktop_co_slots(2);
         let codename = Codename::GraniteRidge;
         let hw = HardwareContext {
             driver: transport.info.clone(),
             codename,
             cpuid: None,
-            topology: CpuTopology::synthetic(1, 2, 2),
+            topology: CpuTopology::synthetic(1, 2, 2)
+                .with_strict_smu_addresses([(0, (0, 0)), (1, (0, 1))]),
             capabilities: capabilities_for(codename).unwrap(),
         };
         let config = AutotuneConfig::from_hardware(&hw).unwrap();
@@ -1297,19 +1292,11 @@ mod tests {
 
     fn assert_one_cpu_only_readback(transport: &MockTransport, hw: &HardwareContext) {
         let getter = hw.capabilities.get_co_per_core.unwrap();
-        let commands: Vec<_> = transport
-            .history()
-            .into_iter()
-            .map(|cmd| (cmd.mailbox, cmd.opcode))
-            .collect();
-        assert_eq!(
-            commands,
-            [
-                (getter.mailbox, 0x01),
-                (getter.mailbox, getter.opcode),
-                (getter.mailbox, getter.opcode),
-            ]
-        );
+        let history = transport.history();
+        let (health, reads) = history.split_first().unwrap();
+        assert_eq!((health.mailbox, health.opcode), (getter.mailbox, 0x01));
+        assert!(reads.iter().map(|cmd| (cmd.mailbox, cmd.opcode, cmd.args[0]))
+            .eq((0..8).map(|slot| (getter.mailbox, getter.opcode, slot << 20))));
     }
 
     #[test]

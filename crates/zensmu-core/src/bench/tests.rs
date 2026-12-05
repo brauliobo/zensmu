@@ -408,3 +408,52 @@ fn autotune_runner_detects_worker_panic_before_readiness_and_during_polling() {
         assert!(report.results.is_empty());
     }
 }
+
+#[test]
+fn autotune_run_core_cycler_preserves_measured_failure_after_worker_panic() {
+    use std::sync::atomic::AtomicUsize;
+
+    let transport = MockTransport::granite_ridge_9700x();
+    let mut hw = mock_hw_9700x(&transport, 211);
+    hw.topology.cores[1].linux_cpus = vec![212];
+    let config = BenchConfig {
+        cores: vec![0, 1],
+        duration_per_core_secs: 1,
+        workload: BenchWorkload::Integer,
+        stop_on_error: false,
+        ..BenchConfig::default()
+    };
+    let batch_calls = Arc::new(AtomicUsize::new(0));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let (report, worker_failure) = super::runner::run_core_cycler_with_worker(
+        &transport,
+        &hw,
+        &config,
+        &stop_flag,
+        |_| {},
+        |_| Ok(()),
+        move |_, _, _| match batch_calls.fetch_add(1, Ordering::Relaxed) {
+            0 => Ok(0),
+            1 => Err("first core self-check failed".into()),
+            _ => panic!("second core panicked after readiness"),
+        },
+    )
+    .unwrap();
+
+    assert!(!report.passed);
+    assert_eq!(report.passes_completed, 0);
+    assert_eq!(report.failed_cores, vec![0]);
+    let [measured] = report.results.as_slice() else {
+        panic!("expected only the measured failure, got {:?}", report.results);
+    };
+    assert_eq!((measured.core_index, measured.logical_cpu), (0, 211));
+    assert_eq!(measured.iterations, 1);
+    assert!(measured
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("first core self-check failed")));
+
+    let failure = worker_failure.expect("worker panic must survive alongside the report");
+    assert_eq!((failure.core_index, failure.logical_cpu), (1, 212));
+    assert!(failure.error.to_string().contains("panicked"));
+}

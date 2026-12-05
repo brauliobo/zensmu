@@ -178,6 +178,41 @@ fn collect_texts_from_shape(shape: &Shape, clip_rect: Rect, out: &mut Vec<Render
     }
 }
 
+fn rendered_texts(output: egui::FullOutput) -> Vec<RenderedText> {
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_texts_from_shape(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+    texts
+}
+
+fn render_interactive_frame(
+    ctx: &egui::Context,
+    viewport: Rect,
+    events: Vec<egui::Event>,
+    render: impl FnMut(&egui::Context),
+) -> Vec<RenderedText> {
+    rendered_texts(ctx.run(
+        egui::RawInput {
+            screen_rect: Some(viewport),
+            events,
+            ..Default::default()
+        },
+        render,
+    ))
+}
+
+fn click_layout_button(pos: Pos2, mut draw: impl FnMut(Vec<egui::Event>) -> Vec<RenderedText>) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(vec![egui::Event::PointerMoved(pos), button(true)]);
+    draw(vec![button(false)]);
+}
+
 /// Run `frames` headless egui passes at the requested physical window size & UI zoom and
 /// return all rendered visible text items from the final settled frame.
 fn render_settled_texts(
@@ -202,13 +237,7 @@ fn render_settled_texts(
         last_output = Some(out);
     }
 
-    let mut texts = Vec::new();
-    if let Some(out) = last_output {
-        for clipped in &out.shapes {
-            collect_texts_from_shape(&clipped.shape, clipped.clip_rect, &mut texts);
-        }
-    }
-    texts
+    last_output.map_or_else(Vec::new, rendered_texts)
 }
 
 /// Assert that no two rendered text shapes intersect by more than `1.5` logical pixels
@@ -1112,6 +1141,185 @@ fn autotune_apply_preview_renders_cpu_scope_and_live_confirmation() {
         .any(|text| text.text.contains("Nothing is saved for boot.")));
     let confirm = find_text(&texts, "Confirm & Apply (pkexec)");
     assert!(confirm.clip_rect.contains_rect(confirm.rect));
+}
+
+#[test]
+fn autotune_refresh_recovers_action_after_external_owner_releases_lock() {
+    use super::editors::{autotune_recovery_fixture, release_autotune_fixture_lock};
+    use crate::elevate::{CliAction, ElevatedResult};
+    use zensmu_core::bench::autotune::AutotuneRecoveryState;
+
+    let (_dir, store, _) = autotune_recovery_fixture();
+    let owner = store.try_lock().unwrap();
+    let mut app = ZensmuApp::new_for_test(None, None);
+    app.set_autotune_recovery_store_for_test(store.clone());
+    let ctx = egui::Context::default();
+    configure_dark_cockpit_theme(&ctx);
+    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 650.0));
+    let draw = |app: &mut ZensmuApp, events| {
+        render_interactive_frame(&ctx, viewport, events, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                views::render_curve_optimizer(app, ui, ctx);
+            });
+            views::render_autotune_recovery_modals(ctx, app);
+        })
+    };
+    let refresh_label = "Refresh recovery status";
+    find_text(&draw(&mut app, vec![]), refresh_label);
+    assert_eq!(
+        app.autotune.recovery.as_ref().unwrap().state,
+        AutotuneRecoveryState::Running
+    );
+    release_autotune_fixture_lock(owner, &store);
+
+    let click_refresh = |app: &mut ZensmuApp| {
+        let texts = draw(app, vec![]);
+        let button = find_text(&texts, refresh_label);
+        assert!(button.clip_rect.intersect(viewport).contains_rect(button.rect));
+        click_layout_button(button.rect.center(), |events| draw(app, events));
+    };
+    // The stale external-owner banner stays visible until an idle user explicitly refreshes it.
+    app.bench.running = true;
+    click_refresh(&mut app);
+    assert_eq!(
+        app.autotune.recovery.as_ref().unwrap().state,
+        AutotuneRecoveryState::Running
+    );
+    app.bench.running = false;
+    app.runner.mark_in_flight_for_test(&CliAction::CoGet);
+    click_refresh(&mut app);
+    assert_eq!(
+        app.autotune.recovery.as_ref().unwrap().state,
+        AutotuneRecoveryState::Running
+    );
+    app.runner.send_result_for_test(ElevatedResult::Error {
+        title: "Read CPU CO".into(),
+        message: "Fixture command done.".into(),
+    });
+    app.runner.poll_results();
+
+    click_refresh(&mut app);
+    let texts = draw(&mut app, vec![]);
+    find_text(&texts, "Preview resume");
+    assert!(!texts.iter().any(|text| text.text == refresh_label));
+    assert!(!app.autotune.recovery_prompt);
+    assert!(app.autotune.recovery_preview.is_none());
+    assert!(app.pending_autotune_recovery_action.is_none());
+    assert!(!app.runner.is_busy());
+}
+
+#[test]
+fn autotune_dry_run_scrolls_to_cancel_on_short_viewport() {
+    use crate::elevate::CliAction;
+    use zensmu_core::types::{Mailbox, PlannedOp};
+
+    for (size, needs_scroll) in [
+        (Vec2::new(360.0, 208.0), true),
+        (Vec2::new(960.0, 660.0), false),
+    ] {
+        let ctx = egui::Context::default();
+        configure_dark_cockpit_theme(&ctx);
+        let mut app = ZensmuApp::new_for_test(None, None);
+        app.pending_modal = Some(DryRunModal {
+            title: "Auto Tune".into(),
+            ops: vec![PlannedOp {
+                description: "Potential CPU CO probe for core 0".into(),
+                mailbox: Mailbox::Rsmu,
+                opcode: 0x07,
+                args: [0xFFE7, 0, 0, 0, 0, 0],
+                current: Some("0".into()),
+                target: "-25".into(),
+                readback_unavailable: false,
+                rollback_target: None,
+            }],
+            live_action: CliAction::Autotune {
+                floor: -25,
+                probe_secs: 19,
+                verify_secs: 47,
+                dry_run: false,
+            },
+        });
+        let viewport = Rect::from_min_size(Pos2::ZERO, size);
+        let mut draw = |events| {
+            render_interactive_frame(&ctx, viewport, events, |ctx| {
+                views::render_dry_run_modal(&mut app, ctx);
+            })
+        };
+        let fully_visible = |text: &RenderedText| {
+            text.clip_rect.intersect(viewport).contains_rect(text.rect)
+        };
+        let actions_visible = |texts: &[RenderedText]| {
+            ["Cancel", "Start Auto Tune (pkexec)"].iter().all(|label| {
+                texts.iter().any(|text| text.text == *label && fully_visible(text))
+            })
+        };
+        let mut texts = Vec::new();
+        for _ in 0..5 {
+            texts = draw(vec![]);
+        }
+        if needs_scroll {
+            assert!(!actions_visible(&texts), "short viewport should need scrolling");
+            let intro = texts
+                .iter()
+                .find(|text| text.text.starts_with("These rows show"))
+                .expect("Auto Tune explanation is visible above the actions");
+            draw(vec![
+                egui::Event::PointerMoved(intro.rect.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -600.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            for _ in 0..8 {
+                texts = draw(vec![]);
+            }
+        }
+
+        for label in ["Cancel", "Start Auto Tune (pkexec)"] {
+            let button = find_text(&texts, label);
+            assert!(
+                fully_visible(button),
+                "{label} at {:?} is clipped by {:?} at {size:?}",
+                button.rect,
+                button.clip_rect.intersect(viewport)
+            );
+        }
+        click_layout_button(find_text(&texts, "Cancel").rect.center(), draw);
+        assert!(app.pending_modal.is_none());
+        assert!(!app.runner.is_busy());
+    }
+}
+
+#[test]
+fn autotune_pending_restoration_and_readback_errors_are_visible() {
+    use zensmu_core::bench::autotune::{AutotuneOutcome, AutotuneReport, AutotuneRestoration};
+
+    let hw = hw_9950x3d();
+    let mut app = ZensmuApp::new_for_test(Some(hw.clone()), None);
+    app.autotune.last_report = Some(AutotuneReport {
+        outcome: AutotuneOutcome::Cancelled,
+        restoration: AutotuneRestoration::NotNeeded,
+        error: None,
+        restore_error: None,
+        attempts: Vec::new(),
+        cores: Vec::new(),
+        restore_co: BTreeMap::new(),
+        recommendation: None,
+    });
+    let ctx = egui::Context::default();
+    configure_dark_cockpit_theme(&ctx);
+    let draw = |app: &mut ZensmuApp| autotune_card_texts(app, &hw, &ctx, Vec2::new(1300.0, 800.0));
+    find_text(&draw(&mut app), "Restoration: Not needed");
+
+    app.autotune.recovery_pending = true;
+    app.autotune.error = Some("The tuning operation failed.".into());
+    app.autotune.co_readback_error = Some("Could not read current CPU CO: mailbox unavailable".into());
+    let texts = draw(&mut app);
+    find_text(&texts, "Restoration not performed; recovery is still pending.");
+    assert!(!texts.iter().any(|text| text.text == "Restoration: Not needed"));
+    find_text(&texts, "The tuning operation failed.");
+    find_text(&texts, "Could not read current CPU CO: mailbox unavailable");
 }
 
 #[test]

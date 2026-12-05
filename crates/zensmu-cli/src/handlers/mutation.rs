@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use zensmu_core::error::{Error, Result};
 use zensmu_core::hw::identity::HardwareContext;
+use zensmu_core::ops::co::CoreCoMargin;
 use zensmu_core::safety::snapshot::{SmuStateSnapshot, SnapshotStore};
 use zensmu_core::session::{self, ConfirmationRollback, LimitScope};
 use zensmu_core::transport::SmuTransport;
@@ -195,6 +196,19 @@ pub(super) fn capture_and_store_snapshots(
     last_state: LastStatePolicy,
 ) -> Result<SmuStateSnapshot> {
     let snap = session::capture_snapshot(transport, hw)?;
+    store_snapshots(cli, &snap, store, last_state)?;
+    Ok(snap)
+}
+
+pub(super) fn capture_and_store_snapshots_with_cpu_co(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    store: &SnapshotStore,
+    last_state: LastStatePolicy,
+    cpu_co: &[CoreCoMargin],
+) -> Result<SmuStateSnapshot> {
+    let snap = session::capture_snapshot_with_cpu_co(transport, hw, cpu_co);
     store_snapshots(cli, &snap, store, last_state)?;
     Ok(snap)
 }

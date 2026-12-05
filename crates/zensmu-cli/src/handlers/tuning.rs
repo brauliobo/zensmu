@@ -1,23 +1,31 @@
 //! Curve Optimizer, Curve Shaper, PBO, and APU tuning command handlers.
 
-use super::mutation::{execute_limit_mutation, execute_mutation};
+use super::mutation::{
+    capture_and_store_snapshots_with_cpu_co, confirm_before_write, emit_mutation,
+    execute_limit_mutation, execute_mutation, LastStatePolicy,
+};
 use super::{parse_confirm_secs, probe_hw, state_dir, CliOutcome};
 use crate::commands::{ApuAction, Cli, CoAction, PboAction, ShaperAction};
 use crate::output::{
     print_co_table, print_json, print_pbo_status, print_shaper_matrix, ActivePboLimits,
-    CoGetOutput, PboGetOutput, ShaperGetOutput,
+    CoGetOutput, MutationOutput, PboGetOutput, ShaperGetOutput,
 };
 use zensmu_core::error::{Error, Result};
+use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::apu::{self, ApuSetRequest};
 use zensmu_core::ops::co;
 use zensmu_core::ops::pbo::{self, PboSetRequest};
 use zensmu_core::ops::pm_table;
 use zensmu_core::ops::shaper;
+use zensmu_core::safety::autotune_checkpoint::AutotuneCheckpointStore;
 use zensmu_core::safety::bounds;
 use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::session::LimitScope;
 use zensmu_core::transport::SmuTransport;
 use zensmu_core::types::{CurveShaperState, FreqTier, PlannedOp, ShaperTierMargins, TempBand};
+
+#[cfg(test)]
+mod recommendation_tests;
 
 // ============================================================================
 // Curve Optimizer (`co`)
@@ -95,6 +103,13 @@ pub(super) fn cmd_co(
 
             execute_mutation(cli, transport, &hw, "co set", confirm_secs, plan_fn)
         }
+        CoAction::ApplyRecommendation { cores } => apply_co_recommendation(
+            cli,
+            transport,
+            &hw,
+            cores,
+            AutotuneCheckpointStore::default,
+        ),
         CoAction::Reset => {
             let confirm_secs = parse_confirm_secs(cli)?;
             let plan_fn = |dry_run: bool| -> Result<Vec<PlannedOp>> {
@@ -125,6 +140,123 @@ pub(super) fn cmd_co(
             execute_mutation(cli, transport, &hw, "co reset", confirm_secs, plan_fn)
         }
     }
+}
+
+fn apply_co_recommendation(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    specs: &[String],
+    checkpoint_store: impl FnOnce() -> AutotuneCheckpointStore,
+) -> Result<CliOutcome> {
+    const ACTION: &str = "co apply-recommendation";
+    if cli.allow_extreme || cli.confirm_within.is_some() {
+        return Err(Error::InvalidInput(
+            "co apply-recommendation does not accept --allow-extreme or --confirm-within".into(),
+        ));
+    }
+
+    let mut updates = Vec::with_capacity(hw.topology.physical_cores);
+    for spec in specs {
+        updates.extend(bounds::parse_core_assignments(spec, hw.topology.physical_cores)?);
+    }
+    updates.sort_unstable_by_key(|&(core, _)| core);
+    for pair in updates.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return Err(Error::InvalidInput(format!(
+                "CPU CO recommendation assigns core {} more than once",
+                pair[0].0
+            )));
+        }
+    }
+    if updates.len() != hw.topology.physical_cores {
+        return Err(Error::InvalidInput(
+            "CPU CO recommendation must assign every physical core exactly once".into(),
+        ));
+    }
+    for &(core, margin) in &updates {
+        let field = || format!("CPU CO recommendation for core {core}");
+        if margin > 0 {
+            return Err(Error::OutOfBounds {
+                field: field(),
+                value: margin.to_string(),
+                bounds: "<= 0".into(),
+            });
+        }
+        co::validate_co_margin(hw, margin, false).map_err(|err| match err {
+            Error::ExtremeValueBlocked { threshold, .. } => Error::OutOfBounds {
+                field: field(),
+                value: margin.to_string(),
+                bounds: format!("{threshold} and <= 0"),
+            },
+            err => err,
+        })?;
+    }
+
+    // Preview is advisory. Every live invocation takes ownership and checks the
+    // journal again, before collecting any baseline or planning CPU writes.
+    let _owner = if cli.dry_run {
+        None
+    } else {
+        let owner = checkpoint_store().try_lock()?;
+        if owner.load()?.is_some() {
+            return Err(Error::InvalidInput(
+                "an Auto Tune recovery checkpoint already exists; use `zensmu autotune --resume` \
+                 or `zensmu autotune --discard-recovery` before applying a recommendation"
+                    .into(),
+            ));
+        }
+        Some(owner)
+    };
+    let prepared = co::prepare_co_cores_strict(transport, hw, &updates)?;
+    let operations = if cli.dry_run {
+        prepared.into_operations()
+    } else {
+        if !confirm_before_write(cli, prepared.operations(), ACTION)? {
+            return Ok(CliOutcome::ExitWithCode(1));
+        }
+        capture_and_store_snapshots_with_cpu_co(
+            cli,
+            transport,
+            hw,
+            &SnapshotStore::new(state_dir(cli)),
+            LastStatePolicy::BestEffort,
+            prepared.current(),
+        )?;
+        let uncertain = |source| Error::CoRecommendationApplyFailed {
+            source: Box::new(source),
+        };
+        let operations = prepared.execute().map_err(uncertain)?;
+        let readback = co::get_cpu_co_strict(transport, hw).map_err(uncertain)?;
+        // The parser bounds the indices and rejects duplicates and omissions.
+        // The strict read returns each of those indices, even if unchanged.
+        for core in readback {
+            let expected = updates[core.core_index as usize].1;
+            if i32::from(core.margin) != expected {
+                return Err(uncertain(Error::VerificationFailed {
+                    field: format!("CPU CO core {}", core.core_index),
+                    expected: expected.to_string(),
+                    actual: core.margin.to_string(),
+                }));
+            }
+        }
+        operations
+    };
+
+    emit_mutation(
+        cli,
+        &MutationOutput {
+            action: ACTION.into(),
+            dry_run: cli.dry_run,
+            applied: !cli.dry_run,
+            rolled_back: false,
+            confirmed: None,
+            operations,
+            note: None,
+        },
+        !cli.dry_run,
+    );
+    Ok(CliOutcome::Success)
 }
 
 // ============================================================================

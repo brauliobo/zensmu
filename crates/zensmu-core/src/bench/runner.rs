@@ -36,10 +36,10 @@ enum WorkerOutcome {
 
 /// Infrastructure failure for a target without a completed result.
 #[derive(Debug)]
-pub(super) struct BenchWorkerFailure {
-    pub(super) core_index: u32,
-    pub(super) logical_cpu: u32,
-    pub(super) error: Error,
+pub struct BenchWorkerFailure {
+    pub core_index: u32,
+    pub logical_cpu: u32,
+    pub error: Error,
 }
 
 impl BenchWorkerFailure {
@@ -84,8 +84,11 @@ where
     }
 }
 
-/// Retain results from earlier targets when a worker fails before completing a test.
-pub(super) fn run_core_cycler_with_partial_report<F>(
+/// Execute the core-cycler, retaining measured results if a subsequent worker fails.
+///
+/// A worker infrastructure failure is returned alongside the partial report, not
+/// counted as a measured core failure. Invalid configuration still returns `Err`.
+pub fn run_core_cycler_with_partial_report<F>(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
     config: &BenchConfig,

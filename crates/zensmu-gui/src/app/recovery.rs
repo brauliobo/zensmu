@@ -43,7 +43,7 @@ fn preview_matches(summary: &AutotuneRecoverySummary, preview: &AutotuneRecovery
 }
 
 impl ZensmuApp {
-    pub(super) fn refresh_autotune_recovery(&mut self, offer_prompt: bool) {
+    pub(crate) fn refresh_autotune_recovery(&mut self, offer_prompt: bool) {
         #[cfg(not(test))]
         let result = read_autotune_recovery(&AutotuneCheckpointStore::default());
         #[cfg(test)]

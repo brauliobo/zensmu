@@ -189,6 +189,9 @@ struct HarvestedMockTransport {
     is_apu: bool,
     margins: std::sync::Mutex<BTreeMap<u32, i16>>,
     igpu_margin: std::sync::Mutex<i16>,
+    read_rejections: BTreeMap<u32, SmuStatus>,
+    reads: std::sync::Mutex<Vec<u32>>,
+    writes: std::sync::Mutex<Vec<u32>>,
 }
 
 impl HarvestedMockTransport {
@@ -209,6 +212,9 @@ impl HarvestedMockTransport {
             is_apu: true,
             margins: std::sync::Mutex::new(margins),
             igpu_margin: std::sync::Mutex::new(-5),
+            read_rejections: BTreeMap::new(),
+            reads: std::sync::Mutex::new(Vec::new()),
+            writes: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -229,6 +235,9 @@ impl HarvestedMockTransport {
             is_apu: false,
             margins: std::sync::Mutex::new(margins),
             igpu_margin: std::sync::Mutex::new(0),
+            read_rejections: BTreeMap::new(),
+            reads: std::sync::Mutex::new(Vec::new()),
+            writes: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
@@ -270,7 +279,10 @@ impl SmuTransport for HarvestedMockTransport {
             } else {
                 args[0] & 0xFFF0_0000
             };
-            if let Some(&m) = map.get(&key) {
+            self.reads.lock().unwrap().push(key);
+            if let Some(&rejection) = self.read_rejections.get(&key) {
+                status = rejection;
+            } else if let Some(&m) = map.get(&key) {
                 out[0] = (m as u16) as u32;
             } else {
                 status = SmuStatus::Failed;
@@ -283,6 +295,7 @@ impl SmuTransport for HarvestedMockTransport {
             } else {
                 args[0] & 0xFFF0_0000
             };
+            self.writes.lock().unwrap().push(key);
             let margin = (args[0] & 0xFFFF) as u16 as i16;
             if let Some(slot) = map.get_mut(&key) {
                 *slot = margin;
@@ -400,7 +413,9 @@ fn autotune_harvested_masks_are_required_for_writes_and_rollback() {
         driver: transport.read_info().unwrap(),
         codename: Codename::Vermeer,
         cpuid: None,
-        topology: CpuTopology::synthetic(1, 6, 2),
+        topology: CpuTopology::synthetic(1, 6, 2).with_strict_smu_addresses(
+            [0, 2, 1, 5, 7, 6].into_iter().enumerate().map(|(index, slot)| (index as u32, (0, slot))),
+        ),
         capabilities: capabilities_for(Codename::Vermeer).unwrap(),
     };
     let original = hw.capabilities.co_bounds.unwrap().min;
@@ -411,8 +426,14 @@ fn autotune_harvested_masks_are_required_for_writes_and_rollback() {
         .unwrap()
         .insert(5 << 20, original as i16);
     let mut snapshot = SmuStateSnapshot::new(hw.codename, hw.topology.physical_cores);
+    let prepared = prepare_co_cores_strict(&transport, &hw, &[(1, 0), (3, -10)]).unwrap();
+    assert_eq!(prepared.current()[3].margin, original as i16);
+    assert_eq!(prepared.current().len(), 6);
+    let preview = prepared.into_operations();
+    assert_eq!(preview.iter().map(|op| op.args[0] >> 20).collect::<Vec<_>>(), [5]);
+    assert!(transport.writes.lock().unwrap().is_empty());
     snapshot.co_per_core = Some(
-        get_cpu_co(&transport, &hw, &mut MailboxHealthCache::default())
+        get_cpu_co_strict(&transport, &hw)
             .unwrap()
             .into_iter()
             .map(|core| (core.core_index, core.margin))
@@ -423,10 +444,11 @@ fn autotune_harvested_masks_are_required_for_writes_and_rollback() {
     let rollback = ConfirmationRollback::plan_strict_cpu_co(&hw, &snapshot, &operations).unwrap();
 
     set_co_cores_strict(&transport, &hw, &updates).unwrap();
+    assert_eq!(*transport.writes.lock().unwrap(), [2 << 20, 5 << 20]);
     assert_eq!(transport.margins.lock().unwrap()[&(5 << 20)], -10);
 
     // An incomplete scan rejects strict writes and strict rollback, even though
-    // writing sequential slot 1 would succeed.
+    // writing hardware slot 2 would succeed.
     let unreadable = 7 << 20;
     let saved_margin = transport
         .margins
@@ -439,7 +461,8 @@ fn autotune_harvested_masks_are_required_for_writes_and_rollback() {
         Err(Error::SmuRejected { .. })
     ));
     assert!(rollback.restore(&transport, &hw).is_err());
-    assert_eq!(transport.margins.lock().unwrap()[&(1 << 20)], -5);
+    assert_eq!(*transport.writes.lock().unwrap(), [2 << 20, 5 << 20]);
+    assert_eq!(transport.margins.lock().unwrap()[&(2 << 20)], -5);
     assert_eq!(transport.margins.lock().unwrap()[&(5 << 20)], -10);
 
     transport
@@ -449,8 +472,117 @@ fn autotune_harvested_masks_are_required_for_writes_and_rollback() {
         .insert(unreadable, saved_margin);
     rollback.restore(&transport, &hw).unwrap();
     let margins = transport.margins.lock().unwrap();
-    assert_eq!(margins[&(1 << 20)], 0);
+    assert_eq!(*transport.writes.lock().unwrap(), [2 << 20, 5 << 20, 2 << 20, 5 << 20]);
+    assert_eq!(margins[&(2 << 20)], 0);
     assert_eq!(margins[&(5 << 20)], original as i16);
+}
+
+#[test]
+fn autotune_strict_co_rejects_unproven_or_mismatched_masks_before_any_write() {
+    let cases: &[(&[u32], Option<[u32; 4]>, &str)] = &[
+        (&[0, 1, 2, 5, 6, 7], Some([0, 1, 2, 5]), "unexpected masks"),
+        (&[0, 1, 2, 3, 5], Some([0, 1, 2, 3]), "unexpected masks"),
+        (&[0, 1, 2], Some([0, 1, 2, 3]), "mask 0x00300000"),
+        (&[0, 1, 2, 5], Some([0, 1, 2, 3]), "mask 0x00300000"),
+        (&[0, 1, 2, 5], None, "no proven hardware address"),
+        (&[0, 1, 2, 5], Some([0, 1, 2, 2]), "hardware addresses alias"),
+        (&[0, 1, 2, 5], Some([0, 1, 2, 8]), "cannot encode"),
+    ];
+    for &(active_slots, addresses, expected_error) in cases {
+        let mut transport = HarvestedMockTransport::new_vermeer_5600x();
+        *transport.margins.get_mut().unwrap() =
+            active_slots.iter().map(|&slot| (slot << 20, 0)).collect();
+        let topology = CpuTopology::synthetic(1, 4, 2);
+        let topology = match addresses {
+            Some(slots) => topology.with_strict_smu_addresses(
+                slots.into_iter().enumerate().map(|(index, slot)| (index as u32, (0, slot))),
+            ),
+            None => topology,
+        };
+        let hw = HardwareContext {
+            driver: transport.read_info().unwrap(),
+            codename: Codename::Vermeer,
+            cpuid: None,
+            topology,
+            capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+        };
+
+        let updates = [(0, -5), (1, -10)];
+        let read_error = get_cpu_co_strict(&transport, &hw).unwrap_err();
+        let write_error = set_co_cores_strict(&transport, &hw, &updates).unwrap_err();
+        let restore_error = restore_co_cores_strict(&transport, &hw, &updates).unwrap_err();
+        for error in [read_error, write_error, restore_error] {
+            assert!(error.to_string().contains(expected_error), "{error}");
+        }
+        assert!(transport.writes.lock().unwrap().is_empty());
+        if expected_error.contains("mask") {
+            let reads = transport.reads.lock().unwrap();
+            assert!(reads.iter().copied().eq((0..3).flat_map(|_| (0..8).map(|slot| slot << 20))));
+        }
+    }
+}
+
+#[test]
+fn autotune_strict_co_scans_hardware_ccds_not_discovery_ordinals() {
+    let mut transport = HarvestedMockTransport::new_vermeer_5600x();
+    *transport.margins.get_mut().unwrap() =
+        [(0x10000000, 0), (0x10500000, -2), (0x00100000, -3), (0x00300000, -4)].into();
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::Vermeer,
+        cpuid: None,
+        topology: CpuTopology::synthetic(2, 2, 2)
+            .with_strict_smu_addresses([(0, (1, 0)), (1, (1, 5)), (2, (0, 1)), (3, (0, 3))]),
+        capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+    };
+    let resolved = get_cpu_co_strict(&transport, &hw).unwrap();
+    assert_eq!(resolved.iter().map(|core| core.margin).collect::<Vec<_>>(), [0, -2, -3, -4]);
+    assert!(transport.reads.lock().unwrap().iter().copied().eq(
+        (0..2).flat_map(|ccd| (0..8).map(move |slot| (ccd << 28) | (slot << 20)))
+    ));
+    set_co_cores_strict(&transport, &hw, &[(1, -5), (3, -10)]).unwrap();
+    assert_eq!(*transport.writes.lock().unwrap(), [0x10500000, 0x00300000]);
+
+    let aliased = HardwareContext {
+        topology: hw.topology.clone()
+            .with_strict_smu_addresses([(0, (16, 0)), (1, (16, 5)), (2, (0, 1)), (3, (0, 3))]),
+        ..hw
+    };
+    assert!(set_co_cores_strict(&transport, &aliased, &[(0, -15)]).is_err());
+    assert!(restore_co_cores_strict(&transport, &aliased, &[(0, -15)]).is_err());
+    assert_eq!(*transport.writes.lock().unwrap(), [0x10500000, 0x00300000]);
+}
+
+#[test]
+fn autotune_strict_co_does_not_treat_busy_or_arg_echo_as_an_inactive_slot() {
+    let mut transport = HarvestedMockTransport::new_vermeer_5600x();
+    transport.read_rejections.insert(4 << 20, SmuStatus::CmdRejectedBusy);
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::Vermeer,
+        cpuid: None,
+        topology: CpuTopology::synthetic(1, 6, 2).with_strict_smu_addresses(
+            [0, 1, 2, 5, 6, 7].into_iter().enumerate().map(|(index, slot)| (index as u32, (0, slot))),
+        ),
+        capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+    };
+    for result in [
+        set_co_cores_strict(&transport, &hw, &[(0, -10)]).map(drop),
+        restore_co_cores_strict(&transport, &hw, &[(0, -10)]),
+    ] {
+        assert!(matches!(result, Err(Error::SmuRejected { status, .. })
+            if status.contains("CMD_REJECTED_BUSY") && status.contains("0x00400000")));
+    }
+    assert!(transport.writes.lock().unwrap().is_empty());
+
+    let (transport, mut hw) = mock_9700x_ctx();
+    hw.topology = hw.topology.with_strict_smu_addresses((0..8).map(|index| (index, (0, index))));
+    hw.capabilities.rsp_addrs.rsmu_rsp = None;
+    transport.set_simulate_false_ok_bug(true);
+    transport.set_reject_opcode(0xD5, SmuStatus::Failed);
+    assert!(matches!(get_cpu_co_strict(&transport, &hw),
+        Err(Error::SmuRejected { status, .. }) if status.contains("arg-echo") && status.contains("0x00000000")));
+    assert!(!transport.history().iter().any(|cmd| matches!(cmd.opcode, 0x06 | 0x35)));
 }
 
 #[test]

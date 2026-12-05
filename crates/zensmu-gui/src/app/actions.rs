@@ -160,7 +160,9 @@ impl ZensmuApp {
             self.disclaimer_modal = Some(action);
             return None;
         }
-        if autotune && recovery.is_none_or(|(kind, live)| live && kind != RecoveryKind::Finished) {
+        if matches!(action, CliAction::Autotune { dry_run: false, .. })
+            || matches!(recovery, Some((RecoveryKind::Resume | RecoveryKind::RestoreOnly, true)))
+        {
             self.autotune.reset_run();
         }
         if let Some((kind, _)) = recovery {
@@ -644,6 +646,7 @@ impl ZensmuApp {
 
     pub(super) fn drain_cli_results(&mut self, ctx: &egui::Context) {
         let autotune_was_running = self.runner.is_autotune_running();
+        let autotune_apply_was_live = self.runner.is_applying_autotune();
         let autotune_apply_was_in_flight = self.runner.is_autotune_apply_in_flight();
         for result in self.runner.poll_results() {
             match result {
@@ -658,6 +661,7 @@ impl ZensmuApp {
                     }
                 }
                 ElevatedResult::Co(snap) => {
+                    self.autotune_co_readback_in_flight = false;
                     self.sync_co_from_snapshot(snap);
                     self.set_toast(ToastLevel::Success, "Read current Curve Optimizer margins.");
                 }
@@ -719,12 +723,11 @@ impl ZensmuApp {
                     };
                     self.set_toast(level, message);
                     // Refresh live SMU state after a successful mutation so sliders stay in sync.
-                    let refresh = if autotune_apply_was_in_flight {
-                        CliAction::CoGet
+                    if autotune_apply_was_live {
+                        self.refresh_autotune_co(ctx);
                     } else {
-                        CliAction::Status
-                    };
-                    self.dispatch_cli(refresh, ctx);
+                        self.dispatch_cli(CliAction::Status, ctx);
+                    }
                 }
                 ElevatedResult::ProfileExported { path, toml } => {
                     self.profile_editor.toml_text = toml;
@@ -848,6 +851,13 @@ impl ZensmuApp {
                         self.set_toast(level, message);
                         continue;
                     }
+                    let live_recovery = autotune_was_running
+                        && matches!(recovery, Some(RecoveryKind::Resume | RecoveryKind::RestoreOnly));
+                    let recovery_pending = live_recovery
+                        && report.outcome == AutotuneOutcome::Cancelled
+                        && report.restoration == AutotuneRestoration::NotNeeded
+                        && (self.autotune.recovery.is_some() || self.autotune.recovery_error.is_some());
+                    let refresh_co = live_recovery && report.restoration == AutotuneRestoration::Verified;
                     let (level, summary) = match (report.outcome, report.restoration) {
                         (_, AutotuneRestoration::Failed) => (
                             ToastLevel::Error,
@@ -869,16 +879,39 @@ impl ZensmuApp {
                             "Per-core Auto Tune did not produce a recommendation.",
                         ),
                     };
-                    self.autotune.finish_run(&report);
+                    self.autotune.finish_run(&report, recovery_pending);
                     self.autotune.last_report = Some(*report);
                     self.refresh_safety_files();
                     self.set_toast(level, summary);
+                    if refresh_co {
+                        self.refresh_autotune_co(ctx);
+                    }
+                }
+                ElevatedResult::Error { message, .. } | ElevatedResult::HardwareClamped { message, .. }
+                    if self.autotune_co_readback_in_flight =>
+                {
+                    self.autotune_co_readback_in_flight = false;
+                    let message = format!("Could not read current CPU CO: {message}");
+                    self.autotune.co_readback_error = Some(message.clone());
+                    self.set_toast(ToastLevel::Error, message);
                 }
                 ElevatedResult::HardwareClamped { message, caps } => {
+                    if autotune_apply_was_in_flight {
+                        self.autotune.error = Some(message.clone());
+                        self.set_toast(ToastLevel::Error, message);
+                        if autotune_apply_was_live {
+                            self.refresh_autotune_co(ctx);
+                        }
+                        continue;
+                    }
                     if autotune_was_running {
                         self.autotune.fail_run_without_report(message.clone());
                     }
-                    if self.fail_autotune_recovery_action(&message) {
+                    let recovery_failed = self.fail_autotune_recovery_action(&message);
+                    if recovery_failed || autotune_was_running {
+                        if !recovery_failed {
+                            self.refresh_autotune_recovery(false);
+                        }
                         self.set_toast(ToastLevel::Error, message);
                         continue;
                     }
@@ -917,9 +950,19 @@ impl ZensmuApp {
                             Some((format!("Privileged report failed: {message}"), false));
                     }
                     self.set_toast(ToastLevel::Error, format!("{title}: {message}"));
+                    if autotune_apply_was_live {
+                        self.refresh_autotune_co(ctx);
+                    }
                 }
             }
         }
+    }
+
+    fn refresh_autotune_co(&mut self, ctx: &egui::Context) {
+        self.co_snapshot = None;
+        self.autotune.co_readback_error = None;
+        self.dispatch_cli(CliAction::CoGet, ctx);
+        self.autotune_co_readback_in_flight = true;
     }
 
     fn apply_status_payload(&mut self, payload: StatusPayload) {
@@ -962,6 +1005,7 @@ impl ZensmuApp {
             self.co_editor.igpu = i32::from(igpu);
         }
         self.co_snapshot = Some(snap);
+        self.autotune.co_readback_error = None;
     }
 
     fn sync_pbo_from_status(&mut self, status: PboStatus, force: bool) {

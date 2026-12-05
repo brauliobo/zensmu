@@ -217,15 +217,28 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
     let is_autotune = matches!(&modal.live_action, CliAction::Autotune { .. });
     let is_autotune_apply = matches!(&modal.live_action, CliAction::AutotuneApply { .. });
 
-    let max_w = (ctx.screen_rect().width() - 32.0).max(320.0);
-    let max_h = (ctx.screen_rect().height() - 32.0).max(260.0);
+    let max_w = (ctx.screen_rect().width() - 32.0).max(1.0);
+    // Leave room for the title and frame outside the scrolling body, even on short viewports.
+    let max_h = (ctx.screen_rect().height() - 64.0).max(1.0);
 
-    egui::Window::new(format!("Dry-Run Confirmation — {}", modal.title))
+    // An unwrapped title can enlarge the window beyond its body width limit.
+    let mut title = egui::text::LayoutJob::simple_singleline(
+        format!("{} — Dry-Run Confirmation", modal.title),
+        egui::TextStyle::Heading.resolve(&ctx.style()),
+        egui::Color32::PLACEHOLDER,
+    );
+    title.wrap.max_width = (max_w - 16.0).max(1.0);
+    title.wrap.max_rows = 1;
+    title.wrap.break_anywhere = true;
+    let title = ctx.fonts(|fonts| fonts.layout_job(title));
+
+    egui::Window::new(title)
         .collapsible(false)
         .resizable(true)
         .default_width(860.0_f32.min(max_w))
         .max_width(max_w)
         .max_height(max_h)
+        .scroll([false, true])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             let intro_top = ui.cursor().top();

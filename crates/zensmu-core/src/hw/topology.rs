@@ -3,7 +3,7 @@ use crate::types::CoreInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Detected physical CPU topology (CCDs, CCXs, physical cores, Linux SMT siblings).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,9 @@ pub struct CpuTopology {
     /// False when any CPU topology was omitted or a synthetic fallback was needed.
     #[serde(default, skip_serializing)]
     pub complete: bool,
+    /// Runtime evidence for the one-L3-per-eight-slot-CCD SMU layout.
+    #[serde(skip)]
+    strict_smu_addresses: BTreeMap<u32, (u32, u32)>,
 }
 
 impl CpuTopology {
@@ -35,8 +38,9 @@ impl CpuTopology {
         let mut l3_groups: Vec<String> = Vec::new();
         let mut raw: Vec<(u32, u32, u32)> = Vec::new(); // (ccd_idx, core_id, cpu_num)
 
-        let mut cpu_dirs: Vec<(u32, std::path::PathBuf)> = Vec::new();
+        let mut cpu_dirs: Vec<(u32, PathBuf)> = Vec::new();
         let mut complete = true;
+        let mut all_have_l3 = true;
         for entry in entries {
             let Ok(entry) = entry else {
                 complete = false;
@@ -79,11 +83,14 @@ impl CpuTopology {
                     l3_groups.push(l3);
                     (l3_groups.len() - 1) as u32
                 }
-            } else if let Some(die) = read_u32(&topo.join("die_id")) {
-                die
             } else {
-                complete = false;
-                0
+                all_have_l3 = false;
+                if let Some(die) = read_u32(&topo.join("die_id")) {
+                    die
+                } else {
+                    complete = false;
+                    0
+                }
             };
 
             raw.push((ccd_idx, core_id, *cpu_num));
@@ -101,6 +108,12 @@ impl CpuTopology {
         for (ccd, core_id, cpu_num) in raw {
             grouped.entry((ccd, core_id)).or_default().push(cpu_num);
         }
+
+        let strict_smu_addresses = if complete && all_have_l3 {
+            prove_smu_addresses(&cpu_dirs, &l3_groups, &grouped).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
 
         let mut ccd_max = 0u32;
         let mut cores = Vec::with_capacity(grouped.len());
@@ -128,6 +141,7 @@ impl CpuTopology {
             logical_cpus,
             cores,
             complete,
+            strict_smu_addresses,
         })
     }
 
@@ -158,6 +172,7 @@ impl CpuTopology {
             logical_cpus: cores.len() * threads_per_core as usize,
             cores,
             complete: true,
+            strict_smu_addresses: BTreeMap::new(),
         }
     }
 
@@ -171,6 +186,122 @@ impl CpuTopology {
     pub fn core(&self, index: u32) -> Option<&CoreInfo> {
         self.cores.iter().find(|c| c.index == index)
     }
+
+    /// A hardware-proven `(ccd, slot)` for a physical core index in the
+    /// one-L3-per-eight-slot-CCD layout. Callers must check that the SMU uses
+    /// this layout before packing a mask. Synthetic or unproven topologies
+    /// have no strict addresses; manual core numbering is independent.
+    pub fn strict_smu_address(&self, core_index: u32) -> Option<(u32, u32)> {
+        self.strict_smu_addresses.get(&core_index).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_strict_smu_addresses(
+        mut self,
+        addresses: impl IntoIterator<Item = (u32, (u32, u32))>,
+    ) -> Self {
+        self.strict_smu_addresses = addresses.into_iter().collect();
+        self
+    }
+}
+
+const SMU_SLOTS_PER_CCD: u32 = 8;
+
+fn prove_smu_addresses(
+    cpu_dirs: &[(u32, PathBuf)],
+    l3_groups: &[String],
+    grouped: &BTreeMap<(u32, u32), Vec<u32>>,
+) -> Option<BTreeMap<u32, (u32, u32)>> {
+    let mut l3_cpus = vec![Vec::new(); l3_groups.len()];
+    for (&(group, _), cpus) in grouped {
+        l3_cpus[group as usize].extend(cpus.iter().copied());
+    }
+    for (list, cpus) in l3_groups.iter().zip(&mut l3_cpus) {
+        cpus.sort_unstable();
+        if !cpu_list_matches(list, cpus) {
+            return None;
+        }
+    }
+
+    let mut package = None;
+    let mut ccd_for_group = vec![None; l3_groups.len()];
+    let mut group_for_ccd = BTreeMap::new();
+    let mut addresses = BTreeMap::new();
+    for (index, (&(group, core_id), siblings)) in grouped.iter().enumerate() {
+        // Use the package-relative hardware ID unchanged. Linux's L3 cache ID
+        // is APIC-derived, unlike our first-seen manual CCD index. Require each
+        // cache group to agree with exactly one raw CCD and vice versa.
+        let ccd = core_id / SMU_SLOTS_PER_CCD;
+        let group_ccd = &mut ccd_for_group[group as usize];
+        if let Some(previous) = *group_ccd {
+            if previous != ccd {
+                return None;
+            }
+        } else {
+            if group_for_ccd.insert(ccd, group).is_some() {
+                return None;
+            }
+            *group_ccd = Some(ccd);
+        }
+
+        for cpu in siblings {
+            let dir_index = cpu_dirs.binary_search_by_key(cpu, |(nr, _)| *nr).ok()?;
+            let dir = &cpu_dirs[dir_index].1;
+            let topology = dir.join("topology");
+            let package_id = read_u32(&topology.join("physical_package_id"))?;
+            if *package.get_or_insert(package_id) != package_id {
+                return None;
+            }
+            let sibling_list = fs::read_to_string(topology.join("thread_siblings_list"))
+                .or_else(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        fs::read_to_string(topology.join("core_cpus_list"))
+                    } else {
+                        Err(error)
+                    }
+                })
+                .ok()?;
+            if !cpu_list_matches(sibling_list.trim(), siblings) {
+                return None;
+            }
+
+            let l3 = dir.join("cache/index3");
+            if read_u32(&l3.join("level"))? != 3
+                || fs::read_to_string(l3.join("type")).ok()?.trim() != "Unified"
+            {
+                return None;
+            }
+            match fs::read_to_string(l3.join("id")) {
+                Ok(id) if id.trim().parse::<u32>().ok() == Some(ccd) => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && l3_groups.len() == 1
+                        && ccd == 0 => {}
+                _ => return None,
+            }
+        }
+        addresses.insert(index as u32, (ccd, core_id % SMU_SLOTS_PER_CCD));
+    }
+    Some(addresses)
+}
+
+fn cpu_list_matches(list: &str, cpus: &[u32]) -> bool {
+    let mut cpus = cpus.iter().copied();
+    for entry in list.split(',') {
+        let (first, last) = entry.split_once('-').unwrap_or((entry, entry));
+        let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
+            return false;
+        };
+        if first > last {
+            return false;
+        }
+        for cpu in first..=last {
+            if cpus.next() != Some(cpu) {
+                return false;
+            }
+        }
+    }
+    cpus.next().is_none()
 }
 
 fn read_u32(path: &Path) -> Option<u32> {
@@ -180,6 +311,106 @@ fn read_u32(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_cpu(
+        root: &Path,
+        cpu: u32,
+        core_id: u32,
+        siblings: &str,
+        shared_l3: &str,
+        l3_id: Option<u32>,
+    ) {
+        let dir = root.join(format!("cpu{cpu}"));
+        let topo = dir.join("topology");
+        let l3 = dir.join("cache/index3");
+        fs::create_dir_all(&topo).unwrap();
+        fs::create_dir_all(&l3).unwrap();
+        fs::write(topo.join("physical_package_id"), "0\n").unwrap();
+        fs::write(topo.join("core_id"), core_id.to_string()).unwrap();
+        fs::write(topo.join("thread_siblings_list"), siblings).unwrap();
+        fs::write(l3.join("shared_cpu_list"), shared_l3).unwrap();
+        fs::write(l3.join("type"), "Unified\n").unwrap();
+        fs::write(l3.join("level"), "3\n").unwrap();
+        if let Some(id) = l3_id {
+            fs::write(l3.join("id"), id.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn autotune_strict_topology_preserves_harvested_hardware_slots() {
+        let root = tempfile::tempdir().unwrap();
+        write_cpu(root.path(), 0, 0, "0,4", "0-4", None);
+        write_cpu(root.path(), 1, 1, "1", "0-4", None);
+        write_cpu(root.path(), 2, 2, "2", "0-4", None);
+        write_cpu(root.path(), 3, 5, "3", "0-4", None);
+        write_cpu(root.path(), 4, 0, "0,4", "0-4", None);
+
+        let topo = CpuTopology::detect_from_path(root.path()).unwrap();
+        assert_eq!(topo.core(0).unwrap().linux_cpus, vec![0, 4]);
+        let harvested = topo.core(3).unwrap();
+        assert_eq!(harvested.smu_mask(false, false), 3 << 20);
+        assert_eq!(topo.strict_smu_address(harvested.index), Some((0, 5)));
+    }
+
+    #[test]
+    fn autotune_strict_topology_uses_cache_id_instead_of_discovery_order() {
+        let root = tempfile::tempdir().unwrap();
+        write_cpu(root.path(), 0, 13, "0", "0,2", Some(1));
+        write_cpu(root.path(), 1, 0, "1", "1", Some(0));
+        write_cpu(root.path(), 2, 8, "2", "0,2", Some(1));
+
+        let topo = CpuTopology::detect_from_path(root.path()).unwrap();
+        assert_eq!(topo.core(0).unwrap().ccd, 0);
+        assert_eq!(topo.core(0).unwrap().linux_cpus, vec![2]);
+        assert_eq!(topo.strict_smu_address(0), Some((1, 0)));
+        assert_eq!(topo.strict_smu_address(1), Some((1, 5)));
+        assert_eq!(topo.strict_smu_address(2), Some((0, 0)));
+
+        fs::write(root.path().join("cpu1/cache/index3/id"), "1\n").unwrap();
+        let topo = CpuTopology::detect_from_path(root.path()).unwrap();
+        assert!(topo
+            .cores
+            .iter()
+            .all(|c| topo.strict_smu_address(c.index).is_none()));
+    }
+
+    #[test]
+    fn autotune_strict_topology_rejects_unproven_ccd_and_socket_layouts() {
+        // Anonymous L3 groups, two CCXs in one raw CCD, raw IDs from different
+        // CCDs in one L3, a socket split, and incomplete L3 membership.
+        for (other_core, first_list, second_list, first_id, second_id, other_pkg) in [
+            (8, "0", "1", None, None, "0"),
+            (5, "0", "1", Some(0), Some(0), "0"),
+            (8, "0-1", "0-1", Some(0), Some(0), "0"),
+            (8, "0", "1", Some(0), Some(1), "1"),
+            (5, "0-2", "0-2", Some(0), Some(0), "0"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            write_cpu(root.path(), 0, 0, "0", first_list, first_id);
+            write_cpu(root.path(), 1, other_core, "1", second_list, second_id);
+            fs::write(root.path().join("cpu1/topology/physical_package_id"), other_pkg).unwrap();
+
+            let topo = CpuTopology::detect_from_path(root.path()).unwrap();
+            assert_eq!(topo.physical_cores, 2);
+            assert!(topo
+                .cores
+                .iter()
+                .all(|c| topo.strict_smu_address(c.index).is_none()));
+        }
+    }
+
+    #[test]
+    fn autotune_strict_topology_requires_distinct_hardware_cores() {
+        let root = tempfile::tempdir().unwrap();
+        write_cpu(root.path(), 0, 5, "0", "0-1", Some(0));
+        write_cpu(root.path(), 1, 5, "1", "0-1", Some(0));
+
+        let topo = CpuTopology::detect_from_path(root.path()).unwrap();
+        assert_eq!(topo.physical_cores, 1);
+        assert_eq!(topo.strict_smu_address(0), None);
+        assert_eq!(CpuTopology::synthetic(1, 2, 1).strict_smu_address(0), None);
+        assert_eq!(CpuTopology::fallback(2).strict_smu_address(0), None);
+    }
 
     #[test]
     fn synthetic_dual_ccd_masks_are_correct() {

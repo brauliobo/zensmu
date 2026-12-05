@@ -51,6 +51,8 @@ pub(super) fn render_autotune_recovery_card(app: &mut ZensmuApp, ui: &mut Ui) {
     }
 
     let busy = app.runner.is_busy() || app.bench.running;
+    let wait_reason = "Wait for the current CLI command or Core-Cycler test to finish.";
+    let mut refresh = false;
     let preview = card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("Auto Tune recovery").strong());
@@ -62,6 +64,11 @@ pub(super) fn render_autotune_recovery_card(app: &mut ZensmuApp, ui: &mut Ui) {
         }
         if running_elsewhere {
             ui.label(RichText::new("Another process owns the Auto Tune session. Recovery is unavailable until it releases the session.").small().color(TEXT_MUTED));
+            ui.add_space(6.0);
+            refresh = ui
+                .add_enabled(!busy, cta_button("Refresh recovery status", CTA_EMERALD))
+                .on_disabled_hover_text(wait_reason)
+                .clicked();
         }
         if let Some(dialog) = dialog {
             if let Some(session) = recovery.and_then(|summary| summary.session.as_ref()) {
@@ -73,13 +80,15 @@ pub(super) fn render_autotune_recovery_card(app: &mut ZensmuApp, ui: &mut Ui) {
             ui.add_space(6.0);
             return ui
                 .add_enabled(!busy && app.autotune.recovery_error.is_none(), cta_button(dialog.preview, CTA_EMERALD))
-                .on_disabled_hover_text("Wait for the current CLI command or Core-Cycler test to finish.")
+                .on_disabled_hover_text(wait_reason)
                 .clicked();
         }
         false
     }).inner;
     ui.add_space(12.0);
-    if preview {
+    if refresh {
+        app.refresh_autotune_recovery(false);
+    } else if preview {
         app.autotune.recovery_prompt = false;
         app.preview_autotune_recovery();
     }
@@ -114,7 +123,7 @@ pub(crate) fn render_autotune_recovery_modals(ctx: &egui::Context, app: &mut Zen
                 AutotuneRecoveryPreview::Resume(preview) => render_resume_preview(ui, preview),
                 AutotuneRecoveryPreview::Finished { report, .. } => {
                     ui.label("This run has already finished. Acknowledging clears its saved checkpoint; it does not change CPU offsets or run a workload.");
-                    render_report_summary(ui, report);
+                    render_report_summary(ui, report, false);
                     render_report_table(ui, report);
                 }
             }

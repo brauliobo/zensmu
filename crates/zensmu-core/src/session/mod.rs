@@ -106,10 +106,30 @@ pub fn capture_snapshot(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
 ) -> Result<SmuStateSnapshot> {
+    Ok(capture_snapshot_inner(transport, hw, None))
+}
+
+/// Capture optional SMU state alongside a complete CPU CO baseline obtained with
+/// strict addressing, without probing manual CPU CO addresses again.
+pub fn capture_snapshot_with_cpu_co(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    cpu_co: &[co::CoreCoMargin],
+) -> SmuStateSnapshot {
+    capture_snapshot_inner(transport, hw, Some(cpu_co))
+}
+
+fn capture_snapshot_inner(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    cpu_co: Option<&[co::CoreCoMargin]>,
+) -> SmuStateSnapshot {
     let mut snap = SmuStateSnapshot::new(hw.codename, hw.topology.physical_cores);
     let mut health = co::MailboxHealthCache::default();
 
-    if hw.capabilities.get_co_per_core.is_some() {
+    if let Some(cores) = cpu_co {
+        snap.co_per_core = Some(cores.iter().map(|c| (c.core_index, c.margin)).collect());
+    } else if hw.capabilities.get_co_per_core.is_some() {
         if let Ok(cores) = co::get_cpu_co(transport, hw, &mut health) {
             snap.co_per_core = Some(
                 cores
@@ -150,7 +170,7 @@ pub fn capture_snapshot(
         snap.dgpu_skin_temp_c = pos_u32(telem.dgpu_skin_temp_limit_c);
     }
 
-    Ok(snap)
+    snap
 }
 
 /// Restore hardware state from a previously captured `SmuStateSnapshot` (rollback / reset).

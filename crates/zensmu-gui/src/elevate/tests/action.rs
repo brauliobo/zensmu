@@ -716,7 +716,9 @@ fn autotune_apply_cli_action_only_sets_the_recommended_per_core_vector() {
     let args = preview.to_arg_batches();
     assert_eq!(
         args,
-        vec![vec!["co", "set", "--core", "7=-9,1=0,3=-11", "--dry-run", "--json"]]
+        vec![vec![
+            "co", "apply-recommendation", "--core", "7=-9,1=0,3=-11", "--dry-run", "--json"
+        ]]
     );
     let direct = build_command_spec(bin, &args[0], preview.requires_privilege(), false);
     assert_eq!(direct.program, bin);
@@ -730,7 +732,9 @@ fn autotune_apply_cli_action_only_sets_the_recommended_per_core_vector() {
     let args = live.to_arg_batches();
     assert_eq!(
         args,
-        vec![vec!["co", "set", "--core", "7=-9,1=0,3=-11", "--yes", "--json"]]
+        vec![vec![
+            "co", "apply-recommendation", "--core", "7=-9,1=0,3=-11", "--yes", "--json"
+        ]]
     );
     let elevated = build_command_spec(bin, &args[0], live.requires_privilege(), false);
     assert_eq!(elevated.program, Path::new("pkexec"));

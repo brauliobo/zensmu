@@ -43,6 +43,7 @@ pub fn error_kind(err: &Error) -> &'static str {
         Error::Io { .. } => "io",
         Error::Serde(_) => "serde",
         Error::LimitApplyFailed { source, .. } => error_kind(source),
+        Error::CoRecommendationApplyFailed { .. } => "co_recommendation_apply_failed",
     }
 }
 

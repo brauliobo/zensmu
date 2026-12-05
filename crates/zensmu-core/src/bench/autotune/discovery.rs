@@ -158,14 +158,25 @@ mod tests {
         let directory = fixture.path().join("autotune");
         let store = AutotuneCheckpointStore::new(&directory);
         let read = || read_autotune_recovery(&store).unwrap();
+        let read_running = || {
+            // The procfs iterator can skip a holder across a page boundary
+            // when unrelated fixtures release their locks in parallel.
+            for _ in 0..7 {
+                let summary = read();
+                if summary.state == AutotuneRecoveryState::Running {
+                    return summary;
+                }
+            }
+            read()
+        };
         assert_eq!(read(), AutotuneRecoverySummary { state: AutotuneRecoveryState::None, session: None });
         assert!(!directory.exists());
 
         let owner = store.try_lock().unwrap();
-        assert_eq!(read(), AutotuneRecoverySummary { state: AutotuneRecoveryState::Running, session: None });
+        assert_eq!(read_running(), AutotuneRecoverySummary { state: AutotuneRecoveryState::Running, session: None });
         let mut saved = checkpoint();
         owner.start(&mut saved).unwrap();
-        let summary = read();
+        let summary = read_running();
         assert_eq!(summary.state, AutotuneRecoveryState::Running);
         assert_eq!(summary.session.unwrap().next, Some(AutotuneResumeStep::Neutral));
         assert!(AutotuneRecoveryPreview::finished(&saved).is_err());

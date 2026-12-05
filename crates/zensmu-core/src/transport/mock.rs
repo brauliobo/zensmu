@@ -208,6 +208,11 @@ impl MockTransport {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_desktop_co_slots(&self, cores: u32) {
+        self.lock_state().co_margins = (0..cores).map(|slot| (slot << 20, 0)).collect();
+    }
+
     pub fn set_reject_opcode(&self, opcode: u32, status: SmuStatus) {
         self.lock_state().reject_opcode.insert(opcode, status);
     }

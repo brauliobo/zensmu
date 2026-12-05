@@ -2,14 +2,14 @@
 
 use super::{map_io_err, parent_dir, set_file_group, sync_dir, write_atomic_durable};
 use crate::bench::autotune::{
-    AutotuneCheckpoint, AutotuneConfig, AutotuneCursor, AutotuneIdentity, AutotuneRestoreSource,
-    AUTOTUNE_CHECKPOINT_SCHEMA,
+    AutotuneCheckpoint, AutotuneConfig, AutotuneCursor, AutotuneIdentity, AutotuneInterruption,
+    AutotuneRestoreSource, AUTOTUNE_CHECKPOINT_SCHEMA,
 };
 use crate::error::{Error, Result};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ const SESSION_FILE: &str = "session.json";
 const LOCK_FILE: &str = "session.lock";
 const DIRECTORY_MODE: u32 = 0o755;
 const PUBLIC_FILE_MODE: u32 = 0o644;
+const LOCK_FILE_MODE: u32 = 0o600;
 const PERMISSIONS_MASK: u32 = 0o7777;
 const OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
@@ -70,6 +71,10 @@ impl AutotuneCheckpointStore {
 
     /// Read and validate an entire published revision, if present, without creating any files.
     pub fn load(&self) -> Result<Option<AutotuneCheckpoint>> {
+        self.read_checkpoint().map_err(discovery_error)
+    }
+
+    fn read_checkpoint(&self) -> Result<Option<AutotuneCheckpoint>> {
         if !self.layout_exists()? {
             return Ok(None);
         }
@@ -107,20 +112,32 @@ impl AutotuneCheckpointStore {
         Ok(Some(checkpoint))
     }
 
-    /// Observe whether the exclusive lock is held, without creating files or retaining a lock.
+    /// Discover a visible lock holder without opening the lock file or taking any lock.
+    /// A negative result is only advisory: the holder may not be visible in this
+    /// PID namespace or may be missed during concurrent changes to `/proc/locks`.
+    /// Mutating callers must always acquire `try_lock()` themselves.
     pub fn is_locked(&self) -> Result<bool> {
+        self.observe_lock().map_err(discovery_error)
+    }
+
+    fn observe_lock(&self) -> Result<bool> {
         if !self.layout_exists()? {
             return Ok(false);
         }
         let path = self.dir.join(LOCK_FILE);
-        let Some(file) = open_optional(
-            &path,
-            OpenOptions::new().read(true).custom_flags(OPEN_FLAGS),
-        )? else {
-            return Ok(false);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(map_io_err(&path, err)),
         };
-        self.trusted_regular_file(&file, &path)?;
-        Ok(!try_flock(&file, &path, libc::LOCK_SH)?)
+        self.check_regular_file(&metadata, &path)?;
+        let dev = metadata.dev();
+        let key = (libc::major(dev), libc::minor(dev), metadata.ino());
+        let path = Path::new("/proc/locks");
+        // SAFETY: This sysconf key queries a fixed system property and uses no pointers.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        observe_flock(|| File::open(path).map(BufReader::new), key, page_size)
+            .map_err(|err| map_io_err(path, err))
     }
 
     /// Take the non-blocking exclusive system lock. Only closing the descriptor releases it:
@@ -137,7 +154,7 @@ impl AutotuneCheckpointStore {
         let path = self.dir.join(LOCK_FILE);
         let mut options = OpenOptions::new();
         options.read(true).write(true).custom_flags(OPEN_FLAGS);
-        let (file, created) = match options.clone().create_new(true).mode(PUBLIC_FILE_MODE).open(&path) {
+        let (file, created) = match options.clone().create_new(true).mode(LOCK_FILE_MODE).open(&path) {
             Ok(file) => {
                 set_file_group(&file, self.gid).map_err(|err| map_io_err(&path, err))?;
                 (file, true)
@@ -148,12 +165,14 @@ impl AutotuneCheckpointStore {
             Err(err) => return Err(map_io_err(&path, err)),
         };
         let metadata = self.trusted_regular_file(&file, &path)?;
-        if !try_flock(&file, &path, libc::LOCK_EX)? {
-            return Err(lock_failed(&path, "another Auto Tune or guarded profile apply is running"));
-        }
-        if created || permissions(&metadata) != PUBLIC_FILE_MODE {
-            set_mode(&file, &path, PUBLIC_FILE_MODE)?;
+        // Tighten a trusted legacy inode even under contention. chmod does not
+        // revoke existing descriptors; only LOCK_EX determines ownership.
+        if created || permissions(&metadata) != LOCK_FILE_MODE {
+            set_mode(&file, &path, LOCK_FILE_MODE)?;
             sync_dir(&self.dir)?;
+        }
+        if !try_flock(&file, &path)? {
+            return Err(lock_failed(&path, "another Auto Tune or guarded profile apply is running"));
         }
         if self.system && permissions(&directory.metadata().map_err(|err| map_io_err(&self.dir, err))?) != DIRECTORY_MODE {
             set_mode(&directory, &self.dir, DIRECTORY_MODE)?;
@@ -216,11 +235,16 @@ impl AutotuneCheckpointStore {
 
     fn trusted_regular_file(&self, file: &File, path: &Path) -> Result<Metadata> {
         let metadata = file.metadata().map_err(|err| map_io_err(path, err))?;
-        self.check_owner(&metadata, path)?;
+        self.check_regular_file(&metadata, path)?;
+        Ok(metadata)
+    }
+
+    fn check_regular_file(&self, metadata: &Metadata, path: &Path) -> Result<()> {
+        self.check_owner(metadata, path)?;
         if !metadata.is_file() {
             return Err(untrusted(path, "expected a regular file"));
         }
-        Ok(metadata)
+        Ok(())
     }
 }
 
@@ -235,7 +259,7 @@ pub struct AutotuneCheckpointOwner {
 impl AutotuneCheckpointOwner {
     pub fn load(&self) -> Result<Option<AutotuneCheckpoint>> {
         *self.committed.borrow_mut() = None;
-        let checkpoint = self.store.load()?;
+        let checkpoint = self.store.read_checkpoint()?;
         *self.committed.borrow_mut() = checkpoint.as_ref().map(CommittedHeader::from);
         Ok(checkpoint)
     }
@@ -299,6 +323,9 @@ impl AutotuneCheckpointOwner {
         }
         let mut committed = self.committed.borrow_mut();
         if let Some(previous) = committed.as_mut() {
+            previous.interruptions.extend_from_slice(
+                &checkpoint.interruptions[previous.interruptions.len()..],
+            );
             if previous.boot_id != checkpoint.boot_id {
                 previous.boot_id.clone_from(&checkpoint.boot_id);
                 previous.restore_co.clone_from(&checkpoint.restore_co);
@@ -343,6 +370,7 @@ struct CommittedHeader {
     config: AutotuneConfig,
     identity: AutotuneIdentity,
     driver_path: PathBuf,
+    interruptions: Vec<AutotuneInterruption>,
     finished: bool,
 }
 
@@ -358,6 +386,7 @@ impl From<&AutotuneCheckpoint> for CommittedHeader {
             config: value.config,
             identity: value.identity.clone(),
             driver_path: value.driver_path.clone(),
+            interruptions: value.interruptions.clone(),
             finished: matches!(value.cursor, AutotuneCursor::Finished { .. }),
         }
     }
@@ -379,6 +408,9 @@ impl CommittedHeader {
             || checkpoint.identity != self.identity || checkpoint.driver_path != self.driver_path
         {
             return Err(Error::InvalidInput("cannot change the original offsets, hardware or configuration of an Auto Tune session".into()));
+        }
+        if !checkpoint.interruptions.starts_with(&self.interruptions) {
+            return Err(Error::InvalidInput("cannot rewrite the Auto Tune interruption history".into()));
         }
         if checkpoint.boot_id == self.boot_id && (checkpoint.restore_co != self.restore_co
             || checkpoint.restore_source != self.restore_source)
@@ -407,10 +439,97 @@ fn open_optional(path: &Path, options: &OpenOptions) -> Result<Option<File>> {
     }
 }
 
-fn try_flock(file: &File, path: &Path, mode: i32) -> Result<bool> {
+#[derive(Debug)]
+enum LockObservation {
+    Held,
+    NotSeen { bytes_read: usize },
+}
+
+fn observe_flock<R: BufRead>(
+    mut open: impl FnMut() -> io::Result<R>,
+    expected: (u32, u32, u64),
+    page_size: usize,
+) -> io::Result<bool> {
+    match active_flock(open()?, expected)? {
+        LockObservation::Held => Ok(true),
+        // The kernel's seq_file iterator resumes by index between page fills.
+        // A lock disappearing before that index can hide a later holder.
+        LockObservation::NotSeen { bytes_read } if bytes_read >= page_size => {
+            Ok(matches!(active_flock(open()?, expected)?, LockObservation::Held))
+        }
+        LockObservation::NotSeen { .. } => Ok(false),
+    }
+}
+
+fn active_flock(mut locks: impl BufRead, expected: (u32, u32, u64)) -> io::Result<LockObservation> {
+    let mut line = String::new();
+    let mut bytes_read = 0;
+    loop {
+        line.clear();
+        let read = locks.read_line(&mut line)?;
+        if read == 0 {
+            return Ok(LockObservation::NotSeen { bytes_read });
+        }
+        bytes_read += read;
+        let mut fields = line.split_ascii_whitespace();
+        let Some(id) = fields.next() else {
+            continue;
+        };
+        // A queued waiter is not a holder. Other lock classes do not
+        // compete with flock on the local session inode.
+        if fields.next().ok_or_else(invalid_lock_record)? != "FLOCK" {
+            continue;
+        }
+        let scope = fields.next().ok_or_else(invalid_lock_record)?;
+        let mode = fields.next().ok_or_else(invalid_lock_record)?;
+        let pid = fields.next().ok_or_else(invalid_lock_record)?;
+        let key = fields.next().and_then(lock_key).ok_or_else(invalid_lock_record)?;
+        if key == expected {
+            if id.strip_suffix(':').and_then(|id| id.parse::<u64>().ok()).is_none()
+                || scope != "ADVISORY"
+                || !matches!(mode, "READ" | "WRITE")
+                || pid.parse::<i32>().is_err()
+                || fields.next() != Some("0")
+                || fields.next() != Some("EOF")
+            {
+                return Err(invalid_lock_record());
+            }
+            return Ok(LockObservation::Held);
+        }
+    }
+}
+
+fn lock_key(field: &str) -> Option<(u32, u32, u64)> {
+    let (major, rest) = field.split_once(':')?;
+    let (minor, inode) = rest.split_once(':')?;
+    Some((
+        u32::from_str_radix(major, 16).ok()?,
+        u32::from_str_radix(minor, 16).ok()?,
+        inode.parse().ok()?,
+    ))
+}
+
+fn invalid_lock_record() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "unrecognizable lock entry; cannot determine Auto Tune ownership")
+}
+
+fn discovery_error(error: Error) -> Error {
+    match error {
+        Error::PermissionDenied { path } => Error::Io {
+            path,
+            source: io::Error::new(
+                ErrorKind::PermissionDenied,
+                "permission denied; try `sudo zensmu autotune --recovery-status`",
+            ),
+        },
+        error => error,
+    }
+}
+
+fn try_flock(file: &File, path: &Path) -> Result<bool> {
     loop {
         // SAFETY: The open descriptor outlives this call. The lock is tied to its lifetime.
-        if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(true);
         }
         let err = io::Error::last_os_error();

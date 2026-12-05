@@ -1,8 +1,8 @@
 use super::{
-    autotune_targets, AutotuneAttempt, AutotuneConfig, AutotuneCoreResult, AutotuneOutcome,
-    AutotunePhase, AutotuneReport, AutotuneRestoration, SAFETY_MARGIN, SEARCH_STEP,
+    autotune_targets, has_mce_evidence, AutotuneAttempt, AutotuneConfig, AutotuneCoreResult,
+    AutotuneOutcome, AutotunePhase, AutotuneReport, AutotuneRestoration, SAFETY_MARGIN, SEARCH_STEP,
 };
-use crate::bench::{MAX_DURATION_PER_CORE_SECS, MIN_DURATION_PER_CORE_SECS};
+use crate::bench::{CoreBenchStatus, MAX_DURATION_PER_CORE_SECS, MIN_DURATION_PER_CORE_SECS};
 use crate::error::{Error, Result};
 use crate::hw::identity::{CpuidInfo, HardwareContext};
 use crate::hw::profiles::capabilities_for;
@@ -371,10 +371,41 @@ impl AutotuneCheckpoint {
         vector: Option<&BTreeMap<u32, i32>>,
     ) -> Result<()> {
         match (outcome, vector) {
-            (AutotuneOutcome::Completed, Some(vector)) => self.validate_verify_vector(passed, interruptions, vector),
+            (AutotuneOutcome::Completed, Some(vector)) => {
+                self.validate_verify_vector(passed, interruptions, vector)?;
+                self.validate_final_verification(vector)
+            }
             (AutotuneOutcome::Failed | AutotuneOutcome::Cancelled, None) => Ok(()),
             _ => Err(invalid("only a completed session can carry a verified recommendation")),
         }
+    }
+
+    fn validate_final_verification(&self, vector: &BTreeMap<u32, i32>) -> Result<()> {
+        let unproven = || invalid("the final Verify results do not prove the recommended offsets");
+        let first = self.attempts.len().checked_sub(vector.len()).ok_or_else(unproven)?;
+        let (history, verification) = self.attempts.split_at(first);
+        // A whole Verify pass is committed at once. Interrupted passes only leave intents,
+        // never partial results that could be combined with those of a later pass.
+        if history.iter().any(|attempt| attempt.phase == AutotunePhase::Verify) {
+            return Err(unproven());
+        }
+        let mut seen = HashSet::with_capacity(vector.len());
+        for attempt in verification {
+            let result = attempt.result.as_ref().ok_or_else(unproven)?;
+            if attempt.phase != AutotunePhase::Verify
+                || vector.get(&attempt.core_index) != Some(&attempt.co)
+                || !seen.insert(attempt.core_index)
+                || result.core_index != attempt.core_index
+                || result.logical_cpu != attempt.logical_cpu
+                || result.pass != 1
+                || result.status != CoreBenchStatus::Passed
+                || result.iterations == 0
+                || has_mce_evidence(result)
+            {
+                return Err(unproven());
+            }
+        }
+        Ok(())
     }
 }
 

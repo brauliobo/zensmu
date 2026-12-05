@@ -3,7 +3,7 @@
 mod recovery;
 
 use super::mutation::{
-    capture_and_store_snapshots, confirm_before_write, emit_mutation, LastStatePolicy,
+    capture_and_store_snapshots_with_cpu_co, confirm_before_write, emit_mutation, LastStatePolicy,
 };
 use super::signal::{SignalStopBridge, INTERRUPTED};
 use super::{probe_hw, state_dir, sysfs_path, CliOutcome};
@@ -23,6 +23,7 @@ use zensmu_core::bench::autotune::{
 use zensmu_core::bench::CoreBenchStatus;
 use zensmu_core::error::{Error, Result};
 use zensmu_core::hw::identity::HardwareContext;
+use zensmu_core::ops::co;
 use zensmu_core::safety::autotune_checkpoint::{
     read_boot_id, AutotuneCheckpointOwner, AutotuneCheckpointStore,
 };
@@ -124,7 +125,10 @@ fn autotune_for_hardware(
     let sig_bridge = start_live_stop_bridge(cmd)?;
     let stop_flag = sig_bridge.stop_flag();
     let store = SnapshotStore::new(state_dir(cli));
-    let snapshot = capture_and_store_snapshots(cli, transport, hw, &store, LastStatePolicy::Required)?;
+    let current = co::get_cpu_co_strict(transport, hw)?;
+    let snapshot = capture_and_store_snapshots_with_cpu_co(
+        cli, transport, hw, &store, LastStatePolicy::Required, &current,
+    )?;
     let prepared = prepare_autotune(transport, hw, &config, &snapshot)?;
     let mut checkpoint = prepared.checkpoint(boot_id, sysfs_path(cli))?;
     owner.start(&mut checkpoint)?;
