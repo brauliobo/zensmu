@@ -140,6 +140,15 @@ impl SysfsTransport {
         };
         let file = match OpenOptions::new().read(true).write(true).open(path) {
             Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                // `ryzen_smu >= 0.3.2` exposes `/dev/ryzen_smu` as `0644` so unprivileged
+                // `O_RDONLY` opens can run kernel-allowlisted read-only SMU getters while
+                // mutating opcodes remain denied with `-EPERM`.
+                match OpenOptions::new().read(true).open(path) {
+                    Ok(f) => f,
+                    Err(ro_err) => return Err(map_io_err(path, ro_err)),
+                }
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(map_io_err(path, e)),
         };
@@ -550,6 +559,43 @@ mod tests {
         assert_eq!(reply.hw_status, None);
         assert_eq!(reply.effective_status(), SmuStatus::PciFailed);
         assert_eq!(reply.args, [6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn read_only_ioctl_node_falls_back_to_rdonly_open() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ryzen_smu");
+        fs::write(&path, []).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let transport =
+            SysfsTransport::new(dir.path().to_owned()).with_ioctl_path(Some(path.clone()));
+        let mut tx = RyzenSmuTransaction {
+            kind: TX_KIND_RSMU,
+            selector: 0xD5,
+            status: 0,
+            args: [0; 6],
+        };
+        assert!(transport
+            .try_ioctl_with(&mut tx, |tx, _| {
+                tx.status = SmuStatus::Ok as u32;
+                tx.args[0] = (-10i16 as u16) as u32;
+                Ok(())
+            })
+            .unwrap()
+            .is_some());
+        assert_eq!(tx.args[0], (-10i16 as u16) as u32);
+
+        // Kernel -EPERM on a non-allowlisted write maps to PermissionDenied without fallback.
+        let denied = transport.try_ioctl_with(&mut tx, |_, _| {
+            Err(std::io::Error::from_raw_os_error(libc::EPERM))
+        });
+        assert!(matches!(denied, Err(Error::PermissionDenied { .. })));
+
+        // Restore writable mode so TempDir cleanup succeeds cleanly.
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
     }
 
     fn pm_error(kind: ErrorKind) -> Error {

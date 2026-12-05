@@ -134,7 +134,35 @@ fn execute_action(zensmu_bin: &Path, is_root: bool, action: CliAction) -> Elevat
     let first = stdouts.first().map(String::as_str).unwrap_or("");
     match action {
         CliAction::Status => match parse_status_payload(first) {
-            Ok(payload) => ElevatedResult::Status(Box::new(payload)),
+            Ok(payload) => {
+                let needs_root_retry = !elevate
+                    && !is_root
+                    && serde_json::from_str::<serde_json::Value>(first)
+                        .ok()
+                        .is_some_and(|v| {
+                            ["co_error", "curve_shaper_error", "pbo_error"]
+                                .iter()
+                                .any(|k| v.get(k).and_then(|s| s.as_str()) == Some("requires root"))
+                        });
+                if needs_root_retry {
+                    if let Some(batch) = batches.first() {
+                        let elevated = build_command_spec(zensmu_bin, batch, true, false);
+                        return match run_command_spec(&elevated) {
+                            Ok(out) => match parse_status_payload(&out) {
+                                Ok(p) => ElevatedResult::Status(Box::new(p)),
+                                Err(message) => ElevatedResult::Error { title, message },
+                            },
+                            Err(CliError::HardwareClamped { message, caps }) => {
+                                ElevatedResult::HardwareClamped { message, caps }
+                            }
+                            Err(CliError::Generic(message)) => {
+                                ElevatedResult::Error { title, message }
+                            }
+                        };
+                    }
+                }
+                ElevatedResult::Status(Box::new(payload))
+            }
             Err(message) => ElevatedResult::Error { title, message },
         },
         CliAction::CoGet => match parse_co_snapshot(first) {

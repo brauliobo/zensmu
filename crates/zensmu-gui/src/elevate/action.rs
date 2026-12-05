@@ -406,17 +406,15 @@ impl CliAction {
 
     /// Whether this action requires root privileges via `pkexec` on first attempt.
     ///
-    /// Dry-run previews that only inspect read-only `0444` sysfs attributes can try
-    /// running unprivileged first (falling back to `pkexec` only if the CLI requests
-    /// elevated permissions), avoiding unnecessary double authentication prompts.
+    /// Read-only SMU getters (`status`, `co get`, `shaper get`, `pbo get`) and dry-run
+    /// previews try running unprivileged first (succeeding directly on `ryzen_smu >= 0.3.2`'s
+    /// kernel-allowlisted `O_RDONLY` `/dev/ryzen_smu`, and falling back to `pkexec` only when
+    /// the CLI reports permission denied on older drivers).
     pub fn requires_privilege(&self) -> bool {
         match self {
-            Self::Status
-            | Self::CoGet
-            | Self::ShaperGet
-            | Self::PboGet
-            | Self::ProfileExport { .. } => true,
-            Self::Rollback { .. }
+            Self::Status | Self::CoGet | Self::ShaperGet | Self::PboGet => false,
+            Self::ProfileExport { .. }
+            | Self::Rollback { .. }
             | Self::Reset { .. }
             | Self::PboReset { .. }
             | Self::PersistSave { .. }

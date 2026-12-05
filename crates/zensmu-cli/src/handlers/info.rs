@@ -350,14 +350,6 @@ pub(super) fn cmd_status(cli: &Cli, transport: &dyn SmuTransport) -> Result<CliO
     let guard = BootLoopGuard::new(guard_path(cli));
     let guard_tripped = guard.is_tripped();
 
-    let mut notes = Vec::new();
-    if !is_root {
-        notes.push(
-            "Running unprivileged: PM table telemetry is readable, while SMU mailbox reads (CO, Curve Shaper, PBO) require root (sudo or pkexec)."
-                .into(),
-        );
-    }
-
     let (telemetry, telemetry_error) = match pm_table::read_telemetry(transport, &hw) {
         Ok(t) => (Some(t), None),
         Err(e) => (None, Some(e.to_string())),
@@ -376,6 +368,17 @@ pub(super) fn cmd_status(cli: &Cli, transport: &dyn SmuTransport) -> Result<CliO
     };
 
     let (pbo_st, pbo_error) = mailbox_read_outcome(pbo::get_pbo_status(transport, &hw));
+
+    let mut notes = Vec::new();
+    let any_mailbox_denied = [&co_error, &curve_shaper_error, &pbo_error]
+        .iter()
+        .any(|err| err.as_deref() == Some("requires root"));
+    if !is_root && any_mailbox_denied {
+        notes.push(
+            "Running unprivileged: PM table telemetry is readable, while SMU mailbox reads (CO, Curve Shaper, PBO) require root (sudo or pkexec) or ryzen_smu >= 0.3.2."
+                .into(),
+        );
+    }
 
     let out = StatusOutput {
         codename: hw.codename,
