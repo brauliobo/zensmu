@@ -114,6 +114,6 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         Command::Profile { action } => profile::cmd_profile(cli, &transport, action),
         Command::Persist(persist_cmd) => persist::cmd_persist(cli, &transport, persist_cmd),
         Command::Rollback => persist::cmd_rollback(cli, &transport),
-        Command::Reset => persist::cmd_reset(cli, &transport),
+        Command::Reset { stock } => persist::cmd_reset(cli, &transport, *stock),
     }
 }

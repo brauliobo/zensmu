@@ -130,10 +130,17 @@ pub(super) fn draw_unprivileged_tab3(
         Line::from(vec![
             Span::styled("  Topology:       ", Style::default().fg(palette::MUTED)),
             Span::styled(
-                format!(
-                    "{} CCD, {} physical cores, {} logical CPUs",
-                    hw.topology.ccd_count, hw.topology.physical_cores, hw.topology.logical_cpus
-                ),
+                if hw.topology.ccd_count > 1 {
+                    format!(
+                        "{} CCD, {} physical cores, {} logical CPUs",
+                        hw.topology.ccd_count, hw.topology.physical_cores, hw.topology.logical_cpus
+                    )
+                } else {
+                    format!(
+                        "{} physical cores, {} logical CPUs",
+                        hw.topology.physical_cores, hw.topology.logical_cpus
+                    )
+                },
                 Style::default().fg(palette::FG),
             ),
         ]),
@@ -185,7 +192,8 @@ pub(super) fn draw_co_table(frame: &mut Frame, area: Rect, app: &App, hw: &Hardw
                 .map(|p| p.core_perf_scores.as_slice())
                 .unwrap_or(&[]);
 
-            let compact_co = area.width < 56;
+            let multi_ccd = hw.topology.ccd_count > 1;
+            let compact_co = area.width < if multi_ccd { 56 } else { 46 };
             let bar_half = if compact_co { 4 } else { 6 };
 
             let rows: Vec<Row<'_>> = co_snap
@@ -200,91 +208,128 @@ pub(super) fn draw_co_table(frame: &mut Frame, area: Rect, app: &App, hw: &Hardw
                         .map(|(_, rank)| format!("#{rank}"))
                         .unwrap_or_else(|| "—".to_string());
 
-                    if compact_co {
-                        Row::new(vec![
-                            Cell::from(format!("C{}", c.core_index)).style(
-                                Style::default()
-                                    .fg(palette::FG)
-                                    .add_modifier(Modifier::BOLD),
-                            ),
+                    let core_cell = Cell::from(format!("C{}", c.core_index)).style(
+                        Style::default()
+                            .fg(palette::FG)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    let margin_cell = Cell::from(format!("{:>4}", format_signed_margin(c.margin)))
+                        .style(Style::default().fg(color).add_modifier(Modifier::BOLD));
+                    let bar_cell = Cell::from(bar).style(Style::default().fg(color));
+                    let rank_cell = Cell::from(rank).style(Style::default().fg(palette::TEAL));
+
+                    match (compact_co, multi_ccd) {
+                        (true, true) => Row::new(vec![
+                            core_cell,
                             Cell::from(c.ccd.to_string())
                                 .style(Style::default().fg(palette::MUTED)),
-                            Cell::from(format!("{:>4}", format_signed_margin(c.margin)))
-                                .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                            Cell::from(bar).style(Style::default().fg(color)),
-                            Cell::from(rank).style(Style::default().fg(palette::TEAL)),
-                        ])
-                    } else {
-                        Row::new(vec![
-                            Cell::from(format!("C{}", c.core_index)).style(
-                                Style::default()
-                                    .fg(palette::FG)
-                                    .add_modifier(Modifier::BOLD),
-                            ),
+                            margin_cell,
+                            bar_cell,
+                            rank_cell,
+                        ]),
+                        (true, false) => {
+                            Row::new(vec![core_cell, margin_cell, bar_cell, rank_cell])
+                        }
+                        (false, true) => Row::new(vec![
+                            core_cell,
                             Cell::from(c.ccd.to_string())
                                 .style(Style::default().fg(palette::MUTED)),
                             Cell::from(c.core_in_ccd.to_string())
                                 .style(Style::default().fg(palette::MUTED)),
                             Cell::from(format_linux_cpus(&c.linux_cpus))
                                 .style(Style::default().fg(palette::DIM)),
-                            Cell::from(format!("{:>4}", format_signed_margin(c.margin)))
-                                .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                            Cell::from(bar).style(Style::default().fg(color)),
-                            Cell::from(rank).style(Style::default().fg(palette::TEAL)),
-                        ])
+                            margin_cell,
+                            bar_cell,
+                            rank_cell,
+                        ]),
+                        (false, false) => Row::new(vec![
+                            core_cell,
+                            Cell::from(format_linux_cpus(&c.linux_cpus))
+                                .style(Style::default().fg(palette::DIM)),
+                            margin_cell,
+                            bar_cell,
+                            rank_cell,
+                        ]),
                     }
                 })
                 .collect();
 
-            if compact_co {
-                let header = Row::new(vec!["Core", "CCD", "CO", "Bar", "Rank"]).style(
-                    Style::default()
-                        .fg(palette::MUTED)
-                        .add_modifier(Modifier::BOLD),
-                );
-                let widths = [
-                    Constraint::Length(4),
-                    Constraint::Length(3),
-                    Constraint::Length(4),
-                    Constraint::Length(12),
-                    Constraint::Min(4),
-                ];
-                let table = Table::new(rows, widths)
-                    .header(header)
-                    .block(block)
-                    .column_spacing(1);
-                frame.render_widget(table, area);
-            } else {
-                let header = Row::new(vec![
-                    "Core",
-                    "CCD",
-                    "InCCD",
-                    "CPUs",
-                    "CO",
-                    "Offset Bar",
-                    "Rank",
-                ])
-                .style(
-                    Style::default()
-                        .fg(palette::MUTED)
-                        .add_modifier(Modifier::BOLD),
-                );
-
-                let widths = [
-                    Constraint::Length(5),
-                    Constraint::Length(4),
-                    Constraint::Length(5),
-                    Constraint::Length(8),
-                    Constraint::Length(5),
-                    Constraint::Length(16),
-                    Constraint::Min(4),
-                ];
-
-                let table = Table::new(rows, widths)
-                    .header(header)
-                    .block(block)
-                    .column_spacing(1);
-                frame.render_widget(table, area);
+            let hdr_style = Style::default()
+                .fg(palette::MUTED)
+                .add_modifier(Modifier::BOLD);
+            match (compact_co, multi_ccd) {
+                (true, true) => {
+                    let header =
+                        Row::new(vec!["Core", "CCD", "CO", "Bar", "Rank"]).style(hdr_style);
+                    let widths = [
+                        Constraint::Length(4),
+                        Constraint::Length(3),
+                        Constraint::Length(4),
+                        Constraint::Length(12),
+                        Constraint::Min(4),
+                    ];
+                    let table = Table::new(rows, widths)
+                        .header(header)
+                        .block(block)
+                        .column_spacing(1);
+                    frame.render_widget(table, area);
+                }
+                (true, false) => {
+                    let header = Row::new(vec!["Core", "CO", "Bar", "Rank"]).style(hdr_style);
+                    let widths = [
+                        Constraint::Length(5),
+                        Constraint::Length(5),
+                        Constraint::Length(12),
+                        Constraint::Min(4),
+                    ];
+                    let table = Table::new(rows, widths)
+                        .header(header)
+                        .block(block)
+                        .column_spacing(1);
+                    frame.render_widget(table, area);
+                }
+                (false, true) => {
+                    let header = Row::new(vec![
+                        "Core",
+                        "CCD",
+                        "InCCD",
+                        "CPUs",
+                        "CO",
+                        "Offset Bar",
+                        "Rank",
+                    ])
+                    .style(hdr_style);
+                    let widths = [
+                        Constraint::Length(5),
+                        Constraint::Length(4),
+                        Constraint::Length(5),
+                        Constraint::Length(8),
+                        Constraint::Length(5),
+                        Constraint::Length(16),
+                        Constraint::Min(4),
+                    ];
+                    let table = Table::new(rows, widths)
+                        .header(header)
+                        .block(block)
+                        .column_spacing(1);
+                    frame.render_widget(table, area);
+                }
+                (false, false) => {
+                    let header =
+                        Row::new(vec!["Core", "CPUs", "CO", "Offset Bar", "Rank"]).style(hdr_style);
+                    let widths = [
+                        Constraint::Length(5),
+                        Constraint::Length(9),
+                        Constraint::Length(5),
+                        Constraint::Length(16),
+                        Constraint::Min(4),
+                    ];
+                    let table = Table::new(rows, widths)
+                        .header(header)
+                        .block(block)
+                        .column_spacing(1);
+                    frame.render_widget(table, area);
+                }
             }
         }
         other => {

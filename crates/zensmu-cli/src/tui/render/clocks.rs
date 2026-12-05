@@ -277,10 +277,17 @@ pub(super) fn draw_pm_metadata_card(
                 .map(|sz| format!("0x{sz:X} ({sz} B)"))
         })
         .unwrap_or_else(|| "—".to_string());
-    let topo = format!(
-        "{} CCD · {}C / {}T",
-        hw.topology.ccd_count, hw.topology.physical_cores, hw.topology.logical_cpus
-    );
+    let topo = if hw.topology.ccd_count > 1 {
+        format!(
+            "{} CCD · {}C / {}T",
+            hw.topology.ccd_count, hw.topology.physical_cores, hw.topology.logical_cpus
+        )
+    } else {
+        format!(
+            "{}C / {}T",
+            hw.topology.physical_cores, hw.topology.logical_cpus
+        )
+    };
 
     let rows = vec![
         kv_row(

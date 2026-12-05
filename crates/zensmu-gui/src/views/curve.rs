@@ -54,6 +54,30 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
         ui.add_space(10.0);
     }
 
+    let co_live_pill = app.co_snapshot.as_ref().and_then(|snap| {
+        let first = snap.cores.first()?;
+        let uniform = snap.cores.iter().all(|c| c.margin == first.margin);
+        if uniform && first.margin == 0 {
+            Some((
+                "Live: Stock (0)".to_string(),
+                ACCENT_EMERALD,
+                PILL_ALPHA_EMERALD,
+            ))
+        } else if uniform {
+            Some((
+                format!("Live: {:+} all-core (stock: 0)", first.margin),
+                ACCENT_AMBER,
+                PILL_ALPHA_AMBER,
+            ))
+        } else {
+            Some((
+                "Live: Per-core tuned (stock: 0)".to_string(),
+                ACCENT_AMBER,
+                PILL_ALPHA_AMBER,
+            ))
+        }
+    });
+
     // Safety bar + All-core card
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -71,11 +95,14 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
                     ACCENT_CYAN,
                     PILL_ALPHA_CYAN,
                 );
+                if let Some((ref label, accent, alpha)) = co_live_pill {
+                    tinted_pill(ui, label, accent, alpha);
+                }
             },
             |ui| {
                 if hw.capabilities.get_co_per_core.is_some()
                     && ui
-                        .add_enabled(!busy, egui::Button::new("Read Current CO (pkexec)"))
+                        .add_enabled(!busy, egui::Button::new("Read Current CO"))
                         .clicked()
                 {
                     app.dispatch_cli(CliAction::CoGet, ctx);
@@ -166,13 +193,19 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
             app.co_editor.per_core.resize(hw.topology.physical_cores, 0);
         }
 
+        let multi_ccd = by_ccd.len() > 1;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             split_or_wrap_row(
                 ui,
                 "co_per_core_header",
                 |ui| {
-                    ui.label(RichText::new("Per-Core Curve Optimizer (by CCD)").strong());
+                    let heading = if multi_ccd {
+                        "Per-Core Curve Optimizer (by CCD)"
+                    } else {
+                        "Per-Core Curve Optimizer"
+                    };
+                    ui.label(RichText::new(heading).strong());
                 },
                 |ui| {
                     let any_below_soft =
@@ -226,13 +259,15 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
 
             ui.add_space(8.0);
             for (ccd, cores) in by_ccd {
-                ui.label(
-                    RichText::new(format!("CCD {ccd} ({} physical cores)", cores.len()))
-                        .small()
-                        .strong()
-                        .color(ACCENT_CYAN),
-                );
-                ui.add_space(4.0);
+                if multi_ccd {
+                    ui.label(
+                        RichText::new(format!("CCD {ccd} ({} physical cores)", cores.len()))
+                            .small()
+                            .strong()
+                            .color(ACCENT_CYAN),
+                    );
+                    ui.add_space(4.0);
+                }
 
                 egui::ScrollArea::horizontal()
                     .id_salt(format!("co_ccd_{ccd}_scroll"))
@@ -267,13 +302,12 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
                                         .map(|c| format!("{:+}", c.margin))
                                         .unwrap_or_else(|| "—".into());
 
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Core {} (local {})",
-                                            core.index, core.core_in_ccd
-                                        ))
-                                        .monospace(),
-                                    );
+                                    let core_label = if multi_ccd {
+                                        format!("Core {} (local {})", core.index, core.core_in_ccd)
+                                    } else {
+                                        format!("Core {}", core.index)
+                                    };
+                                    ui.label(RichText::new(core_label).monospace());
                                     ui.label(RichText::new(cpus).small().color(TEXT_MUTED));
                                     ui.label(
                                         RichText::new(current_str)

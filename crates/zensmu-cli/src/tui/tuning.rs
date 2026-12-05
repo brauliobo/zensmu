@@ -66,7 +66,9 @@ impl App {
         ));
         if let MailboxState::FirmwareUnsupported(code) = &self.shaper_state {
             rows.push(TuneRow::InfoBanner(
-                format!("Not exposed by SMU {} ({code})", hw.driver.smu_version),
+                "Not exposed by SMU".to_string(),
+                format!("({code})"),
+                format!("SMU {} · BIOS", hw.driver.smu_version),
                 palette::YELLOW,
             ));
         } else {
@@ -266,6 +268,72 @@ impl App {
         }
     }
 
+    /// Returns the CPU's factory stock default value for `param`, when known from
+    /// architectural defaults (`0` for CO/Shaper, `1x` for PBO Scalar) or live fused limits.
+    pub(super) fn stock_param_value(&self, param: TuneParam) -> Option<TuneValue> {
+        let fused = self.pbo_state.as_loaded().map(|p| &p.fused);
+        match param {
+            TuneParam::CoAll
+            | TuneParam::CoCore(_)
+            | TuneParam::CoIgpu
+            | TuneParam::Shaper { .. } => Some(TuneValue::Int(0)),
+            TuneParam::PboPpt => fused
+                .and_then(|f| f.ppt_w)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::PboTdc => fused
+                .and_then(|f| f.vdd_tdc_a)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::PboEdc => fused
+                .and_then(|f| f.edc_a)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::PboTctl => fused
+                .and_then(|f| f.tjmax_c)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::PboScalar => Some(TuneValue::Int(1)),
+            TuneParam::PboFmax => None,
+            TuneParam::ApuStapm => fused
+                .and_then(|f| f.tdp_w.or(f.slow_w))
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::ApuFast => fused
+                .and_then(|f| f.fast_w.or(f.ppt_w))
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::ApuSlow => fused
+                .and_then(|f| f.slow_w)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::ApuApuSlow => fused
+                .and_then(|f| f.apu_slow_w)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::ApuTdcSoc => fused
+                .and_then(|f| f.soc_tdc_a)
+                .map(|v| TuneValue::Int(v as i32)),
+            TuneParam::ApuPowerMode => Some(TuneValue::PowerMode(None)),
+            TuneParam::ApuStapmTime
+            | TuneParam::ApuSlowTime
+            | TuneParam::ApuEdcSoc
+            | TuneParam::ApuSkinTemp
+            | TuneParam::ApuDgpuSkinTemp => None,
+        }
+    }
+
+    /// Count how many exposed parameters currently differ from their known factory stock default.
+    /// Avoids double-counting `CoAll` alongside per-core `CoCore(_)` entries.
+    pub(super) fn tuned_param_count(&self, hw: &HardwareContext) -> usize {
+        let params = self.tune_params(hw);
+        let has_per_core = params.iter().any(|p| matches!(p, TuneParam::CoCore(_)));
+        params
+            .into_iter()
+            .filter(|&param| {
+                if has_per_core && param == TuneParam::CoAll {
+                    return false;
+                }
+                match (self.live_param_value(param), self.stock_param_value(param)) {
+                    (Some(live), Some(stock)) => live != stock,
+                    _ => false,
+                }
+            })
+            .count()
+    }
+
     /// Fallback starting value when stepping a parameter whose live value is unknown.
     pub(super) fn default_step_base(&self, param: TuneParam) -> TuneValue {
         match param {
@@ -448,20 +516,22 @@ impl App {
         }
     }
 
-    pub(super) fn reset_selected_param(&mut self, hw: &HardwareContext, to_zero_if_co: bool) {
+    pub(super) fn reset_selected_param(&mut self, hw: &HardwareContext, to_stock_default: bool) {
         let Some(param) = self.selected_tune_param(hw) else {
             return;
         };
         let live = self.live_param_value(param);
-        if to_zero_if_co && param.is_co_or_shaper() {
-            if live == Some(TuneValue::Int(0)) {
-                self.staged.remove(&param);
-            } else {
-                self.staged.insert(param, TuneValue::Int(0));
+        if to_stock_default {
+            if let Some(stock) = self.stock_param_value(param) {
+                if live == Some(stock) {
+                    self.staged.remove(&param);
+                } else {
+                    self.staged.insert(param, stock);
+                }
+                return;
             }
-        } else {
-            self.staged.remove(&param);
         }
+        self.staged.remove(&param);
     }
 
     pub(super) fn jump_tune_section(&mut self, hw: &HardwareContext, forward: bool) {

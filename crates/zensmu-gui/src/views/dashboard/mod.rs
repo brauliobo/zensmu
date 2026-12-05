@@ -21,7 +21,7 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
     render_tab_header(
         ui,
         "Live SMU Telemetry Dashboard",
-        "Unprivileged 0444 PM table polling from /sys/kernel/ryzen_smu_drv/pm_table",
+        "Live PM table telemetry · unprivileged polling via ryzen_smu",
     );
 
     if let Some(err) = app.telemetry_error.clone() {
@@ -253,6 +253,7 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
     let tctl_limit = snap.and_then(|s| s.tctl_limit_c).map(f64::from);
 
     let ccd_temp_pills: Vec<(String, Color32)> = snap
+        .filter(|s| s.ccd_temps_c.len() > 1)
         .map(|s| {
             let lim = s.tctl_limit_c.filter(|l| l.is_finite() && *l > 0.0);
             s.ccd_temps_c

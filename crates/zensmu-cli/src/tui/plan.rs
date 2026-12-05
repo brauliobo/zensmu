@@ -437,6 +437,37 @@ impl App {
         }
     }
 
+    pub(super) fn open_reset_stock_modal(
+        &mut self,
+        transport: &dyn SmuTransport,
+        hw: &HardwareContext,
+    ) {
+        match session::reset_to_stock(transport, hw, true) {
+            Ok(ops) if ops.is_empty() => {
+                self.set_flash_kind(
+                    "Hardware already matches factory stock defaults",
+                    FlashKind::Info,
+                );
+            }
+            Ok(ops) => {
+                let subtitle = format!(
+                    "{} SMU operation(s) to revert to factory stock (CO=0 · fused PBO limits)",
+                    ops.len()
+                );
+                self.confirm_modal = Some(ConfirmModal::ops_modal(
+                    " Dry-Run Preview — Revert to Factory Stock ",
+                    subtitle,
+                    ConfirmAction::ResetStock,
+                    ops,
+                    false,
+                ));
+            }
+            Err(err) => {
+                self.set_flash_kind(format!("Stock reset unavailable: {err}"), FlashKind::Error);
+            }
+        }
+    }
+
     pub(super) fn persist_enable_steps(&self, profile_step: String) -> Vec<(String, String)> {
         vec![
             ("1. Profile".to_string(), profile_step),

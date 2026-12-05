@@ -120,13 +120,6 @@ impl TuneParam {
         }
     }
 
-    pub(super) fn is_co_or_shaper(self) -> bool {
-        matches!(
-            self,
-            Self::CoAll | Self::CoCore(_) | Self::CoIgpu | Self::Shaper { .. }
-        )
-    }
-
     pub(super) fn sort_key(self) -> (u8, u32, u8) {
         match self {
             Self::CoAll => (0, 0, 0),
@@ -245,7 +238,7 @@ impl TuneValue {
 #[derive(Debug, Clone)]
 pub(super) enum TuneRow {
     SectionHeader(String, String),
-    InfoBanner(String, Color),
+    InfoBanner(String, String, String, Color),
     Param(TuneParam),
 }
 
@@ -262,6 +255,7 @@ pub(super) enum ConfirmAction {
     Rollback(SmuStateSnapshot),
     ResetBootBaseline(SmuStateSnapshot),
     ResetCoZero,
+    ResetStock,
     PersistLiveAndEnable,
     ToggleBootService {
         enable: bool,

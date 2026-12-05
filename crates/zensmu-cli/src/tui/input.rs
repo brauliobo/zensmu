@@ -198,6 +198,7 @@ impl App {
             KeyCode::Char('R') => self.open_snapshot_restore_modal(transport, hw, false),
             KeyCode::Char('B') => self.open_snapshot_restore_modal(transport, hw, true),
             KeyCode::Char('Z') => self.open_reset_co_zero_modal(transport, hw),
+            KeyCode::Char('D') => self.open_reset_stock_modal(transport, hw),
             KeyCode::Char('s') => self.save_live_profile(transport, hw),
             KeyCode::Char('P') => self.open_persist_live_modal(),
             KeyCode::Char('E') => self.open_toggle_service_modal(hw),

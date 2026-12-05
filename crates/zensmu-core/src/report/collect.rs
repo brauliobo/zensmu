@@ -119,7 +119,12 @@ pub(super) fn collect_debug_report_inner(
                                     max_pm_size,
                                 ) {
                                     Ok(mut snap) => {
-                                        snap.ccd_temps_c = transport.read_ccd_temps_c();
+                                        if topology.as_ref().is_some_and(|t| t.ccd_count > 1) {
+                                            let temps = transport.read_ccd_temps_c();
+                                            if temps.len() > 1 {
+                                                snap.ccd_temps_c = temps;
+                                            }
+                                        }
                                         telemetry = Some(snap);
                                     }
                                     Err(err) => telemetry_error = Some(err.to_string()),

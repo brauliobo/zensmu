@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.9.0] - 2026-12-05
+- Added factory stock default visibility and one-step **Revert to Factory Stock** across CLI (`zensmu reset --stock`), live TUI (`[4:Tune]` `Stock` column, inspector `Live · Stock (delta)` readout, `[TUNED:N≠stock]` / `[STOCK]` status badge, `0` to stage stock default for any parameter, and `D` to preview & revert all controls to factory stock), and GUI (`Load Stock Defaults` in PBO Controls, live Stock/Tuned status pills in Curve Optimizer, fused TjMax readout, and `Revert to Factory Stock` in Profiles & Safety). Also extended `zensmu pbo reset` to fall back to fused factory `EDC` and `TjMax` limits.
+- Overhauled unprivileged write UX and modal sizing in `zensmu top`: confirmation, disclaimer, and help modals now size dynamically to their content without empty vertical void, ops tables avoid mid-word description truncation, `[4:Tune]` panel titles adapt cleanly to terminal width, and unprivileged dry-run previews display an explicit red `READ-ONLY · NO ROOT` banner + `[n / Esc] Close Preview` instead of a misleading `Confirm & Apply` button while surfacing write refusals prominently in the `Last Event` card.
+- Suppressed redundant single-CCD chrome when `n(CCD) <= 1` across `zensmu telemetry` / `zensmu report` / TUI / GUI (`Tccd1` omitted on 1-CCD CPUs), `zensmu co get` / TUI `[3:CO/Shp]` / TUI `[4:Tune]` / GUI Curve Optimizer (omit redundant `CCD`/`InCCD`/`(CCD0·L0)`/`(by CCD)` labels), and `zensmu info` / TUI `[2:Clocks]` / GUI CPU badge.
+- Polished GUI dry-run modals (compact non-zero arg formatting and safety-guardrail summary pills) and removed stale `(pkexec)` suffixes from unprivileged read-only refresh buttons.
+
 ## [v0.8.5] - 2026-12-05
 - Added unprivileged read-only SMU getter support via [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) `v0.3.2`'s kernel-allowlisted `O_RDONLY` `/dev/ryzen_smu` (`0644`): `zensmu top`, `zensmu co get`, `zensmu shaper get`, `zensmu pbo get`, `zensmu status`, and `zensmu-gui` now read Curve Optimizer, Curve Shaper, PBO Scalar, Fmax, and factory limits without `sudo` or `pkexec` (while mutating opcodes, SMN, and HSMP remain strictly root/`CAP_SYS_ADMIN`-gated and legacy drivers still fall back seamlessly).
 - Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.2`.

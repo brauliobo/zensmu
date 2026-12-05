@@ -338,6 +338,67 @@ pub(super) fn cmd_rollback(cli: &Cli, transport: &dyn SmuTransport) -> Result<Cl
     execute_snapshot_restore(cli, transport, SnapshotRestoreKind::Rollback)
 }
 
-pub(super) fn cmd_reset(cli: &Cli, transport: &dyn SmuTransport) -> Result<CliOutcome> {
-    execute_snapshot_restore(cli, transport, SnapshotRestoreKind::Reset)
+pub(super) fn cmd_reset(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    stock: bool,
+) -> Result<CliOutcome> {
+    if !stock {
+        return execute_snapshot_restore(cli, transport, SnapshotRestoreKind::Reset);
+    }
+
+    let hw = probe_hw(cli, transport)?;
+    let planned = session::reset_to_stock(transport, &hw, true)?;
+    if cli.dry_run {
+        let out = MutationOutput {
+            action: "reset --stock".into(),
+            dry_run: true,
+            applied: false,
+            rolled_back: false,
+            confirmed: None,
+            operations: planned,
+            note: Some(
+                "factory stock defaults (CO/Shaper=0, Scalar=1x, fused PBO/APU limits)".into(),
+            ),
+        };
+        emit_mutation(cli, &out, false);
+        return Ok(CliOutcome::Success);
+    }
+
+    if planned.is_empty() {
+        let out = MutationOutput {
+            action: "reset --stock".into(),
+            dry_run: false,
+            applied: false,
+            rolled_back: false,
+            confirmed: None,
+            operations: Vec::new(),
+            note: Some("hardware already matches factory stock defaults".into()),
+        };
+        emit_mutation(cli, &out, true);
+        return Ok(CliOutcome::Success);
+    }
+
+    if !confirm_before_write(cli, &planned, "reset --stock")? {
+        return Ok(CliOutcome::ExitWithCode(1));
+    }
+
+    let store = SnapshotStore::new(state_dir(cli));
+    if let Ok(cur) = session::capture_snapshot(transport, &hw) {
+        let _ = store.ensure_boot_baseline(&cur);
+        let _ = store.save_last_state(&cur);
+    }
+
+    let ops = session::reset_to_stock(transport, &hw, false)?;
+    let out = MutationOutput {
+        action: "reset --stock".into(),
+        dry_run: false,
+        applied: true,
+        rolled_back: false,
+        confirmed: None,
+        operations: ops,
+        note: Some("reverted to factory stock defaults".into()),
+    };
+    emit_mutation(cli, &out, true);
+    Ok(CliOutcome::Success)
 }

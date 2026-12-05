@@ -1,7 +1,7 @@
 //! Confirmation and diagnostic modals (persistence, dry-run preview, GitHub report).
 
 use super::theme::*;
-use super::widgets::{cta_button, split_or_wrap_row};
+use super::widgets::{cta_button, split_or_wrap_row, tinted_pill};
 use crate::app::{open_url_in_browser, PersistConfirmTarget, ZensmuApp};
 use crate::elevate::CliAction;
 use eframe::egui::{self, RichText, Stroke};
@@ -224,10 +224,32 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
         .max_height(max_h)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                tinted_pill(
+                    ui,
+                    &format!("{} SMU op(s)", modal.ops.len()),
+                    ACCENT_CYAN,
+                    PILL_ALPHA_CYAN,
+                );
+                tinted_pill(
+                    ui,
+                    "Pre-change snapshot saved",
+                    ACCENT_EMERALD,
+                    PILL_ALPHA_EMERALD,
+                );
+                tinted_pill(
+                    ui,
+                    "SMN RSP + readback verified",
+                    ACCENT_EMERALD,
+                    PILL_ALPHA_EMERALD,
+                );
+            });
+            ui.add_space(6.0);
             ui.label(
                 RichText::new(
                     "Review every planned SMU mailbox command below before elevating privileges to write to hardware.",
                 )
+                .small()
                 .color(TEXT_MUTED),
             );
             ui.add_space(8.0);
@@ -281,19 +303,30 @@ pub fn render_dry_run_modal(app: &mut ZensmuApp, ctx: &egui::Context) {
                                             .monospace()
                                             .color(ACCENT_AMBER),
                                     );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "[0x{:08X}, 0x{:X}, 0x{:X}, 0x{:X}, 0x{:X}, 0x{:X}]",
-                                            op.args[0],
-                                            op.args[1],
-                                            op.args[2],
-                                            op.args[3],
-                                            op.args[4],
-                                            op.args[5],
-                                        ))
-                                        .small()
-                                        .monospace(),
-                                    );
+                                    let compact_args = {
+                                        let last_nz = op
+                                            .args
+                                            .iter()
+                                            .rposition(|&v| v != 0)
+                                            .unwrap_or(0);
+                                        if last_nz == 0 {
+                                            format!("0x{:08X}", op.args[0])
+                                        } else {
+                                            let parts: Vec<String> = op.args[..=last_nz]
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(idx, &v)| {
+                                                    if idx == 0 {
+                                                        format!("0x{v:08X}")
+                                                    } else {
+                                                        format!("0x{v:X}")
+                                                    }
+                                                })
+                                                .collect();
+                                            format!("[{}]", parts.join(", "))
+                                        }
+                                    };
+                                    ui.label(RichText::new(compact_args).small().monospace());
                                     let transition = format!(
                                         "{} → {}",
                                         op.current.as_deref().unwrap_or("—"),

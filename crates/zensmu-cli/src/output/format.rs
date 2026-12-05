@@ -163,12 +163,16 @@ pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
     let _ = writeln!(out, "{RULE_EQ_60}");
     let _ = writeln!(out, "Power & Thermals:");
 
-    let max_ccd_w = t
-        .ccd_temps_c
-        .keys()
-        .next_back()
-        .map(|&idx| format!("Tccd{idx}").len())
-        .unwrap_or(0);
+    let show_ccd_temps = t.ccd_temps_c.len() > 1;
+    let max_ccd_w = if show_ccd_temps {
+        t.ccd_temps_c
+            .keys()
+            .next_back()
+            .map(|&idx| format!("Tccd{idx}").len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let w = if t.has_apu_telemetry() { 9 } else { 5 }.max(max_ccd_w);
     let power_thermal_rows = [
         ("STAPM", t.stapm_value_w, t.stapm_limit_w, "W", false),
@@ -205,7 +209,7 @@ pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
         if always_show || val.is_some() || lim.is_some() {
             let _ = writeln!(out, "  {label:<w$} : {}", fmt_ratio(val, lim, unit));
         }
-        if label == "Tctl" {
+        if label == "Tctl" && show_ccd_temps {
             for (&ccd, &temp_c) in &t.ccd_temps_c {
                 let ccd_label = format!("Tccd{ccd}");
                 let _ = writeln!(

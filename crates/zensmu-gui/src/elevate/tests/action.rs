@@ -228,6 +228,21 @@ fn cli_arg_construction_matches_expected_flags() {
         reset_live.to_arg_batches(),
         vec![vec!["reset", "--yes", "--json"]]
     );
+    let stock_dry = CliAction::ResetStock { dry_run: true };
+    assert!(stock_dry.is_dry_run());
+    assert!(!stock_dry.requires_privilege());
+    assert!(!stock_dry.requires_tuning_disclaimer());
+    assert_eq!(
+        stock_dry.to_arg_batches(),
+        vec![vec!["reset", "--stock", "--dry-run", "--json"]]
+    );
+    let stock_live = stock_dry.into_live();
+    assert!(stock_live.requires_privilege());
+    assert!(!stock_live.requires_tuning_disclaimer());
+    assert_eq!(
+        stock_live.to_arg_batches(),
+        vec![vec!["reset", "--stock", "--yes", "--json"]]
+    );
     assert!(CliAction::PboReset { dry_run: true }.requires_privilege());
 }
 

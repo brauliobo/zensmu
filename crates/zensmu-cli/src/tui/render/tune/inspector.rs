@@ -5,8 +5,8 @@ use super::super::super::format::{badge_span, styled_block};
 use super::super::super::palette;
 use super::super::super::types::{format_board_cap, param_unit, FlashKind, TuneSection};
 use super::format::{
-    estimate_wrapped_lines, format_live_param_display, format_tune_param_label, format_tune_value,
-    param_base_bounds_summary,
+    estimate_wrapped_lines, format_live_param_display, format_stock_param_display,
+    format_tune_param_label, format_tune_value, param_base_bounds_summary,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -114,7 +114,25 @@ pub(super) fn draw_selected_param_card(
         return;
     };
     let label = format_tune_param_label(param, hw);
+    let live_val = app.live_param_value(param);
+    let stock_val = app.stock_param_value(param);
     let live = format_live_param_display(app, param);
+    let stock = format_stock_param_display(app, param);
+    let stock_delta = match (
+        live_val.and_then(|v| v.as_int()),
+        stock_val.and_then(|v| v.as_int()),
+    ) {
+        (Some(lv), Some(sv)) if lv != sv => {
+            let diff = lv - sv;
+            let unit = param_unit(param);
+            if unit.is_empty() {
+                Some(format!(" ({diff:+})"))
+            } else {
+                Some(format!(" ({diff:+}{unit})"))
+            }
+        }
+        _ => None,
+    };
     let staged = app
         .staged
         .get(&param)
@@ -148,15 +166,23 @@ pub(super) fn draw_selected_param_card(
             Span::styled("Section: ", Style::default().fg(palette::MUTED)),
             Span::styled(param.section().title(), Style::default().fg(palette::TEAL)),
         ]),
-        Line::from(vec![
-            Span::styled("Live:    ", Style::default().fg(palette::MUTED)),
-            Span::styled(
-                live,
-                Style::default()
-                    .fg(palette::FG)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
+        Line::from({
+            let mut spans = vec![
+                Span::styled("Live:    ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    live,
+                    Style::default()
+                        .fg(palette::FG)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  ·  Stock: ", Style::default().fg(palette::MUTED)),
+                Span::styled(stock, Style::default().fg(palette::TEAL)),
+            ];
+            if let Some(delta) = stock_delta {
+                spans.push(Span::styled(delta, Style::default().fg(palette::YELLOW)));
+            }
+            spans
+        }),
         Line::from(vec![
             Span::styled("Staged:  ", Style::default().fg(palette::MUTED)),
             Span::styled(
@@ -323,9 +349,9 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
     frame.render_widget(block, area);
 
     let extreme_span = if app.allow_extreme {
-        badge_span(" ON (hard bounds) ", palette::ORANGE)
+        badge_span(" ON (hard) ", palette::ORANGE)
     } else {
-        Span::styled(" OFF (soft bounds)", Style::default().fg(palette::GREEN))
+        Span::styled(" OFF (soft)", Style::default().fg(palette::GREEN))
     };
 
     let write_span = if app.can_write() {
@@ -336,7 +362,18 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::styled("LOCKED (sudo)", Style::default().fg(palette::YELLOW))
+        Span::styled(
+            "READ-ONLY (sudo)",
+            Style::default()
+                .fg(palette::YELLOW)
+                .add_modifier(Modifier::BOLD),
+        )
+    };
+
+    let apply_desc = if app.can_write() {
+        "Dry-run preview & apply"
+    } else {
+        "Dry-run preview (sudo to apply)"
     };
 
     let mut action_lines = vec![
@@ -359,10 +396,10 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
                     .add_modifier(Modifier::BOLD),
             ),
         ]),
-        tune_key_line("a / Enter", "Dry-run preview & apply"),
-        tune_key_line("0 / Bksp", "Reset param to 0 / live"),
+        tune_key_line("a / Enter", apply_desc),
+        tune_key_line("0 / Bksp", "Stage stock · Revert to live"),
         tune_key_line("u / x", "Undo all · Toggle Extreme"),
-        tune_key_line("R / B / Z", "Rollback · Baseline · CO=0"),
+        tune_key_line("R/B/Z/D", "Rollback · Base · CO=0 · Stock"),
         tune_key_line("s", "Save live TOML profile"),
     ];
     if inner.height >= 8 {

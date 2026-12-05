@@ -53,7 +53,7 @@ pub fn render_curve_shaper(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context
             |ui| {
                 if hw.capabilities.get_curve_shaper.is_some()
                     && ui
-                        .add_enabled(!busy, egui::Button::new("Read Current Matrix (pkexec)"))
+                        .add_enabled(!busy, egui::Button::new("Read Current Matrix"))
                         .clicked()
                 {
                     app.dispatch_cli(CliAction::ShaperGet, ctx);

@@ -15,11 +15,12 @@ pub(super) fn format_tune_param_label(param: TuneParam, hw: &HardwareContext) ->
     match param {
         TuneParam::CoAll => "CO All-Core".to_string(),
         TuneParam::CoCore(idx) => {
-            if let Some(c) = hw.topology.core(idx) {
-                format!("CO Core {idx} (CCD{}·L{})", c.ccd, c.core_in_ccd)
-            } else {
-                format!("CO Core {idx}")
+            if hw.topology.ccd_count > 1 {
+                if let Some(c) = hw.topology.core(idx) {
+                    return format!("CO Core {idx} (CCD{}·L{})", c.ccd, c.core_in_ccd);
+                }
             }
+            format!("CO Core {idx}")
         }
         TuneParam::CoIgpu => "CO iGPU".to_string(),
         TuneParam::Shaper { tier, band } => {
@@ -97,6 +98,12 @@ pub(super) fn format_live_param_display(app: &App, param: TuneParam) -> String {
         return "—".to_string();
     }
     app.live_param_value(param)
+        .map(|v| format_tune_value(param, v))
+        .unwrap_or_else(|| "—".to_string())
+}
+
+pub(super) fn format_stock_param_display(app: &App, param: TuneParam) -> String {
+    app.stock_param_value(param)
         .map(|v| format_tune_value(param, v))
         .unwrap_or_else(|| "—".to_string())
 }

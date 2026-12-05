@@ -74,7 +74,42 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                     }
                 }
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Read PBO Status & Fused Limits (pkexec)"))
+                    .add_enabled(fused.is_some(), egui::Button::new("Load Stock Defaults"))
+                    .on_hover_text(
+                        "Populate PBO sliders with the CPU's fused factory defaults and Scalar 1x",
+                    )
+                    .clicked()
+                {
+                    if let Some(ref f) = fused {
+                        if let Some(v) = f.ppt_w {
+                            app.pbo_editor.ppt_w = v;
+                            app.pbo_editor.ppt_enabled = true;
+                            app.pbo_editor.ppt_dirty = true;
+                        }
+                        if let Some(v) = f.vdd_tdc_a {
+                            app.pbo_editor.tdc_a = v;
+                            app.pbo_editor.tdc_enabled = true;
+                            app.pbo_editor.tdc_dirty = true;
+                        }
+                        if let Some(v) = f.edc_a {
+                            app.pbo_editor.edc_a = v;
+                            app.pbo_editor.edc_enabled = true;
+                            app.pbo_editor.edc_dirty = true;
+                        }
+                        if let Some(v) = f.tjmax_c {
+                            app.pbo_editor.tctl_c = v.clamp(TCTL_MIN_C, tctl_max_c_for(hw.codename));
+                            app.pbo_editor.tctl_enabled = true;
+                            app.pbo_editor.tctl_dirty = true;
+                        }
+                        if caps.set_pbo_scalar.is_some() {
+                            app.pbo_editor.scalar = 1;
+                            app.pbo_editor.scalar_enabled = true;
+                            app.pbo_editor.scalar_dirty = true;
+                        }
+                    }
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Read PBO Status & Fused Limits"))
                     .clicked()
                 {
                     app.dispatch_cli(CliAction::PboGet, ctx);
@@ -232,12 +267,20 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         live_display: opt_f32(tctl_live, "°C"),
                         live_is_muted: false,
                         note: if tctl_supported {
-                            if hw.codename.is_apu() {
-                                format!(
-                                    "Soft max ≤ {TCTL_SOFT_MAX_C} °C · hard ceiling {tctl_max} °C"
-                                )
-                            } else {
-                                format!("Hard safety ceiling: {tctl_max} °C (non-overridable)")
+                            let fused_tj = fused.as_ref().and_then(|f| f.tjmax_c);
+                            match (hw.codename.is_apu(), fused_tj) {
+                                (true, Some(tj)) => format!(
+                                    "Fused TjMax: {tj} °C · soft <= {TCTL_SOFT_MAX_C} °C · hard {tctl_max} °C"
+                                ),
+                                (true, None) => format!(
+                                    "Soft max <= {TCTL_SOFT_MAX_C} °C · hard ceiling {tctl_max} °C"
+                                ),
+                                (false, Some(tj)) => format!(
+                                    "Fused TjMax: {tj} °C · hard ceiling {tctl_max} °C"
+                                ),
+                                (false, None) => {
+                                    format!("Hard safety ceiling: {tctl_max} °C (non-overridable)")
+                                }
                             }
                         } else {
                             capability_disabled_hint(tctl_live.is_some()).into()

@@ -29,7 +29,7 @@ pub(super) fn has_apu_telemetry(snap: Option<&TelemetrySnapshot>) -> bool {
 
 pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
     let snap = app.telemetry.as_ref();
-    let has_ccd_temps = snap.is_some_and(|s| !s.ccd_temps_c.is_empty());
+    let has_ccd_temps = snap.is_some_and(|s| s.ccd_temps_c.len() > 1);
     let gauge_height = if has_apu_telemetry(snap) {
         if area.height >= 28 {
             9
@@ -260,7 +260,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
                 is_thermal: true,
             },
         ];
-        let ccd_temps = snap.map(|s| &s.ccd_temps_c).filter(|m| !m.is_empty());
+        let ccd_temps = snap.map(|s| &s.ccd_temps_c).filter(|m| m.len() > 1);
         if let (Some(ccds), true) = (ccd_temps, inner.height >= 5) {
             let split = Layout::default()
                 .direction(Direction::Vertical)
@@ -618,12 +618,20 @@ pub(super) fn build_co_summary_lines<'a>(
                     let mut spans = vec![
                         Span::styled("CO: ", Style::default().fg(palette::MUTED)),
                         Span::styled(
-                            format!(
-                                "all {} ({} cores across {} CCDs)",
-                                format_signed_margin(first),
-                                co_snap.cores.len(),
-                                hw.topology.ccd_count
-                            ),
+                            if hw.topology.ccd_count > 1 {
+                                format!(
+                                    "all {} ({} cores across {} CCDs)",
+                                    format_signed_margin(first),
+                                    co_snap.cores.len(),
+                                    hw.topology.ccd_count
+                                )
+                            } else {
+                                format!(
+                                    "all {} ({} cores)",
+                                    format_signed_margin(first),
+                                    co_snap.cores.len(),
+                                )
+                            },
                             Style::default()
                                 .fg(margin_color(first))
                                 .add_modifier(Modifier::BOLD),

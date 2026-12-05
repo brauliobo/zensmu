@@ -331,16 +331,24 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let compact_footer = area.width < 96;
     let mut left = vec![Span::raw(" ")];
     if app.confirm_modal.is_some() {
-        left.extend(keycap("y/Enter", "Confirm & Apply"));
-        left.extend(keycap("n/Esc", "Cancel"));
+        if app.can_write() {
+            left.extend(keycap("y/Enter", "Confirm & Apply"));
+            left.extend(keycap("n/Esc", "Cancel"));
+        } else {
+            left.extend(keycap("n/Esc", "Close Preview"));
+            left.extend(keycap("sudo", "Relaunch to Apply"));
+        }
         left.extend(keycap("↑↓", "Scroll"));
     } else if app.active_tab == ViewTab::Tune {
         left.extend(keycap("↑↓", "Sel"));
         left.extend(keycap("←→", "Step"));
-        left.extend(keycap("a/Ent", "Apply"));
+        left.extend(keycap(
+            "a/Ent",
+            if app.can_write() { "Apply" } else { "Preview" },
+        ));
         left.extend(keycap("u", "Undo"));
         left.extend(keycap("x", "Ext"));
-        left.extend(keycap("R/B/Z", "Reset"));
+        left.extend(keycap("R/B/Z/D", "Reset"));
         left.extend(keycap(
             "P",
             if compact_footer {

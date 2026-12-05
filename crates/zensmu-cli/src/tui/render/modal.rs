@@ -19,8 +19,9 @@ use zensmu_core::safety::disclaimer::{
 
 pub(super) fn draw_disclaimer_modal(frame: &mut Frame, root: Rect, pending: &ConfirmModal) {
     let pct_x = if root.width < 92 { 92 } else { 72 };
-    let pct_y = if root.height < 24 { 78 } else { 52 };
-    let popup = centered_rect(pct_x, pct_y, root);
+    let max_h = root.height.saturating_sub(2).max(9);
+    let desired_h = if root.width < 92 { 17 } else { 15 };
+    let popup = centered_fixed_height(pct_x, desired_h.min(max_h), root);
     frame.render_widget(Clear, popup);
 
     let title = format!(" {DISCLAIMER_TITLE} ");
@@ -82,13 +83,19 @@ pub(super) fn draw_disclaimer_modal(frame: &mut Frame, root: Rect, pending: &Con
 // ---------------------------------------------------------------------------
 
 pub(super) fn draw_confirm_modal(frame: &mut Frame, root: Rect, app: &App, modal: &ConfirmModal) {
-    let pct_x = if root.width < 92 { 94 } else { 84 };
-    let pct_y = if root.height < 28 { 86 } else { 76 };
-    let popup = centered_rect(pct_x, pct_y, root);
+    let pct_x = if root.width < 92 { 94 } else { 86 };
+    let max_h = ((root.height as u32 * 82) / 100)
+        .max(11)
+        .min(root.height.saturating_sub(2).max(9) as u32) as u16;
+    // 2 border + 2 header + 1 table/step header + N items + 1 blank + 2 footer = N + 8 (+1 breathing room)
+    let desired_h = (modal.item_count() as u16)
+        .saturating_add(9)
+        .clamp(11, max_h);
+    let popup = centered_fixed_height(pct_x, desired_h, root);
     frame.render_widget(Clear, popup);
 
     let border_color = if !app.can_write() {
-        palette::YELLOW
+        palette::RED
     } else if modal.allow_extreme {
         palette::ORANGE
     } else {
@@ -143,17 +150,30 @@ pub(super) fn draw_confirm_modal_header(
     }
     if !app.can_write() {
         sub_spans.push(Span::raw(" "));
-        sub_spans.push(badge_span(" UNPRIVILEGED ", palette::YELLOW));
+        sub_spans.push(badge_span(" READ-ONLY · NO ROOT ", palette::RED));
     }
 
-    let safety_note = if modal.action.is_persist_action() {
-        "Boot persistence & systemd control · validated before writing · no SMU registers modified"
+    let (safety_note, note_style) = if !app.can_write() {
+        (
+            "Cannot apply without root — relaunch with: sudo zensmu top",
+            Style::default()
+                .fg(palette::YELLOW)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else if modal.action.is_persist_action() {
+        (
+            "Boot persistence & systemd control · validated before writing · no SMU registers modified",
+            Style::default().fg(palette::DIM),
+        )
     } else {
-        "Pre-change snapshot saved before writes · flock + SMN RSP + readback verification"
+        (
+            "Pre-change snapshot saved before writes · flock + SMN RSP + readback verification",
+            Style::default().fg(palette::DIM),
+        )
     };
     let sub_lines = vec![
         Line::from(sub_spans),
-        Line::from(Span::styled(safety_note, Style::default().fg(palette::DIM))),
+        Line::from(Span::styled(safety_note, note_style)),
     ];
     frame.render_widget(Paragraph::new(sub_lines), area);
 }
@@ -241,17 +261,17 @@ pub(super) fn draw_confirm_modal_ops_table(
             Constraint::Length(4),
             Constraint::Length(6),
             Constraint::Length(10),
-            Constraint::Length(15),
-            Constraint::Min(12),
+            Constraint::Length(13),
+            Constraint::Min(14),
         ]
     } else {
         [
-            Constraint::Length(3),
-            Constraint::Length(5),
-            Constraint::Length(7),
-            Constraint::Length(11),
-            Constraint::Length(22),
-            Constraint::Min(20),
+            Constraint::Length(2),
+            Constraint::Length(4),
+            Constraint::Length(6),
+            Constraint::Length(10),
+            Constraint::Length(16),
+            Constraint::Min(28),
         ]
     };
 
@@ -278,15 +298,9 @@ pub(super) fn draw_confirm_modal_footer(
         String::new()
     };
 
-    let confirm_bg = if app.can_write() {
-        palette::GREEN
-    } else {
-        palette::YELLOW
-    };
-    let actions = vec![
-        Line::from(""),
-        Line::from(vec![
-            badge_span(" [y / Enter] Confirm & Apply ", confirm_bg),
+    let action_spans = if app.can_write() {
+        vec![
+            badge_span(" [y / Enter] Confirm & Apply ", palette::GREEN),
             Span::raw("   "),
             Span::styled(
                 " [n / Esc] Cancel ",
@@ -296,8 +310,27 @@ pub(super) fn draw_confirm_modal_footer(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(scroll_hint, Style::default().fg(palette::DIM)),
-        ]),
-    ];
+        ]
+    } else {
+        vec![
+            Span::styled(
+                " [n / Esc] Close Preview ",
+                Style::default()
+                    .fg(palette::FG)
+                    .bg(palette::ROW_HL)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("   "),
+            Span::styled(
+                "Run with sudo zensmu top to apply",
+                Style::default()
+                    .fg(palette::YELLOW)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(scroll_hint, Style::default().fg(palette::DIM)),
+        ]
+    };
+    let actions = vec![Line::from(""), Line::from(action_spans)];
     frame.render_widget(Paragraph::new(actions).alignment(Alignment::Center), area);
 }
 
@@ -306,10 +339,7 @@ pub(super) fn draw_confirm_modal_footer(
 // ---------------------------------------------------------------------------
 
 pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
-    let pct_x = if root.width < 92 { 92 } else { 74 };
-    let pct_y = if root.height < 28 { 90 } else { 82 };
-    let popup = centered_rect(pct_x, pct_y, root);
-    frame.render_widget(Clear, popup);
+    let pct_x = if root.width < 92 { 94 } else { 76 };
 
     let block = modal_frame_block(" zensmu top — Help & Keybindings ", palette::CYAN);
 
@@ -355,7 +385,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
         ),
         help_entry(
             "0 / Backspace",
-            "Reset selected param to 0 (CO/Shaper) or live value",
+            "Stage stock default (0 / fused limit) or revert staged param to live",
         ),
         help_entry("u", "Undo / discard all staged changes"),
         help_entry(
@@ -367,8 +397,8 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
             "Run dry-run validation & open Confirmation Modal",
         ),
         help_entry(
-            "R / B / Z",
-            "Preview Rollback (last-state), Boot Baseline reset, or CO=0",
+            "R / B / Z / D",
+            "Preview Rollback, Boot Baseline, CO=0, or Revert to Factory Stock",
         ),
         help_entry("s", "Save live SMU state to TOML profile"),
         help_entry(
@@ -412,7 +442,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            "  PM table telemetry works unprivileged. Run with sudo to read/write SMU mailboxes.",
+            "  PM telemetry & read-only SMU queries work unprivileged (ryzen_smu >= 0.3.2); sudo to write.",
             Style::default().fg(palette::MUTED),
         )),
         Line::from(Span::styled(
@@ -420,6 +450,12 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
             Style::default().fg(palette::MUTED),
         )),
     ];
+
+    let desired_h = (help_lines.len() as u16)
+        .saturating_add(2)
+        .min(root.height.saturating_sub(2).max(10));
+    let popup = centered_fixed_height(pct_x, desired_h, root);
+    frame.render_widget(Clear, popup);
 
     frame.render_widget(
         Paragraph::new(help_lines)
@@ -441,14 +477,15 @@ pub(super) fn help_entry<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
     ])
 }
 
-pub(super) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let pad_y = 100u16.saturating_sub(percent_y) / 2;
+pub(super) fn centered_fixed_height(percent_x: u16, height: u16, area: Rect) -> Rect {
+    let clamped_h = height.min(area.height);
+    let top_pad = area.height.saturating_sub(clamped_h) / 2;
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage(pad_y),
-            Constraint::Percentage(percent_y.min(100)),
-            Constraint::Percentage(pad_y),
+            Constraint::Length(top_pad),
+            Constraint::Length(clamped_h),
+            Constraint::Min(0),
         ])
         .split(area);
 

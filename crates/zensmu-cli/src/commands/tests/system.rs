@@ -94,7 +94,13 @@ fn parses_telemetry_top_profile_rollback_reset_completions() {
     ));
     assert!(matches!(
         Cli::try_parse_from(["zensmu", "reset"]).unwrap().command,
-        Command::Reset
+        Command::Reset { stock: false }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["zensmu", "reset", "--stock"])
+            .unwrap()
+            .command,
+        Command::Reset { stock: true }
     ));
     match Cli::try_parse_from(["zensmu", "completions", "fish"])
         .unwrap()

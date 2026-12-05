@@ -5,7 +5,7 @@ mod persistence;
 mod recorder;
 
 use crate::app::ZensmuApp;
-use crate::elevate::{CliAction, TITLE_RESET_BOOT_BASELINE};
+use crate::elevate::{CliAction, TITLE_RESET_BOOT_BASELINE, TITLE_RESET_FACTORY_STOCK};
 use crate::views::theme::*;
 use crate::views::widgets::{card_frame, cta_button, muted_pill, render_tab_header, tinted_pill};
 use eframe::egui::{self, RichText, Ui};
@@ -198,6 +198,18 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                     .clicked()
                 {
                     app.dispatch_cli(CliAction::Reset { dry_run: true }, ctx);
+                }
+                if ui
+                    .add_enabled(
+                        has_hw && !busy,
+                        egui::Button::new(TITLE_RESET_FACTORY_STOCK),
+                    )
+                    .on_hover_text(
+                        "Preview reverting CO/Shaper to 0, Scalar to 1x, and PBO/APU limits to CPU fused defaults",
+                    )
+                    .clicked()
+                {
+                    app.dispatch_cli(CliAction::ResetStock { dry_run: true }, ctx);
                 }
             });
 

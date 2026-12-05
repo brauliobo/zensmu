@@ -8,6 +8,7 @@ use zensmu_core::ops::pbo::PboSetRequest;
 use zensmu_core::types::{ApuPowerMode, CurveShaperState, FreqTier, ShaperTierMargins};
 
 pub const TITLE_RESET_BOOT_BASELINE: &str = "Reset to Boot Baseline";
+pub const TITLE_RESET_FACTORY_STOCK: &str = "Revert to Factory Stock";
 pub const TITLE_PERSIST_EDITOR_ENABLE: &str = "Persist Editor TOML & Enable Boot Service";
 pub const TITLE_PERSIST_LIVE_ENABLE: &str = "Persist Live SMU & Enable Boot Service";
 pub const TITLE_ENABLE_BOOT_SERVICE: &str = "Enable Boot Service";
@@ -86,6 +87,8 @@ pub enum CliAction {
     Rollback { dry_run: bool },
     /// `zensmu reset`
     Reset { dry_run: bool },
+    /// `zensmu reset --stock`
+    ResetStock { dry_run: bool },
     /// `zensmu persist save [--from <path>] [--enable] [--allow-extreme] --json`
     PersistSave {
         from_path: Option<String>,
@@ -232,6 +235,13 @@ impl CliAction {
                     TITLE_RESET_BOOT_BASELINE.into()
                 }
             }
+            Self::ResetStock { dry_run } => {
+                if *dry_run {
+                    "Preview Revert to Factory Stock".into()
+                } else {
+                    TITLE_RESET_FACTORY_STOCK.into()
+                }
+            }
             Self::PersistSave {
                 from_path, enable, ..
             } => match (from_path.is_some(), *enable) {
@@ -360,6 +370,7 @@ impl CliAction {
             },
             Self::Rollback { .. } => Self::Rollback { dry_run: false },
             Self::Reset { .. } => Self::Reset { dry_run: false },
+            Self::ResetStock { .. } => Self::ResetStock { dry_run: false },
             Self::Sweep {
                 steps,
                 duration_secs,
@@ -400,6 +411,7 @@ impl CliAction {
                 | Self::ProfileApply { dry_run: true, .. }
                 | Self::Rollback { dry_run: true }
                 | Self::Reset { dry_run: true }
+                | Self::ResetStock { dry_run: true }
                 | Self::Sweep { dry_run: true, .. }
         )
     }
@@ -628,6 +640,12 @@ impl CliAction {
             }
             Self::Reset { dry_run } => {
                 let mut args = vec!["reset".into()];
+                append_write_flags(&mut args, false, *dry_run);
+                args.push("--json".into());
+                vec![args]
+            }
+            Self::ResetStock { dry_run } => {
+                let mut args = vec!["reset".into(), "--stock".into()];
                 append_write_flags(&mut args, false, *dry_run);
                 args.push("--json".into());
                 vec![args]

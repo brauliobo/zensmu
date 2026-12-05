@@ -120,6 +120,7 @@ impl App {
             | ConfirmAction::Rollback(_)
             | ConfirmAction::ResetBootBaseline(_)
             | ConfirmAction::ResetCoZero
+            | ConfirmAction::ResetStock
             | ConfirmAction::RunSweep { .. } => {}
         }
     }
@@ -219,10 +220,11 @@ impl App {
 
         if !self.can_write() {
             let msg = if modal.action.is_persist_action() {
-                "Refused: root required to persist boot config & control service (relaunch with sudo zensmu top)"
+                "Refused: root required to persist boot config & control service (relaunch with: sudo zensmu top)"
             } else {
-                "Refused: root required to write SMU (relaunch with sudo zensmu top)"
+                "Refused: root required to write SMU (relaunch with: sudo zensmu top)"
             };
+            self.last_alert = Some((msg.to_string(), FlashKind::Error));
             self.set_flash_kind(msg, FlashKind::Error);
             return;
         }
@@ -280,6 +282,7 @@ impl App {
                 session::apply_snapshot(transport, hw, snap, true, false)
             }
             ConfirmAction::ResetCoZero => Self::apply_reset_co_zero(transport, hw),
+            ConfirmAction::ResetStock => session::reset_to_stock(transport, hw, false),
             ConfirmAction::PersistLiveAndEnable
             | ConfirmAction::ToggleBootService { .. }
             | ConfirmAction::ClearBootGuard

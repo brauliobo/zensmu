@@ -106,10 +106,17 @@ pub fn print_info(info: &InfoOutput) {
     } else {
         println!("PM Table         : not exposed");
     }
-    println!(
-        "Topology         : {} CCD(s), {} physical core(s), {} logical CPU(s)",
-        info.topology.ccd_count, info.topology.physical_cores, info.topology.logical_cpus
-    );
+    if info.topology.ccd_count > 1 {
+        println!(
+            "Topology         : {} CCD(s), {} physical core(s), {} logical CPU(s)",
+            info.topology.ccd_count, info.topology.physical_cores, info.topology.logical_cpus
+        );
+    } else {
+        println!(
+            "Topology         : {} physical core(s), {} logical CPU(s)",
+            info.topology.physical_cores, info.topology.logical_cpus
+        );
+    }
     if let Some(bounds) = info.co_bounds {
         println!(
             "CO Bounds        : {}..=+{} (conservative soft floor: {})",
@@ -175,24 +182,48 @@ pub fn print_doctor(report: &DoctorReport) {
 }
 
 pub fn print_co_table(co: &CoGetOutput) {
+    let multi_ccd = co
+        .cores
+        .first()
+        .is_some_and(|first| co.cores.iter().any(|c| c.ccd != first.ccd));
     println!("Curve Optimizer ({})", co.codename.display_name());
-    println!("----------------------------------------------");
-    println!(
-        "{:<6} {:<5} {:<7} {:<14} {:>8}",
-        "CORE", "CCD", "LOCAL", "LINUX CPUS", "MARGIN"
-    );
-    for c in &co.cores {
+    if multi_ccd {
+        println!("----------------------------------------------");
         println!(
             "{:<6} {:<5} {:<7} {:<14} {:>8}",
-            c.core_index,
-            c.ccd,
-            c.core_in_ccd,
-            format_cpu_list(&c.linux_cpus),
-            format_signed_i16(c.margin)
+            "CORE", "CCD", "LOCAL", "LINUX CPUS", "MARGIN"
         );
+        for c in &co.cores {
+            println!(
+                "{:<6} {:<5} {:<7} {:<14} {:>8}",
+                c.core_index,
+                c.ccd,
+                c.core_in_ccd,
+                format_cpu_list(&c.linux_cpus),
+                format_signed_i16(c.margin)
+            );
+        }
+    } else {
+        println!("--------------------------------");
+        println!("{:<6} {:<14} {:>8}", "CORE", "LINUX CPUS", "MARGIN");
+        for c in &co.cores {
+            println!(
+                "{:<6} {:<14} {:>8}",
+                c.core_index,
+                format_cpu_list(&c.linux_cpus),
+                format_signed_i16(c.margin)
+            );
+        }
     }
     if let Some(igpu) = co.igpu {
-        println!("----------------------------------------------");
+        println!(
+            "{}",
+            if multi_ccd {
+                "----------------------------------------------"
+            } else {
+                "--------------------------------"
+            }
+        );
         println!("iGPU CO Margin: {}", format_signed_i16(igpu));
     }
 }

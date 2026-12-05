@@ -275,11 +275,27 @@ fn tune_refuses_unprivileged_write_and_guards_extreme_values() {
     app.handle_key(press(KeyCode::Char('H')), &transport, &hw);
     app.handle_key(press(KeyCode::Enter), &transport, &hw);
     assert!(app.confirm_modal.is_some());
+
+    // Unprivileged preview modal must NOT show misleading "Confirm & Apply" button
+    let backend = TestBackend::new(120, 36);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let unpriv_modal = buffer_text(&terminal);
+    assert!(unpriv_modal.contains("READ-ONLY"));
+    assert!(unpriv_modal.contains("Close Preview"));
+    assert!(!unpriv_modal.contains("Confirm & Apply"));
+
     app.handle_key(press(KeyCode::Char('y')), &transport, &hw);
     assert!(app.confirm_modal.is_none());
     let (msg, kind) = app.active_flash().unwrap();
     assert_eq!(kind, FlashKind::Error);
     assert!(msg.contains("root required"));
+    let (alert_msg, alert_kind) = app
+        .last_alert
+        .as_ref()
+        .expect("unprivileged refusal must populate Last Event alert card");
+    assert_eq!(*alert_kind, FlashKind::Error);
+    assert!(alert_msg.contains("root required"));
     assert_eq!(co::get_co(&transport, &hw).unwrap().cores[0].margin, 0);
 
     // Now test extreme guard: CO = -40 (below soft_min -35) blocked when allow_extreme = false
@@ -979,4 +995,90 @@ fn staged_mobile_ppt_aliases_must_agree_before_any_write() {
             );
         }
     }
+}
+
+#[test]
+fn tune_hides_single_ccd_clutter_shows_stock_defaults_and_reverts_to_stock() {
+    use zensmu_core::ops::pbo::{self, PboSetRequest};
+
+    let (transport, hw) = mock_9700x();
+    assert_eq!(hw.topology.ccd_count, 1);
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Tune CO=-10 and PPT=110W / Tctl=75°C so live differs from stock
+    co::set_co_all(&transport, &hw, -10, false, false).unwrap();
+    pbo::set_pbo(
+        &transport,
+        &hw,
+        &PboSetRequest {
+            ppt_w: Some(110),
+            tctl_c: Some(75),
+            ..Default::default()
+        },
+        false,
+        false,
+    )
+    .unwrap();
+
+    let mut app = App::new(500);
+    app.test_allow_writes = true;
+    app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // Tab 2 (Clocks): omit "1 CCD"
+    app.active_tab = ViewTab::ClocksVolts;
+    let backend = TestBackend::new(120, 36);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let clocks_text = buffer_text(&terminal);
+    assert!(!clocks_text.contains("1 CCD"), "{clocks_text}");
+
+    // Tab 3 (CO/Shaper): omit redundant CCD / InCCD columns on 1-CCD CPU
+    app.active_tab = ViewTab::CoShaper;
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let co_text = buffer_text(&terminal);
+    assert!(!co_text.contains("InCCD"), "{co_text}");
+
+    // Tab 4 (Tune): omit "(CCD0" labels, show Stock column + [TUNED:...] badge
+    app.active_tab = ViewTab::Tune;
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let tune_text = buffer_text(&terminal);
+    assert!(tune_text.contains("CO Core 0"), "{tune_text}");
+    assert!(!tune_text.contains("(CCD0"), "{tune_text}");
+    assert!(tune_text.contains("Stock"), "{tune_text}");
+    assert!(tune_text.contains("TUNED:"), "{tune_text}");
+
+    // Pressing '0' on PPT Limit stages fused stock 88 W
+    let params = app.tune_params(&hw);
+    app.tune_selected = params.iter().position(|p| *p == TuneParam::PboPpt).unwrap();
+    app.handle_key(press(KeyCode::Char('0')), &transport, &hw);
+    assert_eq!(
+        app.staged.get(&TuneParam::PboPpt),
+        Some(&TuneValue::Int(88))
+    );
+
+    // Pressing 'D' previews Revert to Factory Stock and applies cleanly
+    app.handle_key(press(KeyCode::Char('D')), &transport, &hw);
+    let modal = app
+        .confirm_modal
+        .as_ref()
+        .expect("D should open Revert to Factory Stock preview");
+    assert!(modal.title.contains("Revert to Factory Stock"));
+    assert!(modal.ops.len() >= 3);
+
+    app.handle_key(press(KeyCode::Char('y')), &transport, &hw);
+    assert!(app.confirm_modal.is_none());
+    assert!(app.staged.is_empty());
+    assert_eq!(app.tuned_param_count(&hw), 0);
+    assert!(co::get_co(&transport, &hw)
+        .unwrap()
+        .cores
+        .iter()
+        .all(|c| c.margin == 0));
+    let telem = pm_table::read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(telem.ppt_limit_w, Some(88.0));
+    assert_eq!(telem.tctl_limit_c, Some(95.0));
 }

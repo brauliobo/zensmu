@@ -373,7 +373,16 @@ pub(crate) fn read_telemetry_with_cores(
         max_size,
         Some(hw.topology.physical_cores),
     )?;
-    snapshot.ccd_temps_c = transport.read_ccd_temps_c();
+    snapshot.ccd_temps_c = if hw.topology.ccd_count > 1 {
+        let temps = transport.read_ccd_temps_c();
+        if temps.len() > 1 {
+            temps
+        } else {
+            BTreeMap::new()
+        }
+    } else {
+        BTreeMap::new()
+    };
     let cores = if include_per_core {
         decode_core_samples(hw, version, &raw)
     } else {

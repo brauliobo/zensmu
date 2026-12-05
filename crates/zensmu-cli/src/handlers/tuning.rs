@@ -319,8 +319,12 @@ pub(super) fn cmd_pbo(
             let tdc_a = fused
                 .and_then(|f| f.vdd_tdc_a)
                 .or_else(|| baseline.as_ref().and_then(|b| b.tdc_a));
-            let edc_a = baseline.as_ref().and_then(|b| b.edc_a);
-            let tctl_c = baseline.as_ref().and_then(|b| b.tctl_c);
+            let edc_a = fused
+                .and_then(|f| f.edc_a)
+                .or_else(|| baseline.as_ref().and_then(|b| b.edc_a));
+            let tctl_c = fused
+                .and_then(|f| f.tjmax_c)
+                .or_else(|| baseline.as_ref().and_then(|b| b.tctl_c));
             let scalar = baseline
                 .as_ref()
                 .and_then(|b| b.pbo_scalar)

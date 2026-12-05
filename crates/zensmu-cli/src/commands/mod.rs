@@ -191,8 +191,12 @@ pub enum Command {
     /// Restore the pre-change SMU state snapshot from last-state.json
     Rollback,
 
-    /// Restore the initial boot-baseline SMU state snapshot from boot-baseline.json
-    Reset,
+    /// Restore the initial boot-baseline snapshot, or revert all tuning to factory stock (--stock)
+    Reset {
+        /// Revert CO/Shaper to 0, PBO Scalar to 1x, and PBO/APU limits to CPU fused factory defaults
+        #[arg(long)]
+        stock: bool,
+    },
 
     /// Generate shell completion scripts
     Completions {

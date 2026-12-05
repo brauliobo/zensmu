@@ -15,9 +15,9 @@ use super::super::format::{
 use super::super::palette;
 use super::super::types::{FlashKind, TuneRow};
 use format::{
-    estimate_wrapped_lines, format_live_param_display, format_staged_cell, format_tune_param_label,
-    locate_selected_row_and_scroll, param_bounds_summary as format_param_bounds_summary,
-    tune_param_live_style,
+    estimate_wrapped_lines, format_live_param_display, format_staged_cell,
+    format_stock_param_display, format_tune_param_label, locate_selected_row_and_scroll,
+    param_bounds_summary as format_param_bounds_summary, tune_param_live_style,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -32,7 +32,7 @@ pub(super) fn draw_tune_tab(frame: &mut Frame, area: Rect, app: &App, hw: &Hardw
         .constraints([Constraint::Length(4), Constraint::Min(8)])
         .split(area);
 
-    draw_tune_telemetry_strip(frame, rows[0], app);
+    draw_tune_telemetry_strip(frame, rows[0], app, hw);
 
     if rows[1].width >= 94 {
         let cols = Layout::default()
@@ -59,7 +59,7 @@ pub(super) fn draw_tune_tab(frame: &mut Frame, area: Rect, app: &App, hw: &Hardw
     }
 }
 
-pub(super) fn build_tune_strip_title(app: &App) -> Line<'static> {
+pub(super) fn build_tune_strip_title(app: &App, hw: &HardwareContext) -> Line<'static> {
     let mut title_spans = vec![Span::styled(
         " Live Telemetry ",
         Style::default()
@@ -84,6 +84,20 @@ pub(super) fn build_tune_strip_title(app: &App) -> Line<'static> {
         ("[BOOT:OFF] ", Style::default().fg(palette::MUTED))
     };
     title_spans.push(Span::styled(boot_badge, boot_style));
+    let tuned_n = app.tuned_param_count(hw);
+    if tuned_n > 0 {
+        title_spans.push(Span::styled(
+            format!("[TUNED:{tuned_n}≠stock] "),
+            Style::default()
+                .fg(palette::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if app.has_any_mailbox_data() {
+        title_spans.push(Span::styled(
+            "[STOCK] ",
+            Style::default().fg(palette::GREEN),
+        ));
+    }
     if app.persist_status.boot_guard_tripped {
         title_spans.push(Span::styled(
             "[GUARD:TRIPPED] ",
@@ -155,9 +169,14 @@ pub(super) fn push_telemetry_pair_spans(
     ));
 }
 
-pub(super) fn draw_tune_telemetry_strip(frame: &mut Frame, area: Rect, app: &App) {
-    let block =
-        styled_block(build_tune_strip_title(app), palette::CYAN).padding(Padding::horizontal(1));
+pub(super) fn draw_tune_telemetry_strip(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    hw: &HardwareContext,
+) {
+    let block = styled_block(build_tune_strip_title(app, hw), palette::CYAN)
+        .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -267,8 +286,13 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         .filter(|r| matches!(r, TuneRow::Param(_)))
         .count();
 
-    let title =
-        format!(" Interactive SMU Controls ({param_count} params · [/] Section · ←→/h/l Step) ");
+    let title = if area.width >= 72 {
+        format!(" Interactive SMU Controls ({param_count} · [/] Section · ←→ Step) ")
+    } else if area.width >= 48 {
+        format!(" SMU Controls ({param_count} params · ←→ Step) ")
+    } else {
+        format!(" SMU Controls ({param_count}) ")
+    };
     let block = styled_block(title, palette::TEAL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -288,6 +312,7 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         return;
     }
 
+    let show_stock = inner.width >= 60;
     // Reserve 1 line for table header
     let visible_rows = inner.height.saturating_sub(1).max(1) as usize;
     let clamped_sel = app.tune_selected.min(param_count.saturating_sub(1));
@@ -311,28 +336,37 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
 
         match row {
             TuneRow::SectionHeader(header_text, hint) => {
-                table_rows.push(
-                    Row::new(vec![
-                        Cell::from(format!("── {header_text}")).style(
-                            Style::default()
-                                .fg(palette::TEAL)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Cell::from(""),
-                        Cell::from(hint.as_str()).style(Style::default().fg(palette::MUTED)),
-                    ])
-                    .style(Style::default().bg(palette::BAR_BG)),
-                );
+                let mut cells = vec![
+                    Cell::from(format!("── {header_text}")).style(
+                        Style::default()
+                            .fg(palette::TEAL)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Cell::from(""),
+                ];
+                if show_stock {
+                    cells.push(Cell::from(""));
+                }
+                cells.push(Cell::from(hint.as_str()).style(Style::default().fg(palette::MUTED)));
+                table_rows.push(Row::new(cells).style(Style::default().bg(palette::BAR_BG)));
             }
-            TuneRow::InfoBanner(msg, color) => {
-                table_rows.push(Row::new(vec![
+            TuneRow::InfoBanner(msg, code, detail, color) => {
+                let mut cells = vec![
                     Cell::from(format!("  ! {msg}")).style(Style::default().fg(*color)),
-                    Cell::from("n/a").style(Style::default().fg(palette::DIM)),
-                    Cell::from("BIOS / newer AGESA").style(Style::default().fg(palette::MUTED)),
-                ]));
+                    Cell::from(format!("{code:>9}")).style(Style::default().fg(*color)),
+                ];
+                if show_stock {
+                    cells.push(
+                        Cell::from(format!("{:>8}", "—")).style(Style::default().fg(palette::DIM)),
+                    );
+                }
+                cells.push(Cell::from(detail.as_str()).style(Style::default().fg(palette::MUTED)));
+                table_rows.push(Row::new(cells));
             }
             TuneRow::Param(param) => {
                 let label = format_tune_param_label(*param, hw);
+                let live_val = app.live_param_value(*param);
+                let stock_val = app.stock_param_value(*param);
                 let live_str = format_live_param_display(app, *param);
                 let staged_val = app.staged.get(param).copied();
 
@@ -349,14 +383,30 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
                     Style::default().fg(palette::FG)
                 };
 
-                let live_style = tune_param_live_style(*param, app.live_param_value(*param));
+                let live_style = tune_param_live_style(*param, live_val);
                 let staged_cell = format_staged_cell(app, hw, *param, staged_val, is_selected);
 
-                let mut r = Row::new(vec![
+                let mut cells = vec![
                     Cell::from(format!("{prefix}{label}")).style(label_style),
-                    Cell::from(format!("{live_str:>10}")).style(live_style),
-                    staged_cell,
-                ]);
+                    Cell::from(format!("{live_str:>9}")).style(live_style),
+                ];
+                if show_stock {
+                    let stock_str = format_stock_param_display(app, *param);
+                    let differs =
+                        live_val.is_some() && stock_val.is_some() && live_val != stock_val;
+                    let (display, stock_style) = if differs {
+                        (
+                            format!("≠{stock_str}"),
+                            Style::default().fg(palette::YELLOW),
+                        )
+                    } else {
+                        (stock_str, Style::default().fg(palette::DIM))
+                    };
+                    cells.push(Cell::from(format!("{display:>8}")).style(stock_style));
+                }
+                cells.push(staged_cell);
+
+                let mut r = Row::new(cells);
                 if is_selected {
                     r = r.style(Style::default().bg(palette::ROW_HL));
                 }
@@ -365,30 +415,39 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         }
     }
 
-    let header = Row::new(vec!["  Parameter", "      Live", "Staged Target"]).style(
-        Style::default()
-            .fg(palette::MUTED)
-            .add_modifier(Modifier::BOLD),
-    );
-
-    let widths = if inner.width < 58 {
-        [
+    let hdr_style = Style::default()
+        .fg(palette::MUTED)
+        .add_modifier(Modifier::BOLD);
+    if show_stock {
+        let header = Row::new(vec![
+            "  Parameter",
+            "     Live",
+            "   Stock",
+            "Staged Target",
+        ])
+        .style(hdr_style);
+        let widths = [
+            Constraint::Min(21),
+            Constraint::Length(9),
+            Constraint::Length(8),
+            Constraint::Min(17),
+        ];
+        let table = Table::new(table_rows, widths)
+            .header(header)
+            .column_spacing(1);
+        frame.render_widget(table, inner);
+    } else {
+        let header = Row::new(vec!["  Parameter", "     Live", "Staged Target"]).style(hdr_style);
+        let widths = [
             Constraint::Min(16),
             Constraint::Length(9),
             Constraint::Min(14),
-        ]
-    } else {
-        [
-            Constraint::Min(24),
-            Constraint::Length(11),
-            Constraint::Length(22),
-        ]
-    };
-
-    let table = Table::new(table_rows, widths)
-        .header(header)
-        .column_spacing(1);
-    frame.render_widget(table, inner);
+        ];
+        let table = Table::new(table_rows, widths)
+            .header(header)
+            .column_spacing(1);
+        frame.render_widget(table, inner);
+    }
 }
 
 pub(super) fn draw_tune_compact_bar(
@@ -446,7 +505,7 @@ pub(super) fn draw_tune_compact_bar(
             }),
         ),
         Span::styled(
-            "R/B/Z",
+            "R/B/Z/D",
             Style::default()
                 .fg(palette::YELLOW)
                 .add_modifier(Modifier::BOLD),

@@ -256,6 +256,238 @@ pub fn apply_snapshot(
     Ok(ops)
 }
 
+/// Revert all supported SMU tuning controls to factory stock defaults:
+/// - Curve Optimizer (all CPU cores + active iGPU) → `0`
+/// - Curve Shaper (when supported and exposed by firmware) → `0`
+/// - PBO limits (PPT, VDD TDC, EDC, TjMax) → CPU's fused factory limits, PBO Scalar → `1x`
+/// - Mobile APU DPTC limits (STAPM, Fast, Slow, APU Slow, SoC TDC) → fused factory limits
+///
+/// Any parameter already matching factory stock is skipped to avoid redundant SMU writes.
+pub fn reset_to_stock(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    dry_run: bool,
+) -> Result<Vec<PlannedOp>> {
+    let mut ops = Vec::new();
+    let caps = &hw.capabilities;
+
+    let live_co = co::get_co(transport, hw).ok();
+    let live_shaper = if caps.get_curve_shaper.is_some() {
+        shaper::get_curve_shaper(transport, hw).ok()
+    } else {
+        None
+    };
+    let live_pbo = pbo::get_pbo_status(transport, hw).ok();
+    let live_telem = pm_table::read_telemetry(transport, hw).ok();
+
+    // 1. Curve Optimizer → 0
+    let co_needs_reset = live_co
+        .as_ref()
+        .is_none_or(|snap| snap.cores.iter().any(|c| c.margin != 0));
+    if co_needs_reset {
+        if caps.set_co_all_cores.is_some() {
+            let mut planned = co::set_co_all(transport, hw, 0, false, dry_run)?;
+            if let Some(ref snap) = live_co {
+                let summary = snap.cores.first().map(|first| {
+                    if snap.cores.iter().all(|c| c.margin == first.margin) {
+                        crate::fmt::format_signed(i32::from(first.margin))
+                    } else {
+                        "mixed".to_string()
+                    }
+                });
+                for op in &mut planned {
+                    if op.current.is_none() {
+                        op.current.clone_from(&summary);
+                    }
+                }
+            }
+            ops.extend(planned);
+        } else if caps.set_co_per_core.is_some() {
+            let updates: Vec<(u32, i32)> = match &live_co {
+                Some(snap) => snap
+                    .cores
+                    .iter()
+                    .filter(|c| c.margin != 0)
+                    .map(|c| (c.core_index, 0))
+                    .collect(),
+                None => hw.topology.cores.iter().map(|c| (c.index, 0)).collect(),
+            };
+            if !updates.is_empty() {
+                let mut planned = co::set_co_cores(transport, hw, &updates, false, dry_run)?;
+                if let Some(ref snap) = live_co {
+                    for (op, &(idx, _)) in planned.iter_mut().zip(updates.iter()) {
+                        if op.current.is_none() {
+                            op.current = snap
+                                .cores
+                                .iter()
+                                .find(|c| c.core_index == idx)
+                                .map(|c| crate::fmt::format_signed(i32::from(c.margin)));
+                        }
+                    }
+                }
+                ops.extend(planned);
+            }
+        }
+    }
+
+    // iGPU CO → 0 (only when live iGPU CO is non-zero, or when live CO could not be read)
+    let igpu_needs_reset = match live_co.as_ref() {
+        Some(snap) => snap.igpu.is_some_and(|v| v != 0),
+        None => true,
+    };
+    if caps.set_igpu_co.is_some() && igpu_needs_reset {
+        match co::set_igpu_co(transport, hw, 0, false, dry_run) {
+            Ok(mut op) => {
+                if op.current.is_none() {
+                    op.current = live_co
+                        .as_ref()
+                        .and_then(|s| s.igpu)
+                        .map(|v| crate::fmt::format_signed(i32::from(v)));
+                }
+                ops.push(op);
+            }
+            Err(crate::Error::SmuRejected { .. }) if !dry_run => {
+                // iGPU may be disabled in BIOS; match `co reset` tolerance.
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    // 2. Curve Shaper → 0 (only for tiers that are currently non-zero)
+    if caps.set_curve_shaper.is_some() {
+        if let Some(cs) = live_shaper {
+            let zero_tier = ShaperTierMargins::default();
+            for tier in crate::types::FreqTier::ALL {
+                let cur = cs.tier(tier);
+                if cur != zero_tier {
+                    let mut op = shaper::set_curve_shaper_tier(
+                        transport, hw, tier, zero_tier, false, dry_run,
+                    )?;
+                    if op.current.is_none() {
+                        op.current =
+                            Some(format!("low={},med={},high={}", cur.low, cur.med, cur.high));
+                    }
+                    ops.push(op);
+                }
+            }
+        }
+    }
+
+    // 3. PBO Limits → Fused factory defaults & Scalar → 1x
+    let fused = live_pbo.as_ref().map(|p| &p.fused);
+    let pbo_desired = PboProfile {
+        ppt_w: cap_if(
+            caps.set_ppt.is_some() && !hw.codename.is_apu(),
+            fused.and_then(|f| f.ppt_w),
+        ),
+        tdc_a: cap_if(caps.set_tdc.is_some(), fused.and_then(|f| f.vdd_tdc_a)),
+        edc_a: cap_if(caps.set_edc.is_some(), fused.and_then(|f| f.edc_a)),
+        tctl_c: cap_if(caps.set_tctl.is_some(), fused.and_then(|f| f.tjmax_c)),
+        scalar: cap_if(caps.set_pbo_scalar.is_some(), Some(1)),
+        fmax_mhz: None,
+    };
+    let pbo_req = build_pbo_request(&pbo_desired, live_telem.as_ref(), live_pbo.as_ref());
+    if !pbo_req.is_empty() {
+        // Factory fused limits (e.g. TjMax=95°C or Threadripper PPT) may exceed soft guards.
+        let mut planned = pbo::set_pbo(transport, hw, &pbo_req, true, dry_run)?;
+        for op in &mut planned {
+            if op.current.is_some() {
+                continue;
+            }
+            op.current = if op.description.starts_with("Set PPT") {
+                live_telem
+                    .as_ref()
+                    .and_then(|t| t.ppt_limit_w)
+                    .map(|v| format!("{} W", v.round() as u32))
+            } else if op.description.starts_with("Set TDC") {
+                live_telem
+                    .as_ref()
+                    .and_then(|t| t.tdc_limit_a)
+                    .map(|v| format!("{} A", v.round() as u32))
+            } else if op.description.starts_with("Set EDC") {
+                live_telem
+                    .as_ref()
+                    .and_then(|t| t.edc_limit_a)
+                    .map(|v| format!("{} A", v.round() as u32))
+            } else if op.description.starts_with("Set Tctl") {
+                live_telem
+                    .as_ref()
+                    .and_then(|t| t.tctl_limit_c)
+                    .map(|v| format!("{} C", v.round() as u32))
+            } else if op.description.starts_with("Set PBO scalar") {
+                live_pbo
+                    .as_ref()
+                    .and_then(|p| p.scalar)
+                    .map(|v| format!("{}x", v.round() as u32))
+            } else {
+                None
+            };
+        }
+        ops.extend(planned);
+    }
+
+    // 4. Mobile APU DPTC → Fused factory defaults
+    if hw.codename.is_apu() {
+        let apu_desired = ApuProfile {
+            stapm_w: cap_if(
+                caps.set_stapm_limit.is_some(),
+                fused.and_then(|f| f.tdp_w.or(f.slow_w)),
+            ),
+            fast_w: cap_if(
+                caps.set_ppt.is_some(),
+                fused.and_then(|f| f.fast_w.or(f.ppt_w)),
+            ),
+            slow_w: cap_if(caps.set_slow_limit.is_some(), fused.and_then(|f| f.slow_w)),
+            apu_slow_w: cap_if(
+                caps.set_apu_slow_limit.is_some(),
+                fused.and_then(|f| f.apu_slow_w),
+            ),
+            tdc_soc_a: cap_if(caps.set_tdc_soc.is_some(), fused.and_then(|f| f.soc_tdc_a)),
+            ..ApuProfile::default()
+        };
+        let apu_req = build_apu_request(&apu_desired, live_telem.as_ref());
+        if !apu_req.is_empty() {
+            let mut planned = apu::set_apu(transport, hw, &apu_req, true, dry_run)?;
+            for op in &mut planned {
+                if op.current.is_some() {
+                    continue;
+                }
+                op.current = if op.description.starts_with("Set APU STAPM limit") {
+                    live_telem
+                        .as_ref()
+                        .and_then(|t| t.stapm_limit_w)
+                        .map(|v| format!("{} W", v.round() as u32))
+                } else if op.description.starts_with("Set APU Fast PPT") {
+                    live_telem
+                        .as_ref()
+                        .and_then(|t| t.ppt_limit_w)
+                        .map(|v| format!("{} W", v.round() as u32))
+                } else if op.description.starts_with("Set APU Slow PPT limit") {
+                    live_telem
+                        .as_ref()
+                        .and_then(|t| t.slow_limit_w)
+                        .map(|v| format!("{} W", v.round() as u32))
+                } else if op.description.starts_with("Set APU-only Slow PPT") {
+                    live_telem
+                        .as_ref()
+                        .and_then(|t| t.apu_slow_limit_w)
+                        .map(|v| format!("{} W", v.round() as u32))
+                } else if op.description.starts_with("Set APU SoC TDC") {
+                    live_telem
+                        .as_ref()
+                        .and_then(|t| t.tdc_soc_limit_a)
+                        .map(|v| format!("{} A", v.round() as u32))
+                } else {
+                    None
+                };
+            }
+            ops.extend(planned);
+        }
+    }
+
+    Ok(ops)
+}
+
 /// Validate and apply a declarative `Profile` cleanly (supports `--dry-run`).
 pub fn apply_profile(
     transport: &dyn SmuTransport,
@@ -753,5 +985,108 @@ power_mode = "max-performance"
         assert_eq!(restored.co_per_core.as_ref().unwrap()[1].1, 0);
         assert_eq!(restored.igpu_co, Some(0));
         assert!(baseline_profile.diff_against(&restored).is_empty());
+    }
+
+    #[test]
+    fn reset_to_stock_reverts_co_shaper_pbo_and_is_idempotent() {
+        let transport = MockTransport::granite_ridge_9700x();
+        let hw = mock_hw(&transport);
+
+        // Already at factory stock -> zero planned ops
+        let initial_ops = reset_to_stock(&transport, &hw, true).unwrap();
+        assert!(
+            initial_ops.is_empty(),
+            "expected no stock-reset ops when already at stock, got {initial_ops:?}"
+        );
+
+        // Tune CO, Curve Shaper, and PBO limits away from stock
+        co::set_co_all(&transport, &hw, -15, false, false).unwrap();
+        shaper::set_curve_shaper_tier(
+            &transport,
+            &hw,
+            FreqTier::High,
+            ShaperTierMargins {
+                low: -5,
+                med: -10,
+                high: -15,
+            },
+            false,
+            false,
+        )
+        .unwrap();
+        pbo::set_pbo(
+            &transport,
+            &hw,
+            &pbo::PboSetRequest {
+                ppt_w: Some(120),
+                tctl_c: Some(75),
+                scalar: Some(3),
+                ..Default::default()
+            },
+            false,
+            false,
+        )
+        .unwrap();
+
+        // Dry-run plans CO, Shaper High, PPT, Tctl, and Scalar without modifying hardware
+        let planned = reset_to_stock(&transport, &hw, true).unwrap();
+        assert!(
+            planned.len() >= 4,
+            "expected stock reset ops, got {planned:?}"
+        );
+        assert_eq!(co::get_co(&transport, &hw).unwrap().cores[0].margin, -15);
+        assert_eq!(
+            pm_table::read_telemetry(&transport, &hw)
+                .unwrap()
+                .ppt_limit_w,
+            Some(120.0)
+        );
+
+        // Live apply reverts everything to fused factory stock
+        let applied = reset_to_stock(&transport, &hw, false).unwrap();
+        assert!(!applied.is_empty());
+        assert!(co::get_co(&transport, &hw)
+            .unwrap()
+            .cores
+            .iter()
+            .all(|c| c.margin == 0));
+        assert_eq!(
+            shaper::get_curve_shaper(&transport, &hw)
+                .unwrap()
+                .tier(FreqTier::High),
+            ShaperTierMargins::default()
+        );
+        let telem = pm_table::read_telemetry(&transport, &hw).unwrap();
+        assert_eq!(telem.ppt_limit_w, Some(88.0));
+        assert_eq!(telem.tctl_limit_c, Some(95.0));
+        assert_eq!(
+            pbo::get_pbo_status(&transport, &hw).unwrap().scalar,
+            Some(1.0)
+        );
+
+        // Second dry-run is cleanly empty (idempotent)
+        assert!(reset_to_stock(&transport, &hw, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn telemetry_suppresses_ccd_temps_on_single_ccd_and_keeps_multi_ccd() {
+        let transport = MockTransport::granite_ridge_9700x();
+        transport.set_ccd_temps_c(std::collections::BTreeMap::from([(1, 58.5)]));
+
+        let single_ccd_hw = mock_hw(&transport);
+        assert_eq!(single_ccd_hw.topology.ccd_count, 1);
+        let single_snap = pm_table::read_telemetry(&transport, &single_ccd_hw).unwrap();
+        assert!(
+            single_snap.ccd_temps_c.is_empty(),
+            "single-CCD CPU must suppress redundant Tccd1"
+        );
+
+        transport.set_ccd_temps_c(std::collections::BTreeMap::from([(1, 61.0), (2, 54.0)]));
+        let mut dual_ccd_hw = detect_hardware(&transport, false).unwrap();
+        dual_ccd_hw.topology = CpuTopology::synthetic(2, 8, 2);
+        let dual_snap = pm_table::read_telemetry(&transport, &dual_ccd_hw).unwrap();
+        assert_eq!(dual_snap.ccd_temps_c.len(), 2);
+        assert_eq!(dual_snap.ccd_temps_c.get(&1), Some(&61.0));
+        assert_eq!(dual_snap.ccd_temps_c.get(&2), Some(&54.0));
     }
 }

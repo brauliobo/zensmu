@@ -29,12 +29,16 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     .unwrap_or_else(|| hw.codename.display_name());
                 let short_cpu = compact_cpu_label(full_brand);
                 let badge = format!("{short_cpu} · SMU {}", hw.driver.smu_version);
+                let ccd_part = if hw.topology.ccd_count > 1 {
+                    format!(" ({} CCD)", hw.topology.ccd_count)
+                } else {
+                    String::new()
+                };
                 let hover = format!(
-                    "{full_brand}\nCodename: {} · {}C/{}T ({} CCD) · SMU {}",
+                    "{full_brand}\nCodename: {} · {}C/{}T{ccd_part} · SMU {}",
                     hw.codename.slug(),
                     hw.topology.physical_cores,
                     hw.topology.logical_cpus,
-                    hw.topology.ccd_count,
                     hw.driver.smu_version
                 );
                 (badge, hover)
@@ -102,7 +106,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
 
                     if ui
                         .add_enabled(has_hw && !busy, egui::Button::new("Refresh"))
-                        .on_hover_text("Read current CO, Curve Shaper, and PBO state via pkexec")
+                        .on_hover_text("Read current CO, Curve Shaper, and PBO state")
                         .clicked()
                     {
                         app.dispatch_cli(CliAction::Status, ctx);
