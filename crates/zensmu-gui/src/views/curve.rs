@@ -274,13 +274,14 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         egui::Grid::new(format!("co_ccd_{ccd}_grid"))
-                            .num_columns(4)
+                            .num_columns(5)
                             .striped(true)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
                                 ui.label(RichText::new("Physical Core").small().color(TEXT_MUTED));
                                 ui.label(RichText::new("Linux CPUs").small().color(TEXT_MUTED));
                                 ui.label(RichText::new("Current").small().color(TEXT_MUTED));
+                                ui.label(RichText::new("Stock").small().color(TEXT_MUTED));
                                 ui.label(RichText::new("Target Margin").small().color(TEXT_MUTED));
                                 ui.end_row();
 
@@ -293,13 +294,15 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
                                         .collect::<Vec<_>>()
                                         .join(", ");
 
-                                    let current_str = app
+                                    let current_margin = app
                                         .co_snapshot
                                         .as_ref()
                                         .and_then(|s| {
                                             s.cores.iter().find(|c| c.core_index == core.index)
                                         })
-                                        .map(|c| format!("{:+}", c.margin))
+                                        .map(|c| c.margin);
+                                    let current_str = current_margin
+                                        .map(|m| format!("{m:+}"))
                                         .unwrap_or_else(|| "—".into());
 
                                     let core_label = if multi_ccd {
@@ -313,6 +316,18 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
                                         RichText::new(current_str)
                                             .monospace()
                                             .color(ACCENT_EMERALD),
+                                    );
+                                    let (stock_str, stock_col) =
+                                        if current_margin.is_some_and(|m| m != 0) {
+                                            ("≠0", ACCENT_AMBER)
+                                        } else {
+                                            ("0", TEXT_MUTED)
+                                        };
+                                    ui.label(
+                                        RichText::new(stock_str)
+                                            .small()
+                                            .monospace()
+                                            .color(stock_col),
                                     );
 
                                     if let Some(val) = app.co_editor.per_core.get_mut(idx) {

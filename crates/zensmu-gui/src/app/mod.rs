@@ -180,6 +180,61 @@ impl ZensmuApp {
         app
     }
 
+    /// Count how many readable CO, Curve Shaper, and PBO parameters currently differ
+    /// from the CPU's known factory stock defaults (parity with `zensmu top`).
+    pub fn tuned_param_count(&self) -> usize {
+        let mut count = 0usize;
+        if let Some(co) = &self.co_snapshot {
+            count += co.cores.iter().filter(|c| c.margin != 0).count();
+            if co.igpu.is_some_and(|v| v != 0) {
+                count += 1;
+            }
+        }
+        if let Some(cs) = &self.shaper_state {
+            for tier in zensmu_core::types::FreqTier::ALL {
+                let m = cs.tier(tier);
+                if m.low != 0 {
+                    count += 1;
+                }
+                if m.med != 0 {
+                    count += 1;
+                }
+                if m.high != 0 {
+                    count += 1;
+                }
+            }
+        }
+        if let Some(pbo) = &self.pbo_status {
+            let diff_f32 = |live: Option<f32>, stock: Option<u32>| -> bool {
+                match (live, stock) {
+                    (Some(l), Some(s)) if l.is_finite() => (l.round() as i64) != i64::from(s),
+                    _ => false,
+                }
+            };
+            if let Some(t) = &self.latest_telemetry {
+                if diff_f32(t.ppt_limit_w, pbo.fused.ppt_w) {
+                    count += 1;
+                }
+                if diff_f32(t.tdc_limit_a, pbo.fused.vdd_tdc_a) {
+                    count += 1;
+                }
+                if diff_f32(t.edc_limit_a, pbo.fused.edc_a) {
+                    count += 1;
+                }
+                if diff_f32(t.tctl_limit_c, pbo.fused.tjmax_c) {
+                    count += 1;
+                }
+            }
+            if pbo
+                .scalar
+                .is_some_and(|s| s.is_finite() && (s - 1.0).abs() > 0.05)
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Snapshot current persistent GUI preferences.
     pub fn current_prefs(&self) -> GuiPrefs {
         GuiPrefs {
@@ -325,6 +380,7 @@ impl ZensmuApp {
                 self.telemetry_error_hint = None;
                 self.start_telemetry_thread(hw.clone(), ctx.clone());
                 self.hw = Some(hw);
+                self.runner.dispatch_unprivileged_status_probe(ctx.clone());
                 self.set_toast(
                     ToastLevel::Success,
                     "Detected Ryzen SMU hardware (unprivileged telemetry active).",

@@ -227,36 +227,6 @@ pub(in crate::tui) fn param_bounds_summary(
     base
 }
 
-pub(super) fn estimate_wrapped_lines(text: &str, width: usize) -> usize {
-    if width == 0 {
-        return 1;
-    }
-    let mut lines = 1usize;
-    let mut col = 0usize;
-    for word in text.split_whitespace() {
-        let wlen = word.chars().count();
-        if col == 0 {
-            if wlen > width {
-                lines += wlen.saturating_sub(1) / width;
-                col = ((wlen - 1) % width) + 1;
-            } else {
-                col = wlen;
-            }
-        } else if col + 1 + wlen <= width {
-            col += 1 + wlen;
-        } else {
-            lines += 1;
-            if wlen > width {
-                lines += wlen.saturating_sub(1) / width;
-                col = ((wlen - 1) % width) + 1;
-            } else {
-                col = wlen;
-            }
-        }
-    }
-    lines
-}
-
 pub(super) fn tune_param_live_style(param: TuneParam, live: Option<TuneValue>) -> Style {
     match (param, live) {
         (

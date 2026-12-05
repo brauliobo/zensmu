@@ -67,6 +67,34 @@ impl CommandRunner {
         });
     }
 
+    /// Best-effort unprivileged `zensmu status --json` probe at startup.
+    ///
+    /// Never invokes `pkexec` and never emits an error toast on legacy (`< 0.3.2`)
+    /// drivers where SMU mailbox reads still require root; on `ryzen_smu >= 0.3.2`
+    /// this immediately populates live CO, Curve Shaper, PBO, and fused factory
+    /// stock defaults on launch.
+    pub fn dispatch_unprivileged_status_probe(&mut self, ctx: egui::Context) {
+        if self.in_flight.is_some() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let zensmu_bin = self.zensmu_bin.clone();
+        let is_root = self.is_root;
+
+        thread::spawn(move || {
+            let args = vec!["status".to_string(), "--json".to_string()];
+            let spec = build_command_spec(&zensmu_bin, &args, false, is_root);
+            if let Ok(stdout) = run_command_spec(&spec) {
+                if let Ok(payload) = parse_status_payload(&stdout) {
+                    if payload.co.is_some() || payload.shaper.is_some() || payload.pbo.is_some() {
+                        let _ = tx.send(ElevatedResult::Status(Box::new(payload)));
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        });
+    }
+
     /// Drain all completed results from the background worker.
     pub fn poll_results(&mut self) -> Vec<ElevatedResult> {
         let mut results = Vec::new();

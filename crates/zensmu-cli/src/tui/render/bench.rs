@@ -2,7 +2,7 @@
 
 use super::super::app::App;
 use super::super::bench::TuiTestMode;
-use super::super::format::{badge_span, styled_block};
+use super::super::format::{badge_span, estimate_wrapped_lines, styled_block};
 use super::super::palette;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -15,13 +15,22 @@ use zensmu_core::hw::identity::HardwareContext;
 
 pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
     let has_progress = app.bench.running;
-    let controls_h = if area.width < 72 {
-        7
-    } else if area.width < 112 {
-        6
-    } else {
-        5
-    };
+    let control_lines = build_controls_lines(app, hw);
+    let inner_w = area.width.saturating_sub(4).max(16) as usize;
+    let wrapped_rows: usize = control_lines
+        .iter()
+        .map(|line| {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            estimate_wrapped_lines(&text, inner_w)
+        })
+        .sum();
+    let max_controls_h = area
+        .height
+        .saturating_sub(if has_progress { 9 } else { 6 })
+        .max(5);
+    let controls_h = (wrapped_rows as u16)
+        .saturating_add(2)
+        .clamp(5, max_controls_h);
     let constraints = if has_progress {
         vec![
             Constraint::Length(controls_h),
@@ -37,7 +46,7 @@ pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: 
         .constraints(constraints)
         .split(area);
 
-    draw_controls_panel(frame, chunks[0], app, hw);
+    draw_controls_panel(frame, chunks[0], app, control_lines);
 
     let results_area = if has_progress {
         draw_progress_bar(frame, chunks[1], app);
@@ -52,40 +61,7 @@ pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: 
     }
 }
 
-fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
-    let (status_label, status_bg) = if app.bench.running {
-        (" RUNNING ", palette::CYAN)
-    } else {
-        match app.bench.mode {
-            TuiTestMode::CoreCycler => match app.bench.core_report.as_ref() {
-                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
-                Some(r) if r.passed => (" PASSED ", palette::GREEN),
-                Some(_) => (" FAILED ", palette::RED),
-                None => (" UNPRIVILEGED ", palette::GREEN),
-            },
-            TuiTestMode::UndervoltSweep => match app.bench.sweep_report.as_ref() {
-                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
-                Some(r) if r.passed => (" PASSED ", palette::GREEN),
-                Some(_) => (" STOPPED ON ISSUE ", palette::RED),
-                None if app.can_write() => (" FAIL-FAST ", palette::TEAL),
-                None => (" SUDO REQUIRED ", palette::YELLOW),
-            },
-        }
-    };
-
-    let title = Line::from(vec![
-        Span::styled(
-            " Stability Testing & Undervolt Sweep ",
-            Style::default()
-                .fg(palette::CYAN)
-                .add_modifier(Modifier::BOLD),
-        ),
-        badge_span(status_label, status_bg),
-    ]);
-    let block = styled_block(title, palette::CYAN).padding(Padding::horizontal(1));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
+fn build_controls_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'static>> {
     let mode_line = Line::from(vec![
         Span::styled("Mode [m]: ", Style::default().fg(palette::MUTED)),
         if app.bench.mode == TuiTestMode::CoreCycler {
@@ -120,7 +96,7 @@ fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareCo
                 format!("{}", app.bench.passes),
                 Style::default().fg(palette::CYAN),
             ),
-            Span::styled("  Stop-on-err [v]: ", Style::default().fg(palette::MUTED)),
+            Span::styled("  Stop-err [v]: ", Style::default().fg(palette::MUTED)),
             Span::styled(
                 if app.bench.stop_on_error { "ON" } else { "OFF" },
                 Style::default().fg(if app.bench.stop_on_error {
@@ -145,7 +121,7 @@ fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareCo
                         .fg(palette::FG)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("  Workload [c]: ", Style::default().fg(palette::MUTED)),
+                Span::styled("  Work [c]: ", Style::default().fg(palette::MUTED)),
                 Span::styled(
                     format!("{}", app.bench.workload),
                     Style::default().fg(palette::CYAN),
@@ -184,25 +160,64 @@ fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareCo
         ))
     } else if app.bench.running {
         Line::from(Span::styled(
-            "Running in background — live PM telemetry stays active. Press 's' or Esc to stop cleanly.",
+            "Running in background — live PM telemetry stays active. Press 's' or Esc to stop.",
             Style::default().fg(palette::TEAL),
         ))
     } else if app.bench.mode == TuiTestMode::UndervoltSweep && !app.can_write() {
         Line::from(Span::styled(
-            "Relaunch with `sudo zensmu top` to run privileged Undervolt Sweep (Core-Cycler works unprivileged).",
+            "Relaunch with `sudo zensmu top` for Undervolt Sweep (Core-Cycler works unprivileged).",
             Style::default().fg(palette::YELLOW),
         ))
     } else {
         Line::from(Span::styled(
-            "Press Enter or 'g' to launch · 'm' switches mode · 'e' exports sweep Markdown to /tmp/zensmu-sweep.md",
+            "Enter / 'g' to run · 'm' switches mode · 'e' exports sweep Markdown",
             Style::default().fg(palette::DIM),
         ))
     };
 
-    frame.render_widget(
-        Paragraph::new(vec![mode_line, config_line, hint_line]).wrap(Wrap { trim: true }),
-        inner,
-    );
+    vec![mode_line, config_line, hint_line]
+}
+
+fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, lines: Vec<Line<'static>>) {
+    let (status_label, status_bg) = if app.bench.running {
+        (" RUNNING ", palette::CYAN)
+    } else {
+        match app.bench.mode {
+            TuiTestMode::CoreCycler => match app.bench.core_report.as_ref() {
+                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
+                Some(r) if r.passed => (" PASSED ", palette::GREEN),
+                Some(_) => (" FAILED ", palette::RED),
+                None => (" UNPRIVILEGED ", palette::GREEN),
+            },
+            TuiTestMode::UndervoltSweep => match app.bench.sweep_report.as_ref() {
+                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
+                Some(r) if r.passed => (" PASSED ", palette::GREEN),
+                Some(_) => (" STOPPED ON ISSUE ", palette::RED),
+                None if app.can_write() => (" FAIL-FAST ", palette::TEAL),
+                None => (" SUDO REQUIRED ", palette::YELLOW),
+            },
+        }
+    };
+
+    let heading = if area.width < 64 {
+        " Test & Sweep "
+    } else {
+        " Stability Testing & Undervolt Sweep "
+    };
+    let title = Line::from(vec![
+        Span::styled(
+            heading,
+            Style::default()
+                .fg(palette::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        badge_span(status_label, status_bg),
+    ]);
+    let block = styled_block(title, palette::CYAN).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 fn draw_progress_bar(frame: &mut Frame, area: Rect, app: &App) {
@@ -551,8 +566,13 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
             ),
             Span::styled(
                 format!(
-                    "  ·  {:.1}s total  ·  [e] Export Markdown",
-                    report.total_duration_secs
+                    "  ·  {:.1}s total  ·  {}",
+                    report.total_duration_secs,
+                    if inner.width < 66 {
+                        "[e] MD"
+                    } else {
+                        "[e] Export Markdown"
+                    }
                 ),
                 Style::default().fg(palette::DIM),
             ),

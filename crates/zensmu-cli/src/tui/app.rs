@@ -25,6 +25,7 @@ use zensmu_core::types::CurveShaperState;
 pub(super) struct App {
     pub(super) active_tab: ViewTab,
     pub(super) show_help: bool,
+    pub(super) help_scroll: u16,
     pub(super) paused: bool,
     pub(super) interval_ms: u64,
     pub(super) sample_count: u64,
@@ -105,6 +106,7 @@ impl App {
         Self {
             active_tab: ViewTab::Overview,
             show_help: false,
+            help_scroll: 0,
             paused: false,
             interval_ms: clamped,
             sample_count: 0,

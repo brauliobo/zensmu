@@ -9,14 +9,14 @@ pub(in crate::tui) use format::param_bounds_summary;
 
 use super::super::app::App;
 use super::super::format::{
-    badge_span, format_opt_f32, gauge_ratio, ratio_color, soc_voltage_color, styled_block,
-    thermal_color,
+    badge_span, estimate_wrapped_lines, format_opt_f32, gauge_ratio, ratio_color,
+    soc_voltage_color, styled_block, thermal_color,
 };
 use super::super::palette;
 use super::super::types::{FlashKind, TuneRow};
 use format::{
-    estimate_wrapped_lines, format_live_param_display, format_staged_cell,
-    format_stock_param_display, format_tune_param_label, locate_selected_row_and_scroll,
+    format_live_param_display, format_staged_cell, format_stock_param_display,
+    format_tune_param_label, locate_selected_row_and_scroll,
     param_bounds_summary as format_param_bounds_summary, tune_param_live_style,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};

@@ -152,13 +152,46 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         "Parameter",
                         "Target Value",
                         "Current Live",
-                        "Fused Factory / Guard",
+                        "Stock Default / Guard",
                     ],
                 );
+
+                let stock_delta_note = |live: Option<f32>,
+                                        stock: Option<u32>,
+                                        soft_max: u32,
+                                        unit: &str|
+                 -> (String, egui::Color32) {
+                    let Some(sv) = stock else {
+                        return (fused_soft_note(None, "Stock", soft_max, unit), TEXT_MUTED);
+                    };
+                    if let Some(lv) = live.filter(|v| v.is_finite()) {
+                        let diff = (lv.round() as i64) - i64::from(sv);
+                        if diff != 0 {
+                            return (
+                                format!("Stock: {sv} {unit} ({diff:+}{unit}) · soft <= {soft_max} {unit}"),
+                                ACCENT_AMBER,
+                            );
+                        }
+                    }
+                    (
+                        format!("Stock: {sv} {unit} · soft <= {soft_max} {unit}"),
+                        TEXT_MUTED,
+                    )
+                };
 
                 // PPT
                 let ppt_supported = caps.set_ppt.is_some();
                 let ppt_live = telem.as_ref().and_then(|t| t.ppt_limit_w);
+                let (ppt_note, ppt_note_color) = if ppt_supported {
+                    stock_delta_note(
+                        ppt_live,
+                        fused.as_ref().and_then(|f| f.ppt_w),
+                        ppt.soft_max_w,
+                        "W",
+                    )
+                } else {
+                    (capability_disabled_hint(ppt_live.is_some()).into(), TEXT_MUTED)
+                };
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {
@@ -172,17 +205,8 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         suffix: " W",
                         live_display: opt_f32(ppt_live, "W"),
                         live_is_muted: false,
-                        note: if ppt_supported {
-                            fused_soft_note(
-                                fused.as_ref().and_then(|f| f.ppt_w),
-                                "Fused",
-                                ppt.soft_max_w,
-                                "W",
-                            )
-                        } else {
-                            capability_disabled_hint(ppt_live.is_some()).into()
-                        },
-                        note_color: TEXT_MUTED,
+                        note: ppt_note,
+                        note_color: ppt_note_color,
                         board_cap: ppt_cap,
                     },
                 );
@@ -190,6 +214,16 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 // TDC
                 let tdc_supported = caps.set_tdc.is_some();
                 let tdc_live = telem.as_ref().and_then(|t| t.tdc_limit_a);
+                let (tdc_note, tdc_note_color) = if tdc_supported {
+                    stock_delta_note(
+                        tdc_live,
+                        fused.as_ref().and_then(|f| f.vdd_tdc_a),
+                        TDC_SOFT_MAX_A,
+                        "A",
+                    )
+                } else {
+                    (capability_disabled_hint(tdc_live.is_some()).into(), TEXT_MUTED)
+                };
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {
@@ -203,17 +237,8 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         suffix: " A",
                         live_display: opt_f32(tdc_live, "A"),
                         live_is_muted: false,
-                        note: if tdc_supported {
-                            fused_soft_note(
-                                fused.as_ref().and_then(|f| f.vdd_tdc_a),
-                                "Fused VDD",
-                                TDC_SOFT_MAX_A,
-                                "A",
-                            )
-                        } else {
-                            capability_disabled_hint(tdc_live.is_some()).into()
-                        },
-                        note_color: TEXT_MUTED,
+                        note: tdc_note,
+                        note_color: tdc_note_color,
                         board_cap: tdc_cap,
                     },
                 );
@@ -221,6 +246,16 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 // EDC
                 let edc_supported = caps.set_edc.is_some();
                 let edc_live = telem.as_ref().and_then(|t| t.edc_limit_a);
+                let (edc_note, edc_note_color) = if edc_supported {
+                    stock_delta_note(
+                        edc_live,
+                        fused.as_ref().and_then(|f| f.edc_a),
+                        EDC_SOFT_MAX_A,
+                        "A",
+                    )
+                } else {
+                    (capability_disabled_hint(edc_live.is_some()).into(), TEXT_MUTED)
+                };
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {
@@ -234,17 +269,8 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         suffix: " A",
                         live_display: opt_f32(edc_live, "A"),
                         live_is_muted: false,
-                        note: if edc_supported {
-                            fused_soft_note(
-                                fused.as_ref().and_then(|f| f.edc_a),
-                                "Fused EDC",
-                                EDC_SOFT_MAX_A,
-                                "A",
-                            )
-                        } else {
-                            capability_disabled_hint(edc_live.is_some()).into()
-                        },
-                        note_color: TEXT_MUTED,
+                        note: edc_note,
+                        note_color: edc_note_color,
                         board_cap: edc_cap,
                     },
                 );
@@ -253,6 +279,17 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 let tctl_supported = caps.set_tctl.is_some();
                 let tctl_live = telem.as_ref().and_then(|t| t.tctl_limit_c);
                 let tctl_max = tctl_max_c_for(hw.codename);
+                let fused_tj = fused.as_ref().and_then(|f| f.tjmax_c);
+                let tctl_differs = match (tctl_live.filter(|v| v.is_finite()), fused_tj) {
+                    (Some(lv), Some(sv)) => (lv.round() as i64) != i64::from(sv),
+                    _ => false,
+                };
+                let tctl_delta_str = match (tctl_live.filter(|v| v.is_finite()), fused_tj) {
+                    (Some(lv), Some(sv)) if (lv.round() as i64) != i64::from(sv) => {
+                        format!(" ({:+}°C)", (lv.round() as i64) - i64::from(sv))
+                    }
+                    _ => String::new(),
+                };
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {
@@ -267,16 +304,15 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         live_display: opt_f32(tctl_live, "°C"),
                         live_is_muted: false,
                         note: if tctl_supported {
-                            let fused_tj = fused.as_ref().and_then(|f| f.tjmax_c);
                             match (hw.codename.is_apu(), fused_tj) {
                                 (true, Some(tj)) => format!(
-                                    "Fused TjMax: {tj} °C · soft <= {TCTL_SOFT_MAX_C} °C · hard {tctl_max} °C"
+                                    "Stock: {tj} °C{tctl_delta_str} · soft <= {TCTL_SOFT_MAX_C} °C · hard {tctl_max} °C"
                                 ),
                                 (true, None) => format!(
                                     "Soft max <= {TCTL_SOFT_MAX_C} °C · hard ceiling {tctl_max} °C"
                                 ),
                                 (false, Some(tj)) => format!(
-                                    "Fused TjMax: {tj} °C · hard ceiling {tctl_max} °C"
+                                    "Stock: {tj} °C{tctl_delta_str} · hard ceiling {tctl_max} °C"
                                 ),
                                 (false, None) => {
                                     format!("Hard safety ceiling: {tctl_max} °C (non-overridable)")
@@ -285,7 +321,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         } else {
                             capability_disabled_hint(tctl_live.is_some()).into()
                         },
-                        note_color: if tctl_supported {
+                        note_color: if tctl_supported && tctl_differs {
                             ACCENT_AMBER
                         } else {
                             TEXT_MUTED
@@ -296,12 +332,12 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
 
                 // PBO Scalar
                 let scalar_supported = caps.set_pbo_scalar.is_some();
-                let scalar_live = app
-                    .pbo_status
-                    .as_ref()
-                    .and_then(|s| s.scalar)
+                let scalar_live_val = app.pbo_status.as_ref().and_then(|s| s.scalar);
+                let scalar_live = scalar_live_val
                     .map(|s| format!("{s:.1}x"))
                     .unwrap_or_else(|| "—".into());
+                let scalar_differs = scalar_live_val
+                    .is_some_and(|s| s.is_finite() && (s - 1.0).abs() > 0.05);
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {
@@ -316,11 +352,15 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         live_display: scalar_live,
                         live_is_muted: false,
                         note: if scalar_supported {
-                            format!("Soft max ≤ {SCALAR_SOFT_MAX}x")
+                            format!("Stock: 1x · soft <= {SCALAR_SOFT_MAX}x")
                         } else {
                             capability_disabled_hint(caps.get_pbo_scalar.is_some()).into()
                         },
-                        note_color: TEXT_MUTED,
+                        note_color: if scalar_supported && scalar_differs {
+                            ACCENT_AMBER
+                        } else {
+                            TEXT_MUTED
+                        },
                         board_cap: None,
                     },
                 );
@@ -347,7 +387,7 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         live_display: fmax_live,
                         live_is_muted: false,
                         note: if fmax_supported {
-                            format!("Soft ceiling {} MHz", fmax_soft_max_mhz(current_fmax))
+                            format!("BIOS stock · soft ceiling {} MHz", fmax_soft_max_mhz(current_fmax))
                         } else {
                             capability_disabled_hint(caps.get_fmax.is_some()).into()
                         },
@@ -398,6 +438,16 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 .clicked()
             {
                 app.dispatch_cli(CliAction::PboReset { dry_run: true }, ctx);
+            }
+
+            if ui
+                .add_enabled(!busy, egui::Button::new("Revert All to Stock"))
+                .on_hover_text(
+                    "Preview reverting CO/Shaper to 0, Scalar to 1x, and PBO/APU limits to CPU fused defaults",
+                )
+                .clicked()
+            {
+                app.dispatch_cli(CliAction::ResetStock { dry_run: true }, ctx);
             }
         });
     });

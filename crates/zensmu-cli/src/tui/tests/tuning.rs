@@ -1082,3 +1082,50 @@ fn tune_hides_single_ccd_clutter_shows_stock_defaults_and_reverts_to_stock() {
     assert_eq!(telem.ppt_limit_w, Some(88.0));
     assert_eq!(telem.tctl_limit_c, Some(95.0));
 }
+
+#[test]
+fn responsive_header_menu_tab5_and_scrollable_help_never_clip() {
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.staged.insert(TuneParam::CoAll, TuneValue::Int(-10));
+
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // Menu bar must keep all 5 tabs + help key visible across narrow, medium, and wide sizes
+    for (w, h) in [(60u16, 20u16), (78, 28), (88, 30), (128, 36)] {
+        app.show_help = false;
+        app.active_tab = ViewTab::TestSweep;
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("5:"), "missing tab 5 at {w}x{h}:\n{text}");
+        assert!(text.contains('?'), "missing help tab at {w}x{h}:\n{text}");
+        assert!(
+            !text.contains("[?:He\n") && !text.contains("[?:He "),
+            "help tab clipped at {w}x{h}:\n{text}"
+        );
+
+        // Help popup opens cleanly and scrolls on short terminals without panicking
+        app.handle_key(press(KeyCode::Char('?')), &transport, &hw);
+        assert!(app.show_help);
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let help_top = buffer_text(&terminal);
+        assert!(
+            help_top.contains("Navigation & Telemetry"),
+            "help top missing at {w}x{h}:\n{help_top}"
+        );
+        app.handle_key(press(KeyCode::End), &transport, &hw);
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let help_bottom = buffer_text(&terminal);
+        assert!(
+            help_bottom.contains("Safety & Privileges"),
+            "help bottom unreachable via scroll at {w}x{h}:\n{help_bottom}"
+        );
+        app.handle_key(press(KeyCode::Esc), &transport, &hw);
+        assert!(!app.show_help);
+        assert_eq!(app.help_scroll, 0);
+    }
+}

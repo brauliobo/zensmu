@@ -96,8 +96,14 @@ impl App {
     ) -> Option<bool> {
         match code {
             KeyCode::Char('q') | KeyCode::Char('Q') => return Some(true),
-            KeyCode::Char('?') => self.show_help = !self.show_help,
-            KeyCode::Esc => self.show_help = false,
+            KeyCode::Char('?') => {
+                self.show_help = !self.show_help;
+                self.help_scroll = 0;
+            }
+            KeyCode::Esc => {
+                self.show_help = false;
+                self.help_scroll = 0;
+            }
             KeyCode::Tab => {
                 self.show_help = false;
                 self.active_tab = self.active_tab.next();
@@ -252,6 +258,23 @@ impl App {
         }
 
         if self.show_help {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.help_scroll = self.help_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    self.help_scroll = self.help_scroll.saturating_add(8);
+                }
+                KeyCode::Home => self.help_scroll = 0,
+                KeyCode::End => self.help_scroll = u16::MAX,
+                _ => {}
+            }
             return false;
         }
 

@@ -1,7 +1,9 @@
 //! Dry-run confirmation modal overlay and keybinding help popup.
 
 use super::super::app::App;
-use super::super::format::{badge_span, modal_frame_block};
+use super::super::format::{
+    badge_span, estimate_wrapped_lines, estimate_wrapped_lines_preserve_ws, modal_frame_block,
+};
 use super::super::palette;
 use super::super::types::ConfirmModal;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -83,13 +85,39 @@ pub(super) fn draw_disclaimer_modal(frame: &mut Frame, root: Rect, pending: &Con
 // ---------------------------------------------------------------------------
 
 pub(super) fn draw_confirm_modal(frame: &mut Frame, root: Rect, app: &App, modal: &ConfirmModal) {
-    let pct_x = if root.width < 92 { 94 } else { 86 };
-    let max_h = ((root.height as u32 * 82) / 100)
+    let pct_x = if root.width < 92 { 96 } else { 86 };
+    let est_inner_w = ((root.width as u32 * pct_x as u32) / 100)
+        .saturating_sub(4)
+        .max(20) as usize;
+    let badge_extra =
+        if !app.can_write() { 22 } else { 0 } + if modal.allow_extreme { 10 } else { 0 };
+    let sub_lines_est = estimate_wrapped_lines(
+        &modal.subtitle,
+        est_inner_w.saturating_sub(badge_extra).max(16),
+    )
+    .max(estimate_wrapped_lines(
+        &format!(
+            "{} {}",
+            modal.subtitle,
+            if !app.can_write() {
+                "READ-ONLY · NO ROOT"
+            } else {
+                ""
+            }
+        ),
+        est_inner_w,
+    ));
+    let safety_text = confirm_safety_note(app, modal).0;
+    let note_lines_est = estimate_wrapped_lines(safety_text, est_inner_w);
+    let header_h = (sub_lines_est + note_lines_est).clamp(2, 5) as u16;
+
+    let max_h = ((root.height as u32 * 84) / 100)
         .max(11)
         .min(root.height.saturating_sub(2).max(9) as u32) as u16;
-    // 2 border + 2 header + 1 table/step header + N items + 1 blank + 2 footer = N + 8 (+1 breathing room)
+    // 2 border + header_h + 1 table/step header + N items + 2 footer (+1 breathing room)
     let desired_h = (modal.item_count() as u16)
-        .saturating_add(9)
+        .saturating_add(header_h)
+        .saturating_add(7)
         .clamp(11, max_h);
     let popup = centered_fixed_height(pct_x, desired_h, root);
     frame.render_widget(Clear, popup);
@@ -113,7 +141,7 @@ pub(super) fn draw_confirm_modal(frame: &mut Frame, root: Rect, app: &App, modal
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
+            Constraint::Length(header_h.min(inner.height.saturating_sub(4))),
             Constraint::Min(3),
             Constraint::Length(2),
         ])
@@ -132,6 +160,27 @@ pub(super) fn draw_confirm_modal(frame: &mut Frame, root: Rect, app: &App, modal
     }
 
     draw_confirm_modal_footer(frame, chunks[2], app, start, visible_items, total_items);
+}
+
+fn confirm_safety_note(app: &App, modal: &ConfirmModal) -> (&'static str, Style) {
+    if !app.can_write() {
+        (
+            "Cannot apply without root — relaunch with: sudo zensmu top",
+            Style::default()
+                .fg(palette::YELLOW)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else if modal.action.is_persist_action() {
+        (
+            "Boot persistence & systemd control · validated before writing · no SMU registers modified",
+            Style::default().fg(palette::DIM),
+        )
+    } else {
+        (
+            "Pre-change snapshot saved before writes · flock + SMN RSP + readback verification",
+            Style::default().fg(palette::DIM),
+        )
+    }
 }
 
 pub(super) fn draw_confirm_modal_header(
@@ -153,29 +202,12 @@ pub(super) fn draw_confirm_modal_header(
         sub_spans.push(badge_span(" READ-ONLY · NO ROOT ", palette::RED));
     }
 
-    let (safety_note, note_style) = if !app.can_write() {
-        (
-            "Cannot apply without root — relaunch with: sudo zensmu top",
-            Style::default()
-                .fg(palette::YELLOW)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else if modal.action.is_persist_action() {
-        (
-            "Boot persistence & systemd control · validated before writing · no SMU registers modified",
-            Style::default().fg(palette::DIM),
-        )
-    } else {
-        (
-            "Pre-change snapshot saved before writes · flock + SMN RSP + readback verification",
-            Style::default().fg(palette::DIM),
-        )
-    };
+    let (safety_note, note_style) = confirm_safety_note(app, modal);
     let sub_lines = vec![
         Line::from(sub_spans),
         Line::from(Span::styled(safety_note, note_style)),
     ];
-    frame.render_widget(Paragraph::new(sub_lines), area);
+    frame.render_widget(Paragraph::new(sub_lines).wrap(Wrap { trim: true }), area);
 }
 
 pub(super) fn draw_confirm_modal_steps(
@@ -338,102 +370,48 @@ pub(super) fn draw_confirm_modal_footer(
 // Help Modal Overlay
 // ---------------------------------------------------------------------------
 
-pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
-    let pct_x = if root.width < 92 { 94 } else { 76 };
+pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
+    let pct_x = if root.width < 92 { 96 } else { 78 };
 
-    let block = modal_frame_block(" zensmu top — Help & Keybindings ", palette::CYAN);
-
-    let help_lines = vec![
+    let help_lines =
+        vec![
         Line::from(Span::styled(
             "Navigation & Telemetry",
             Style::default()
                 .fg(palette::TEAL)
                 .add_modifier(Modifier::BOLD),
         )),
-        help_entry(
-            "1 / 2 / 3 / 4 / 5",
-            "Switch to Overview, Clocks & Volts, CO & Shaper, Tune, or Test & Sweep",
-        ),
+        help_entry("1..5 / Tab", "Switch tabs (Overview, Clocks, CO/Shp, Tune, Test)"),
         help_entry("t", "Jump straight to [4:Tune] from any tab"),
-        help_entry("Tab / Shift+Tab", "Cycle forward / backward through views"),
         help_entry("p / Space", "Pause or resume live PM table polling"),
-        help_entry("w", "Start or stop live telemetry recording (unprivileged)"),
-        help_entry("W", "Cycle recording format (CSV / JSONL / PTS) when idle"),
-        help_entry(
-            "r",
-            "Force refresh of PM telemetry and SMU mailbox readback",
-        ),
-        help_entry(
-            "+ / -",
-            "Increase or decrease polling interval (100ms..10000ms)",
-        ),
-        help_entry("? / Esc", "Toggle or close this help overlay"),
-        help_entry("q / Ctrl+C", "Quit and cleanly restore terminal state"),
+        help_entry("w / W", "Start/stop recording · Cycle CSV / JSONL / PTS"),
+        help_entry("r", "Force refresh PM telemetry & SMU mailbox"),
+        help_entry("+ / -", "Adjust polling interval (100ms..10000ms)"),
+        help_entry("? / Esc / q", "Toggle/close help · Quit cleanly"),
         Line::from(""),
         Line::from(Span::styled(
-            "Interactive Tuning ([4:Tune] · Live Telemetry Always Active)",
+            "Interactive Tuning ([4:Tune])",
             Style::default()
                 .fg(palette::TEAL)
                 .add_modifier(Modifier::BOLD),
         )),
-        help_entry("↑↓ / j / k", "Move parameter selection up / down"),
-        help_entry("[ / ]", "Jump to previous / next capability section"),
-        help_entry("←→ / h / l", "Decrement / increment selected parameter"),
-        help_entry(
-            "H / L / Shift+←→",
-            "Coarse step decrement / increment (or PgDn / PgUp)",
-        ),
-        help_entry(
-            "0 / Backspace",
-            "Stage stock default (0 / fused limit) or revert staged param to live",
-        ),
-        help_entry("u", "Undo / discard all staged changes"),
-        help_entry(
-            "x",
-            "Toggle Allow Extreme (hard bounds & Tctl ceiling always enforced)",
-        ),
-        help_entry(
-            "a / Enter",
-            "Run dry-run validation & open Confirmation Modal",
-        ),
-        help_entry(
-            "R / B / Z / D",
-            "Preview Rollback, Boot Baseline, CO=0, or Revert to Factory Stock",
-        ),
-        help_entry("s", "Save live SMU state to TOML profile"),
-        help_entry(
-            "P",
-            "Persist+Enable: save live state to /etc/zensmu/active.toml & enable service",
-        ),
-        help_entry(
-            "E",
-            "Toggle Service: enable or disable zensmu-apply.service",
-        ),
-        help_entry("C", "Clear tripped boot-loop crash guard sentinel"),
+        help_entry("↑↓ / j / k", "Select parameter · [ / ] jump section"),
+        help_entry("←→ / h / l", "Fine step · Shift/H/L/PgUp/Dn coarse step"),
+        help_entry("0 / Backspace", "Stage stock default · Revert param to live"),
+        help_entry("u / x", "Undo all staged · Toggle Allow Extreme"),
+        help_entry("a / Enter", "Dry-run preview & Confirmation Modal"),
+        help_entry("R / B / Z / D", "Rollback · Baseline · CO=0 · Revert to Stock"),
+        help_entry("s / P / E / C", "Save TOML · Persist+Enable · Svc · Clear Guard"),
         Line::from(""),
         Line::from(Span::styled(
-            "Stability Testing & Undervolt Sweep ([5:Test & Sweep])",
+            "Stability Testing & Sweep ([5:Test])",
             Style::default()
                 .fg(palette::TEAL)
                 .add_modifier(Modifier::BOLD),
         )),
-        help_entry(
-            "m",
-            "Toggle Core-Cycler (unpriv) vs Undervolt Sweep (fail-fast)",
-        ),
-        help_entry(
-            "g / Enter",
-            "Start Core-Cycler or preview & run Undervolt Sweep",
-        ),
-        help_entry("s / Esc", "Stop active test or sweep cleanly"),
-        help_entry(
-            "c / d / n / v",
-            "Cycle workload, duration, passes/cooldown, preset/stop-on-err",
-        ),
-        help_entry(
-            "k / e",
-            "Toggle keep deepest passing CO / export Markdown report",
-        ),
+        help_entry("m / g / s", "Switch mode · Start run · Stop (or Esc)"),
+        help_entry("c / d / n / v", "Cycle workload, duration, passes/cool, preset"),
+        help_entry("k / e", "Keep deepest CO · Export sweep Markdown"),
         Line::from(""),
         Line::from(Span::styled(
             "Safety & Privileges",
@@ -442,24 +420,62 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            "  PM telemetry & read-only SMU queries work unprivileged (ryzen_smu >= 0.3.2); sudo to write.",
+            "  Telemetry & read-only SMU queries work unprivileged (ryzen_smu >= 0.3.2).",
             Style::default().fg(palette::MUTED),
         )),
         Line::from(Span::styled(
-            "  Every write previews exact opcodes first, snapshots state, and verifies readback.",
+            "  Run `sudo zensmu top` to write. Every write previews opcodes & verifies readback.",
             Style::default().fg(palette::MUTED),
         )),
     ];
 
-    let desired_h = (help_lines.len() as u16)
-        .saturating_add(2)
-        .min(root.height.saturating_sub(2).max(10));
+    let count_help_lines = |w: usize| -> u16 {
+        help_lines
+            .iter()
+            .map(|line| {
+                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                estimate_wrapped_lines_preserve_ws(&text, w) as u16
+            })
+            .sum()
+    };
+    let est_inner_w = ((root.width as u32 * pct_x as u32) / 100)
+        .saturating_sub(4)
+        .max(20) as usize;
+    let total_visual_lines = count_help_lines(est_inner_w);
+    let max_h = root.height.saturating_sub(2).max(10);
+    let desired_h = total_visual_lines.saturating_add(2).min(max_h);
     let popup = centered_fixed_height(pct_x, desired_h, root);
     frame.render_widget(Clear, popup);
+
+    let actual_inner_w = popup.width.saturating_sub(4).max(1) as usize;
+    let exact_lines = count_help_lines(actual_inner_w);
+    let visible_h = popup.height.saturating_sub(2).max(1);
+    let max_scroll = exact_lines.saturating_sub(visible_h);
+    let clamped_scroll = scroll.min(max_scroll);
+
+    let mut block = modal_frame_block(" zensmu top — Help & Keybindings ", palette::CYAN);
+    if max_scroll > 0 {
+        block = block.title_bottom(
+            Line::from(Span::styled(
+                " [↑/↓ Scroll · Esc Close] ",
+                Style::default().fg(palette::MUTED),
+            ))
+            .alignment(Alignment::Right),
+        );
+    } else {
+        block = block.title_bottom(
+            Line::from(Span::styled(
+                " [? / Esc Close] ",
+                Style::default().fg(palette::MUTED),
+            ))
+            .alignment(Alignment::Right),
+        );
+    }
 
     frame.render_widget(
         Paragraph::new(help_lines)
             .block(block)
+            .scroll((clamped_scroll, 0))
             .wrap(Wrap { trim: false }),
         popup,
     );
@@ -468,7 +484,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect) {
 pub(super) fn help_entry<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
     Line::from(vec![
         Span::styled(
-            format!("  {key:<18}"),
+            format!("  {key:<15}"),
             Style::default()
                 .fg(palette::CYAN)
                 .add_modifier(Modifier::BOLD),

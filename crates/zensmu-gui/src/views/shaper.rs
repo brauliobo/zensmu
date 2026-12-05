@@ -36,6 +36,35 @@ pub fn render_curve_shaper(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context
 
     let busy = app.runner.is_busy();
 
+    let shaper_live_pill = app.shaper_state.map(|cs| {
+        let mut tuned = 0usize;
+        for tier in FreqTier::ALL {
+            let m = cs.tier(tier);
+            if m.low != 0 {
+                tuned += 1;
+            }
+            if m.med != 0 {
+                tuned += 1;
+            }
+            if m.high != 0 {
+                tuned += 1;
+            }
+        }
+        if tuned == 0 {
+            (
+                "Live: Stock (0)".to_string(),
+                ACCENT_EMERALD,
+                PILL_ALPHA_EMERALD,
+            )
+        } else {
+            (
+                format!("Live: {tuned}/15 tuned (stock: 0)"),
+                ACCENT_AMBER,
+                PILL_ALPHA_AMBER,
+            )
+        }
+    });
+
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         split_or_wrap_row(
@@ -49,6 +78,9 @@ pub fn render_curve_shaper(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context
                     ACCENT_CYAN,
                     PILL_ALPHA_CYAN,
                 );
+                if let Some((ref label, accent, alpha)) = shaper_live_pill {
+                    tinted_pill(ui, label, accent, alpha);
+                }
             },
             |ui| {
                 if hw.capabilities.get_curve_shaper.is_some()

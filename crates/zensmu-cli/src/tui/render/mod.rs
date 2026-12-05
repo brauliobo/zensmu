@@ -12,7 +12,7 @@ pub(super) use tune::format_margin_bounds;
 pub(super) use tune::param_bounds_summary;
 
 use super::app::App;
-use super::format::{badge_span, cpu_display_title, format_opt_f32, styled_block};
+use super::format::{badge_span, compact_cpu_title, format_opt_f32, styled_block};
 use super::history::HistoryBuffer;
 use super::palette;
 use super::types::{FlashKind, ViewTab};
@@ -56,7 +56,7 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &App, hw: &HardwareContext) {
     } else if let Some(ref modal) = app.confirm_modal {
         modal::draw_confirm_modal(frame, root, app, modal);
     } else if app.show_help {
-        modal::draw_help_popup(frame, root);
+        modal::draw_help_popup(frame, root, app.help_scroll);
     }
 }
 
@@ -86,19 +86,7 @@ pub(super) fn draw_header(frame: &mut Frame, area: Rect, app: &App, hw: &Hardwar
 }
 
 pub(super) fn draw_header_top_row(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
-    let cpu_title = cpu_display_title(hw);
-    let left_spans = vec![
-        badge_span(" zensmu top ", palette::CYAN),
-        Span::raw(" "),
-        Span::styled(
-            cpu_title,
-            Style::default()
-                .fg(palette::FG)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
-
-    let narrow = area.width < 84;
+    let narrow = area.width < 92;
     let mut right_spans = vec![
         Span::styled("SMU ", Style::default().fg(palette::MUTED)),
         Span::styled(
@@ -156,13 +144,25 @@ pub(super) fn draw_header_top_row(frame: &mut Frame, area: Rect, app: &App, hw: 
     };
     right_spans.push(badge_span(priv_label, priv_bg));
 
-    let base_right_w: u16 = if area.width < 92 { 44 } else { 62 };
     let needed_right_w: u16 = right_spans
         .iter()
         .map(|s| s.width() as u16)
         .fold(0u16, u16::saturating_add);
-    let max_right_w = area.width.saturating_sub(18);
-    let right_w = needed_right_w.max(base_right_w).min(max_right_w);
+    let max_right_w = area.width.saturating_sub(24);
+    let right_w = needed_right_w.min(max_right_w);
+    let left_budget = area.width.saturating_sub(right_w).saturating_sub(14) as usize;
+    let cpu_title = compact_cpu_title(hw, left_budget.max(10));
+    let left_spans = vec![
+        badge_span(" zensmu top ", palette::CYAN),
+        Span::raw(" "),
+        Span::styled(
+            cpu_title,
+            Style::default()
+                .fg(palette::FG)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+
     let row1_split = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(18), Constraint::Length(right_w)])
@@ -180,119 +180,147 @@ pub(super) fn draw_header_top_row(frame: &mut Frame, area: Rect, app: &App, hw: 
     );
 }
 
-pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
-    let tab_span = |label: &str, active: bool| -> Span<'_> {
-        if active {
-            badge_span(format!(" {label} "), palette::TEAL)
+fn build_tabs_spans(app: &App, tier: u8) -> (Vec<Span<'static>>, u16) {
+    let tab_span = |label: &'static str, active: bool| -> Span<'static> {
+        let padded = if tier >= 3 {
+            label.to_string()
         } else {
-            Span::styled(format!(" {label} "), Style::default().fg(palette::MUTED))
+            format!(" {label} ")
+        };
+        if active {
+            badge_span(padded, palette::TEAL)
+        } else {
+            Span::styled(padded, Style::default().fg(palette::MUTED))
         }
     };
 
-    let ultra_compact = area.width < 76;
-    let compact = area.width < 106;
-    let sep = if area.width < 84 { "" } else { " " };
+    let (l1, l2, l3, l4, l5, lh, sep) = match tier {
+        0 => (
+            "[1:Overview]",
+            "[2:Clocks & Volts]",
+            "[3:CO & Shaper]",
+            "[4:Tune]",
+            "[5:Test & Sweep]",
+            "[?:Help]",
+            " ",
+        ),
+        1 => (
+            "[1:Over]",
+            "[2:Clocks]",
+            "[3:CO/Shp]",
+            "[4:Tune]",
+            "[5:Test]",
+            "[?:Help]",
+            " ",
+        ),
+        2 => (
+            "[1:Ovr]", "[2:Clk]", "[3:CO]", "[4:Tune]", "[5:Test]", "[?]", "",
+        ),
+        _ => ("1:Ovr", "2:Clk", "3:CO", "4:Tune", "5:Tst", "?", " "),
+    };
+
     let staged_n = app.staged_count();
-    let mut tabs_spans = vec![
-        tab_span(
-            if ultra_compact {
-                "[1:Ovr]"
-            } else if compact {
-                "[1:Over]"
-            } else {
-                "[1:Overview]"
-            },
-            app.active_tab == ViewTab::Overview,
-        ),
+    let mut spans = vec![
+        tab_span(l1, app.active_tab == ViewTab::Overview),
         Span::raw(sep),
-        tab_span(
-            if ultra_compact {
-                "[2:Clk]"
-            } else if compact {
-                "[2:Clocks]"
-            } else {
-                "[2:Clocks & Volts]"
-            },
-            app.active_tab == ViewTab::ClocksVolts,
-        ),
+        tab_span(l2, app.active_tab == ViewTab::ClocksVolts),
         Span::raw(sep),
-        tab_span(
-            if ultra_compact {
-                "[3:CO]"
-            } else if compact {
-                "[3:CO/Shp]"
-            } else {
-                "[3:CO & Shaper]"
-            },
-            app.active_tab == ViewTab::CoShaper,
-        ),
+        tab_span(l3, app.active_tab == ViewTab::CoShaper),
         Span::raw(sep),
-        tab_span("[4:Tune]", app.active_tab == ViewTab::Tune),
+        tab_span(l4, app.active_tab == ViewTab::Tune),
     ];
 
     if staged_n > 0 {
-        tabs_spans.push(badge_span(format!(" *{staged_n} "), palette::ORANGE));
+        spans.push(badge_span(format!(" *{staged_n} "), palette::ORANGE));
     }
 
-    tabs_spans.push(Span::raw(sep));
-    tabs_spans.push(tab_span(
-        if ultra_compact {
-            "[5:Tst]"
-        } else if compact {
-            "[5:Test]"
-        } else {
-            "[5:Test & Sweep]"
-        },
-        app.active_tab == ViewTab::TestSweep,
-    ));
+    spans.push(Span::raw(sep));
+    spans.push(tab_span(l5, app.active_tab == ViewTab::TestSweep));
     if app.bench.running {
-        tabs_spans.push(badge_span(" RUN ", palette::CYAN));
+        spans.push(badge_span(" RUN ", palette::CYAN));
     }
 
-    tabs_spans.push(Span::raw(sep));
-    tabs_spans.push(tab_span(
-        if area.width < 84 { "[?]" } else { "[?:Help]" },
-        app.show_help,
-    ));
+    spans.push(Span::raw(sep));
+    spans.push(tab_span(lh, app.show_help));
 
-    let row2_right = if let Some(ref err) = app.telemetry_error {
-        Line::from(vec![Span::styled(
-            format!("PM err: {err}"),
-            Style::default().fg(palette::RED),
-        )])
+    let width = spans
+        .iter()
+        .map(|s| s.width() as u16)
+        .fold(0u16, u16::saturating_add);
+    (spans, width)
+}
+
+pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
+    // Pick the richest tab label tier that fits cleanly alongside the optional right status note.
+    let (row2_right_full, row2_right_short) = if let Some(ref err) = app.telemetry_error {
+        (
+            Line::from(Span::styled(
+                format!("PM err: {err}"),
+                Style::default().fg(palette::RED),
+            )),
+            Line::from(Span::styled("PM err", Style::default().fg(palette::RED))),
+        )
     } else if app.mailbox_note.is_some() {
-        Line::from(vec![Span::styled(
-            if area.width < 88 {
-                "sudo:SMU"
-            } else if compact {
-                "sudo for SMU"
-            } else {
-                "PM telemetry live · sudo for mailbox"
-            },
-            Style::default().fg(palette::YELLOW),
-        )])
+        (
+            Line::from(Span::styled(
+                "PM telemetry live · sudo for mailbox",
+                Style::default().fg(palette::YELLOW),
+            )),
+            Line::from(Span::styled(
+                "sudo:SMU",
+                Style::default().fg(palette::YELLOW),
+            )),
+        )
     } else {
-        Line::from(vec![
-            Span::styled(
-                if area.width < 88 { "#" } else { "samples #" },
-                Style::default().fg(palette::MUTED),
-            ),
-            Span::styled(
-                format!("{}", app.sample_count),
-                Style::default().fg(palette::CYAN),
-            ),
-        ])
+        (
+            Line::from(vec![
+                Span::styled("samples #", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{}", app.sample_count),
+                    Style::default().fg(palette::CYAN),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("#", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{}", app.sample_count),
+                    Style::default().fg(palette::CYAN),
+                ),
+            ]),
+        )
     };
 
-    let row2_right_w = if area.width < 68 {
-        0
-    } else if area.width < 88 {
-        9
-    } else if compact {
-        16
-    } else {
-        36
-    };
+    let full_rw = row2_right_full.width() as u16;
+    let short_rw = row2_right_short.width() as u16;
+
+    let mut chosen_tabs = None;
+    let mut chosen_right: Option<(Line<'_>, u16)> = None;
+
+    for tier in 0u8..=3 {
+        let (spans, tw) = build_tabs_spans(app, tier);
+        if tw + 2 + full_rw <= area.width {
+            chosen_tabs = Some(spans);
+            chosen_right = Some((row2_right_full, full_rw));
+            break;
+        }
+        if tw + 2 + short_rw <= area.width {
+            chosen_tabs = Some(spans);
+            chosen_right = Some((row2_right_short, short_rw));
+            break;
+        }
+        if tw <= area.width {
+            chosen_tabs = Some(spans);
+            chosen_right = None;
+            break;
+        }
+        if tier == 3 {
+            chosen_tabs = Some(spans);
+            chosen_right = None;
+        }
+    }
+
+    let tabs_spans = chosen_tabs.unwrap_or_default();
+    let row2_right_w = chosen_right.as_ref().map(|(_, w)| *w).unwrap_or(0);
     let row2_split = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -305,9 +333,9 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(Line::from(tabs_spans)).style(Style::default().bg(palette::BAR_BG)),
         row2_split[0],
     );
-    if row2_right_w > 0 {
+    if let Some((right_line, _)) = chosen_right {
         frame.render_widget(
-            Paragraph::new(row2_right)
+            Paragraph::new(right_line)
                 .alignment(Alignment::Right)
                 .style(Style::default().bg(palette::BAR_BG)),
             row2_split[1],

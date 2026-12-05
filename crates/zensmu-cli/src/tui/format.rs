@@ -194,6 +194,136 @@ pub(super) fn cpu_display_title(hw: &HardwareContext) -> String {
     hw.codename.display_name().to_string()
 }
 
+pub(super) fn compact_cpu_title(hw: &HardwareContext, max_width: usize) -> String {
+    let full = cpu_display_title(hw);
+    if full.chars().count() <= max_width {
+        return full;
+    }
+    let brand_raw = hw
+        .cpuid
+        .as_ref()
+        .map(|c| c.brand.trim())
+        .filter(|b| !b.is_empty());
+    if let Some(brand) = brand_raw {
+        if brand.chars().count() <= max_width {
+            return brand.to_string();
+        }
+        // Strip verbose suffixes like "8-Core Processor" or "w/ Radeon Graphics"
+        let shortened = brand
+            .split(" w/ ")
+            .next()
+            .unwrap_or(brand)
+            .split(" with ")
+            .next()
+            .unwrap_or(brand)
+            .trim();
+        let mut parts: Vec<&str> = shortened.split_whitespace().collect();
+        if parts
+            .last()
+            .is_some_and(|w| w.eq_ignore_ascii_case("processor"))
+        {
+            parts.pop();
+        }
+        if parts
+            .last()
+            .is_some_and(|w| w.to_ascii_lowercase().ends_with("-core"))
+        {
+            parts.pop();
+        }
+        let compact = parts.join(" ");
+        if !compact.is_empty() {
+            if compact.chars().count() <= max_width {
+                return compact;
+            }
+            if let Some(stripped) = compact.strip_prefix("AMD ") {
+                if stripped.chars().count() <= max_width {
+                    return stripped.to_string();
+                }
+            }
+            return compact;
+        }
+    }
+    hw.codename.display_name().to_string()
+}
+
+pub(super) fn estimate_wrapped_lines(text: &str, width: usize) -> usize {
+    if width == 0 {
+        return 1;
+    }
+    let mut lines = 1usize;
+    let mut col = 0usize;
+    for word in text.split_whitespace() {
+        let wlen = word.chars().count();
+        if col == 0 {
+            if wlen > width {
+                lines += wlen.saturating_sub(1) / width;
+                col = ((wlen - 1) % width) + 1;
+            } else {
+                col = wlen;
+            }
+        } else if col + 1 + wlen <= width {
+            col += 1 + wlen;
+        } else {
+            lines += 1;
+            if wlen > width {
+                lines += wlen.saturating_sub(1) / width;
+                col = ((wlen - 1) % width) + 1;
+            } else {
+                col = wlen;
+            }
+        }
+    }
+    lines
+}
+
+/// Exact wrapped line count for `Paragraph::wrap(Wrap { trim: false })` preserving
+/// explicit spacing runs (such as padded key columns in help overlays).
+pub(super) fn estimate_wrapped_lines_preserve_ws(text: &str, width: usize) -> usize {
+    if width == 0 || text.is_empty() {
+        return 1;
+    }
+    let mut lines = 1usize;
+    let mut col = 0usize;
+    let mut chars = text.chars().peekable();
+    while chars.peek().is_some() {
+        // Consume whitespace run
+        let mut ws = 0usize;
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+            ws += 1;
+        }
+        // Consume non-whitespace word
+        let mut word = 0usize;
+        while chars.peek().is_some_and(|c| !c.is_whitespace()) {
+            chars.next();
+            word += 1;
+        }
+        if word == 0 {
+            break;
+        }
+        if col == 0 {
+            let total = ws + word;
+            if total > width {
+                lines += total.saturating_sub(1) / width;
+                col = ((total - 1) % width) + 1;
+            } else {
+                col = total;
+            }
+        } else if col + ws + word <= width {
+            col += ws + word;
+        } else {
+            lines += 1;
+            if word > width {
+                lines += word.saturating_sub(1) / width;
+                col = ((word - 1) % width) + 1;
+            } else {
+                col = word;
+            }
+        }
+    }
+    lines
+}
+
 pub(super) fn styled_block<'a>(title: impl Into<Line<'a>>, accent: Color) -> Block<'a> {
     Block::default()
         .title(title)

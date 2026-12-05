@@ -185,6 +185,42 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     );
                 }
 
+                if app.co_snapshot.is_some() || app.pbo_status.is_some() {
+                    let tuned_n = app.tuned_param_count();
+                    let (stock_text, stock_fg, stock_bg, stock_stroke, stock_hover) = if tuned_n > 0
+                    {
+                        (
+                            format!("Tuned: {tuned_n}≠stock"),
+                            ACCENT_AMBER,
+                            tinted_bg(ACCENT_AMBER, PILL_ALPHA_AMBER),
+                            ACCENT_AMBER.linear_multiply(0.55),
+                            "One or more CO / Shaper / PBO parameters differ from factory stock. Click to inspect PBO & stock defaults.",
+                        )
+                    } else {
+                        (
+                            "Stock".to_string(),
+                            ACCENT_EMERALD,
+                            tinted_bg(ACCENT_EMERALD, PILL_ALPHA_EMERALD),
+                            ACCENT_EMERALD.linear_multiply(0.55),
+                            "All readable CO, Shaper, and PBO limits match CPU factory stock defaults.",
+                        )
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(stock_text).small().strong().color(stock_fg),
+                            )
+                            .fill(stock_bg)
+                            .stroke(Stroke::new(1.0_f32, stock_stroke))
+                            .corner_radius(egui::CornerRadius::same(12)),
+                        )
+                        .on_hover_text(stock_hover)
+                        .clicked()
+                    {
+                        app.select_tab(Tab::PboLimits);
+                    }
+                }
+
                 let boot_on = app.persist_status.service_enabled;
                 let (boot_text, boot_fg, boot_bg, boot_stroke, boot_hover) = if boot_on {
                     (

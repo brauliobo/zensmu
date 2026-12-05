@@ -1,12 +1,12 @@
 //! Right-hand inspector cards for Tab 4 (selected param, persistence, safety actions).
 
 use super::super::super::app::App;
-use super::super::super::format::{badge_span, styled_block};
+use super::super::super::format::{badge_span, estimate_wrapped_lines, styled_block};
 use super::super::super::palette;
 use super::super::super::types::{format_board_cap, param_unit, FlashKind, TuneSection};
 use super::format::{
-    estimate_wrapped_lines, format_live_param_display, format_stock_param_display,
-    format_tune_param_label, format_tune_value, param_base_bounds_summary,
+    format_live_param_display, format_stock_param_display, format_tune_param_label,
+    format_tune_value, param_base_bounds_summary,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};

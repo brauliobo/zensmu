@@ -15,13 +15,13 @@ Uses the maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_s
 ### Live TUI (`zensmu top`)
 
 <p align="center">
-  <img src="docs/assets/zensmu-top.gif" alt="zensmu top live TUI monitoring and interactive tuning" width="820" />
+  <img src="docs/assets/zensmu-top.gif" alt="zensmu top live TUI monitoring and interactive tuning" width="100%" />
 </p>
 
 ### Desktop GUI (`zensmu-gui`)
 
 <p align="center">
-  <img src="docs/assets/zensmu-gui.gif" alt="zensmu-gui WCAG-validated desktop cockpit" width="820" />
+  <img src="docs/assets/zensmu-gui.gif" alt="zensmu-gui WCAG-validated desktop cockpit" width="100%" />
 </p>
 
 ---
