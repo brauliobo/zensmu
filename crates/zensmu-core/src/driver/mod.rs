@@ -72,8 +72,8 @@ fn lockfile_field(key: &str) -> Option<&'static str> {
 pub fn pinned_driver_release() -> PinnedDriverRelease {
     PinnedDriverRelease {
         repo: lockfile_field("RYZEN_SMU_REPO").unwrap_or(RYZEN_SMU_GITHUB_REPO),
-        version: lockfile_field("RYZEN_SMU_VERSION").unwrap_or("0.3.0"),
-        tag: lockfile_field("RYZEN_SMU_TAG").unwrap_or("v0.3.0"),
+        version: lockfile_field("RYZEN_SMU_VERSION").unwrap_or("0.3.1"),
+        tag: lockfile_field("RYZEN_SMU_TAG").unwrap_or("v0.3.1"),
         commit: lockfile_field("RYZEN_SMU_COMMIT").unwrap_or(""),
         src_sha256: lockfile_field("RYZEN_SMU_SRC_SHA256").unwrap_or(""),
     }
