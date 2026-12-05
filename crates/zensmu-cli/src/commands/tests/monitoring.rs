@@ -1,6 +1,7 @@
 use super::super::*;
 use clap::Parser;
 use std::path::PathBuf;
+use zensmu_core::bench::autotune::{DEFAULT_AUTOTUNE_PROBE_SECS, DEFAULT_AUTOTUNE_VERIFY_SECS};
 use zensmu_core::bench::BenchWorkload;
 use zensmu_core::metrics::DEFAULT_METRICS_LISTEN;
 
@@ -426,4 +427,130 @@ fn parses_sweep_builtin_range_and_custom_command_flags() {
     // --steps conflicts with --start/--end/--step and --cmd conflicts with trailing --
     assert!(Cli::try_parse_from(["zensmu", "sweep", "--steps", "0,-10", "--end", "-20"]).is_err());
     assert!(Cli::try_parse_from(["zensmu", "sweep", "--cmd", "true", "--", "true"]).is_err());
+}
+
+#[test]
+fn parses_autotune_floor_and_durations() {
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--yes",
+        "--json",
+        "autotune",
+        "--floor",
+        "-13",
+        "--probe-duration",
+        "1500ms",
+        "--verify-duration",
+        "2m",
+        "--progress-json",
+        "--cancel-on-stdin-close",
+    ])
+    .unwrap();
+    let Command::Autotune(cmd) = cli.command else {
+        panic!("expected autotune command")
+    };
+    assert!(cli.yes);
+    assert_eq!(cmd.floor, Some(-13));
+    assert_eq!(cmd.probe_duration, Some(2));
+    assert_eq!(cmd.verify_duration, Some(120));
+    assert!(cmd.progress_json);
+    assert!(cmd.cancel_on_stdin_close);
+
+    for flag in ["--probe-duration", "--verify-duration"] {
+        assert!(Cli::try_parse_from(["zensmu", "autotune", flag, "3d"]).is_err());
+    }
+}
+
+#[test]
+fn autotune_help_shows_recovery_options_and_fresh_defaults() {
+
+    let help = Cli::try_parse_from(["zensmu", "autotune", "--help"]).unwrap_err();
+    assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+    let help = help.to_string();
+    for flag in [
+        "--floor",
+        "--probe-duration",
+        "--verify-duration",
+        "--progress-json",
+        "--resume",
+        "--recovery-status",
+        "--discard-recovery",
+    ] {
+        assert!(help.contains(flag));
+    }
+    assert!(help.contains(&format!("{}s", DEFAULT_AUTOTUNE_PROBE_SECS)));
+    assert!(help.contains(&format!("{}s", DEFAULT_AUTOTUNE_VERIFY_SECS)));
+    assert!(!help.contains("--resume-token"));
+    assert!(!help.contains("--cancel-on-stdin-close"));
+}
+
+#[test]
+fn parses_autotune_recovery_modes() {
+    let fresh = Cli::try_parse_from(["zensmu", "autotune"]).unwrap();
+    let Command::Autotune(cmd) = fresh.command else {
+        panic!("expected autotune command")
+    };
+    assert_eq!(
+        (cmd.floor, cmd.probe_duration, cmd.verify_duration),
+        (None, None, None)
+    );
+    assert!(!cmd.resume && !cmd.recovery_status && !cmd.discard_recovery);
+
+    let preview =
+        Cli::try_parse_from(["zensmu", "autotune", "--resume", "--dry-run", "--json"]).unwrap();
+    assert!(preview.dry_run && preview.json);
+    assert!(matches!(preview.command, Command::Autotune(cmd) if cmd.resume && cmd.resume_token.is_none()));
+
+    let live = Cli::try_parse_from([
+        "zensmu", "autotune", "--resume", "--resume-token", "token", "--yes",
+        "--json", "--progress-json", "--cancel-on-stdin-close",
+    ])
+    .unwrap();
+    assert!(live.yes && live.json && !live.dry_run);
+    let Command::Autotune(cmd) = live.command else {
+        panic!("expected autotune command")
+    };
+    assert!(cmd.resume && cmd.progress_json && cmd.cancel_on_stdin_close);
+    assert_eq!(cmd.resume_token.as_deref(), Some("token"));
+
+    let status = Cli::try_parse_from(["zensmu", "autotune", "--recovery-status", "--json"]).unwrap();
+    assert!(status.json);
+    assert!(matches!(status.command, Command::Autotune(cmd) if cmd.recovery_status));
+
+    let discard = Cli::try_parse_from(["zensmu", "autotune", "--discard-recovery"]).unwrap();
+    assert!(matches!(discard.command, Command::Autotune(cmd) if cmd.discard_recovery));
+}
+
+#[test]
+fn autotune_rejects_conflicting_recovery_options() {
+    use clap::error::ErrorKind;
+
+    for (first, second) in [
+        ("--recovery-status", "--resume"),
+        ("--discard-recovery", "--resume"),
+        ("--discard-recovery", "--recovery-status"),
+        ("--recovery-status", "--progress-json"),
+        ("--recovery-status", "--cancel-on-stdin-close"),
+        ("--discard-recovery", "--progress-json"),
+        ("--discard-recovery", "--cancel-on-stdin-close"),
+        ("--discard-recovery", "--dry-run"),
+    ] {
+        let err = Cli::try_parse_from(["zensmu", "autotune", first, second]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "{first} {second}");
+    }
+
+    let probe_default = DEFAULT_AUTOTUNE_PROBE_SECS.to_string();
+    let verify_default = DEFAULT_AUTOTUNE_VERIFY_SECS.to_string();
+    for (flag, value) in [
+        ("--floor", "-15"),
+        ("--probe-duration", probe_default.as_str()),
+        ("--verify-duration", verify_default.as_str()),
+    ] {
+        let err =
+            Cli::try_parse_from(["zensmu", "autotune", "--resume", flag, value]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "{flag} {value}");
+    }
+
+    let err = Cli::try_parse_from(["zensmu", "autotune", "--resume-token", "token"]).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
 }

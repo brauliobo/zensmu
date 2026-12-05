@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use zensmu_core::bench::BenchWorkload;
 use zensmu_core::metrics::DEFAULT_METRICS_LISTEN;
 use zensmu_core::recorder::RecordFormat;
+use zensmu_core::safety::bounds::parse_duration_secs;
 
 #[derive(Debug, Subcommand)]
 pub enum TelemetryAction {
@@ -259,6 +260,46 @@ pub struct SweepCommand {
     /// Custom benchmark program and arguments after `--` (alternative to --cmd)
     #[arg(last = true, value_name = "CMD")]
     pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AutotuneCommand {
+    /// Lowest CO offset for a fresh run (negative; default: CPU soft floor)
+    #[arg(long, value_name = "CO", allow_negative_numbers = true)]
+    pub floor: Option<i32>,
+
+    /// Probe duration per core (bare numbers are seconds; fresh default: 30s)
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration_secs)]
+    pub probe_duration: Option<u64>,
+
+    /// Final verification duration per core (bare numbers are seconds; fresh default: 120s)
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration_secs)]
+    pub verify_duration: Option<u64>,
+
+    /// Resume or restore a saved Auto Tune session using its saved settings; use --dry-run to preview
+    #[arg(
+        long,
+        conflicts_with_all = ["recovery_status", "discard_recovery", "floor", "probe_duration", "verify_duration"]
+    )]
+    pub resume: bool,
+
+    /// Show saved Auto Tune recovery status without accessing the driver
+    #[arg(long, conflicts_with = "discard_recovery")]
+    pub recovery_status: bool,
+
+    /// Delete the saved Auto Tune session without restoring or changing CPU offsets
+    #[arg(long, conflicts_with = "dry_run")]
+    pub discard_recovery: bool,
+
+    #[arg(long, hide = true, requires = "resume")]
+    pub resume_token: Option<String>,
+
+    /// Stream live progress as prefixed JSON lines on stderr (requires --json; incompatible with --dry-run and --quiet)
+    #[arg(long, conflicts_with_all = ["recovery_status", "discard_recovery"])]
+    pub progress_json: bool,
+
+    #[arg(long, hide = true, conflicts_with_all = ["recovery_status", "discard_recovery"])]
+    pub cancel_on_stdin_close: bool,
 }
 
 #[derive(Debug, Args)]

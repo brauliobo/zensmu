@@ -4,12 +4,12 @@
 //! verify true hardware RSP status via read-only SMN reads, and perform
 //! read-after-write verification whenever readback is supported.
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, SmuStatus};
 use crate::hw::identity::HardwareContext;
 use crate::hw::profiles::{DualOpcode, OpcodeSpec};
 use crate::safety::bounds;
 use crate::transport::SmuTransport;
-use crate::types::{Mailbox, PlannedOp, SmuArgs};
+use crate::types::{Codename, CoreInfo, Mailbox, PlannedOp, SmuArgs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -398,6 +398,17 @@ pub(crate) fn get_cpu_co(
     hw: &HardwareContext,
     health: &mut MailboxHealthCache,
 ) -> Result<Vec<CoreCoMargin>> {
+    Ok(read_cpu_co_resolved(transport, hw, health)?
+        .into_iter()
+        .map(|(core, _mask)| core)
+        .collect())
+}
+
+fn read_cpu_co_resolved(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    health: &mut MailboxHealthCache,
+) -> Result<Vec<(CoreCoMargin, u32)>> {
     let get_op = hw
         .capabilities
         .get_co_per_core
@@ -405,12 +416,190 @@ pub(crate) fn get_cpu_co(
             capability: "get_co_per_core",
             codename: hw.codename.display_name().to_string(),
         })?;
+    health.ensure_healthy(transport, hw, get_op.mailbox)?;
+    read_co_cores_resolved(transport, hw, get_op)
+}
+
+struct ResolvedCpuCore<'a> {
+    core: &'a CoreInfo,
+    mask: u32,
+    margin: i16,
+}
+
+impl ResolvedCpuCore<'_> {
+    fn into_margin(self) -> CoreCoMargin {
+        CoreCoMargin {
+            core_index: self.core.index,
+            ccd: self.core.ccd,
+            core_in_ccd: self.core.core_in_ccd,
+            linux_cpus: self.core.linux_cpus.clone(),
+            margin: self.margin,
+        }
+    }
+}
+
+const CO_SLOTS_PER_CCD: usize = 8;
+
+fn read_cpu_co_strict_resolved<'a>(
+    transport: &dyn SmuTransport,
+    hw: &'a HardwareContext,
+    health: &mut MailboxHealthCache,
+) -> Result<Vec<ResolvedCpuCore<'a>>> {
+    let unsupported = |capability| Error::UnsupportedCapability {
+        capability,
+        codename: hw.codename.display_name().to_string(),
+    };
+    let get_op = hw
+        .capabilities
+        .get_co_per_core
+        .ok_or_else(|| unsupported("get_co_per_core"))?;
+    // These encodings are established for eight-slot, single-CCX CCDs.
+    // The APU opcode carries only a slot, so it cannot distinguish CCDs.
+    let is_apu = match hw.codename {
+        Codename::Vermeer
+        | Codename::Chagall
+        | Codename::Raphael
+        | Codename::StormPeak
+        | Codename::GraniteRidge
+        | Codename::ShimadaPeak => false,
+        Codename::Cezanne | Codename::Rembrandt | Codename::Phoenix | Codename::HawkPoint => true,
+        _ => return Err(unsupported("strict CPU Curve Optimizer addressing")),
+    };
+    let topology = &hw.topology;
+    if !topology.complete
+        || topology.cores.is_empty()
+        || topology.cores.len() != topology.physical_cores
+    {
+        return Err(Error::InvalidInput(
+            "strict CPU Curve Optimizer requires complete physical core topology".into(),
+        ));
+    }
+
+    let mut ccd_slots = BTreeMap::<u32, [Option<&CoreInfo>; CO_SLOTS_PER_CCD]>::new();
+    for core in &topology.cores {
+        let (ccd, slot) = topology.strict_smu_address(core.index).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "strict CPU Curve Optimizer has no proven hardware address for core {}",
+                core.index
+            ))
+        })?;
+        // The desktop encoding has only four CCD bits; do not truncate an ID
+        // into another CCD's mask. APUs must use the only addressable CCD (0).
+        if (is_apu && ccd != 0) || ccd >= 16 || slot >= CO_SLOTS_PER_CCD as u32 {
+            return Err(Error::InvalidInput(format!(
+                "strict CPU Curve Optimizer cannot encode core {} hardware address (CCD {ccd}, slot {slot})",
+                core.index
+            )));
+        }
+        let slots = ccd_slots.entry(ccd).or_default();
+        if slots[slot as usize].replace(core).is_some() {
+            return Err(Error::InvalidInput(format!(
+                "strict CPU Curve Optimizer hardware addresses alias at CCD {ccd}, slot {slot}"
+            )));
+        }
+    }
+    if ccd_slots.len() != topology.ccd_count as usize {
+        return Err(Error::InvalidInput(
+            "strict CPU Curve Optimizer hardware addresses do not cover each CCD".into(),
+        ));
+    }
 
     health.ensure_healthy(transport, hw, get_op.mailbox)?;
+    let rsp_addr = hw.capabilities.rsp_addr(get_op.mailbox);
+    let mut resolved = Vec::with_capacity(topology.cores.len());
+    let mut unexpected_masks = Vec::new();
+    let mut missing = None;
+    for (ccd, slots) in ccd_slots {
+        for (slot, expected) in slots.into_iter().enumerate() {
+            let mask = slot_smu_mask(ccd, slot as u32, false, is_apu);
+            let response = transport.send_command(
+                get_op.mailbox,
+                get_op.opcode,
+                [mask, 0, 0, 0, 0, 0],
+                rsp_addr,
+            )?;
+            let status = response.effective_status();
+            let rejection = |status| Error::SmuRejected {
+                mailbox: get_op.mailbox.as_str(),
+                opcode: get_op.opcode,
+                status,
+            };
+            if !status.is_ok() {
+                let rejected = || rejection(format!("mask 0x{mask:08X}: {}", status.label()));
+                // Only a confirmed slot rejection is absence evidence. Mailbox
+                // busy/locked, unknown commands and unreliable reads are errors,
+                // even at a slot that Linux does not expect to be present.
+                if matches!(status, SmuStatus::Failed | SmuStatus::InvalidArgument)
+                    && response.hw_status == Some(status)
+                {
+                    if expected.is_some() {
+                        missing.get_or_insert_with(rejected);
+                    }
+                    continue;
+                }
+                return Err(rejected());
+            }
 
-    Ok(read_co_cores_resolved(transport, hw, get_op)?
+            // High bits in a desktop input mask are not a returned margin.
+            // For mask zero and APUs even the low bits can be a false-OK echo;
+            // accept the ambiguous value only with a hardware-backed status.
+            if response.args[0] == mask && (response.hw_status.is_none() || (!is_apu && mask != 0)) {
+                return Err(rejection(format!(
+                    "arg-echo anomaly: cannot verify the Curve Optimizer margin for mask 0x{mask:08X}"
+                )));
+            }
+
+            let Some(core) = expected else {
+                unexpected_masks.push(mask);
+                continue;
+            };
+            let margin = decode_psm_margin(response.args[0]);
+            validate_co_margin(hw, i32::from(margin), true)?;
+            resolved.push(ResolvedCpuCore { core, mask, margin });
+        }
+    }
+
+    // Compare sets, not just cardinality: a missing expected mask cannot
+    // be replaced by any additional slot that successfully returned a margin.
+    if let Some(error) = missing {
+        return Err(error);
+    }
+    if !unexpected_masks.is_empty() {
+        return Err(Error::InvalidInput(format!(
+            "strict CPU Curve Optimizer found {} active masks for {} physical cores; unexpected masks: {unexpected_masks:#X?}",
+            resolved.len() + unexpected_masks.len(),
+            topology.physical_cores
+        )));
+    }
+    resolved.sort_unstable_by_key(|entry| entry.core.index);
+    if resolved.windows(2).any(|pair| pair[0].core.index == pair[1].core.index) {
+        return Err(Error::InvalidInput(
+            "strict CPU Curve Optimizer topology repeats a physical core index".into(),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Read the full CPU Curve Optimizer vector using only proven physical addresses.
+///
+/// Rejects unverified topology, unexpected active slots, and unreadable required slots.
+pub fn get_cpu_co_strict(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+) -> Result<Vec<CoreCoMargin>> {
+    Ok(read_cpu_co_strict_resolved(transport, hw, &mut MailboxHealthCache::default())?
         .into_iter()
-        .map(|(core, _mask)| core)
+        .map(ResolvedCpuCore::into_margin)
+        .collect())
+}
+
+pub(crate) fn get_cpu_co_strict_vector(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+) -> Result<BTreeMap<u32, i32>> {
+    Ok(read_cpu_co_strict_resolved(transport, hw, &mut MailboxHealthCache::default())?
+        .into_iter()
+        .map(|entry| (entry.core.index, i32::from(entry.margin)))
         .collect())
 }
 
@@ -573,97 +762,165 @@ pub fn set_co_cores(
     allow_extreme: bool,
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
-    set_co_cores_inner(transport, hw, updates, allow_extreme, dry_run, false)
-}
-
-pub(crate) fn restore_co_cores(
-    transport: &dyn SmuTransport,
-    hw: &HardwareContext,
-    updates: &[(u32, i32)],
-) -> Result<()> {
-    set_co_cores_inner(transport, hw, updates, true, false, true).map(drop)
-}
-
-fn set_co_cores_inner(
-    transport: &dyn SmuTransport,
-    hw: &HardwareContext,
-    updates: &[(u32, i32)],
-    allow_extreme: bool,
-    dry_run: bool,
-    continue_on_error: bool,
-) -> Result<Vec<PlannedOp>> {
-    let op = hw
-        .capabilities
-        .set_co_per_core
-        .ok_or_else(|| Error::UnsupportedCapability {
-            capability: "set_co_per_core",
-            codename: hw.codename.display_name().to_string(),
-        })?;
-
-    let is_f17 = hw.capabilities.is_family_17h;
-    let is_apu = hw.codename.is_apu();
-
-    // Validate all inputs up front before touching hardware.
-    let mut validated_updates = Vec::with_capacity(updates.len());
-    let mut expected_final: BTreeMap<u32, i16> = BTreeMap::new();
-
-    for &(core_index, margin) in updates {
-        let core = hw
-            .topology
-            .core(core_index)
-            .ok_or_else(|| Error::OutOfBounds {
-                field: "core_index".into(),
-                value: core_index.to_string(),
-                bounds: format!("0..{}", hw.topology.physical_cores),
-            })?;
-        let validated = validate_co_margin(hw, margin, allow_extreme)?;
-        validated_updates.push((core, validated));
-        expected_final.insert(core_index, validated);
-    }
-
-    if validated_updates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // For dry-run, perform zero SMU reads/writes and use direct topology masks.
-    // For live writes, discover active physical silicon masks so harvested dies
-    // (fused-off slots) target the true hardware core masks.
-    let resolved_masks = if dry_run {
-        None
+    let mode = if dry_run {
+        CoreCoWriteMode::Preview { allow_extreme }
     } else {
-        Some(resolve_active_core_masks(transport, hw)?)
+        CoreCoWriteMode::Manual { allow_extreme }
     };
+    set_co_cores_inner(transport, hw, updates, mode)
+}
 
-    let mut planned = Vec::with_capacity(validated_updates.len());
-    for (core, validated) in validated_updates {
-        let mask = resolved_masks
-            .as_ref()
-            .and_then(|m| m.get(&core.index).copied())
-            .unwrap_or_else(|| core.smu_mask(is_f17, is_apu));
-        let arg0 = encode_per_core_arg(mask, is_apu, i32::from(validated));
+/// A complete, read-only CPU CO preflight and the writes for the changed offsets.
+///
+/// Prepare again for live use under the Auto Tune recovery owner, not during an
+/// earlier preview. After executing, independently verify the entire CPU vector.
+pub struct PreparedStrictCo<'a> {
+    writes: PlannedStrictCo<'a>,
+    current: Vec<CoreCoMargin>,
+}
 
-        planned.push(PlannedOp {
-            description: format!(
-                "Set core {} (CCD {}, local {}) Curve Optimizer margin to {validated}",
-                core.index, core.ccd, core.core_in_ccd
-            ),
-            mailbox: op.primary.mailbox,
-            opcode: op.primary.opcode,
-            args: [arg0, 0, 0, 0, 0, 0],
-            current: None,
-            target: validated.to_string(),
-            readback_unavailable: false,
-            rollback_target: Some(crate::types::RollbackTarget::CoCore(core.index)),
-        });
+impl PreparedStrictCo<'_> {
+    pub fn current(&self) -> &[CoreCoMargin] {
+        &self.current
     }
 
-    if dry_run {
-        return Ok(planned);
+    pub fn operations(&self) -> &[PlannedOp] {
+        &self.writes.operations
+    }
+
+    pub fn into_operations(self) -> Vec<PlannedOp> {
+        self.writes.operations
+    }
+
+    pub fn execute(self) -> Result<Vec<PlannedOp>> {
+        self.writes.execute(false)
+    }
+}
+
+/// Validate soft-bound updates, read the full vector, and plan the physical writes.
+/// This does not mutate CPU settings.
+pub fn prepare_co_cores_strict<'a>(
+    transport: &'a dyn SmuTransport,
+    hw: &'a HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<PreparedStrictCo<'a>> {
+    let (resolved, writes) = plan_strict_co(transport, hw, updates, StrictCoMode::Apply)?;
+    let current = resolved.into_iter().map(ResolvedCpuCore::into_margin).collect();
+    Ok(PreparedStrictCo { writes, current })
+}
+
+#[derive(Clone, Copy)]
+enum StrictCoMode {
+    Search,
+    Apply,
+    Restore,
+}
+
+struct PlannedStrictCo<'a> {
+    transport: &'a dyn SmuTransport,
+    hw: &'a HardwareContext,
+    op: DualOpcode,
+    health: MailboxHealthCache,
+    operations: Vec<PlannedOp>,
+}
+
+impl PlannedStrictCo<'_> {
+    fn execute(mut self, continue_on_error: bool) -> Result<Vec<PlannedOp>> {
+        execute_core_co_writes(
+            self.transport,
+            self.hw,
+            self.op,
+            &mut self.health,
+            &self.operations,
+            continue_on_error,
+        )?;
+        Ok(self.operations)
+    }
+}
+
+fn plan_strict_co<'a>(
+    transport: &'a dyn SmuTransport,
+    hw: &'a HardwareContext,
+    updates: &[(u32, i32)],
+    mode: StrictCoMode,
+) -> Result<(Vec<ResolvedCpuCore<'a>>, PlannedStrictCo<'a>)> {
+    let op = core_co_setter(hw)?;
+    let mut validated_updates = Vec::with_capacity(updates.len());
+    for &(core_index, margin) in updates {
+        let core = co_core(hw, core_index)?;
+        let validated = validate_co_margin(hw, margin, matches!(mode, StrictCoMode::Restore))?;
+        validated_updates.push((core, validated));
     }
 
     let mut health = MailboxHealthCache::default();
+    let resolved = read_cpu_co_strict_resolved(transport, hw, &mut health)?;
+    let mut operations = Vec::with_capacity(validated_updates.len());
+    for (core, validated) in validated_updates {
+        let entry = resolved
+            .binary_search_by_key(&core.index, |entry| entry.core.index)
+            .map(|index| &resolved[index])
+            .map_err(|_| Error::InvalidInput(format!(
+                "CPU readback did not resolve a Curve Optimizer mask for core {}", core.index
+            )))?;
+        if !matches!(mode, StrictCoMode::Search) && entry.margin == validated {
+            continue;
+        }
+        operations.push(core_co_write(
+            core, op, entry.mask, hw.codename.is_apu(), validated, Some(entry.margin),
+        ));
+    }
+    Ok((resolved, PlannedStrictCo { transport, hw, op, health, operations }))
+}
+
+fn core_co_setter(hw: &HardwareContext) -> Result<DualOpcode> {
+    hw.capabilities.set_co_per_core.ok_or_else(|| Error::UnsupportedCapability {
+        capability: "set_co_per_core",
+        codename: hw.codename.display_name().to_string(),
+    })
+}
+
+fn co_core(hw: &HardwareContext, core_index: u32) -> Result<&CoreInfo> {
+    hw.topology.core(core_index).ok_or_else(|| Error::OutOfBounds {
+        field: "core_index".into(),
+        value: core_index.to_string(),
+        bounds: format!("0..{}", hw.topology.physical_cores),
+    })
+}
+
+fn core_co_write(
+    core: &CoreInfo,
+    op: DualOpcode,
+    mask: u32,
+    is_apu: bool,
+    margin: i16,
+    current: Option<i16>,
+) -> PlannedOp {
+    let arg0 = encode_per_core_arg(mask, is_apu, i32::from(margin));
+    PlannedOp {
+        description: format!(
+            "Set core {} (CCD {}, local {}) Curve Optimizer margin to {margin}",
+            core.index, core.ccd, core.core_in_ccd
+        ),
+        mailbox: op.primary.mailbox,
+        opcode: op.primary.opcode,
+        args: [arg0, 0, 0, 0, 0, 0],
+        current: current.map(|value| value.to_string()),
+        target: margin.to_string(),
+        readback_unavailable: false,
+        rollback_target: Some(crate::types::RollbackTarget::CoCore(core.index)),
+    }
+}
+
+fn execute_core_co_writes(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    op: DualOpcode,
+    health: &mut MailboxHealthCache,
+    planned: &[PlannedOp],
+    continue_on_error: bool,
+) -> Result<()> {
     let mut write_errors = Vec::new();
-    for p in &planned {
+    for p in planned {
         if let Err(error) = health.execute_dual(transport, hw, op, p.args) {
             let error = map_oc_locked_err(transport, hw, "Curve Optimizer", error);
             if !continue_on_error {
@@ -673,16 +930,115 @@ fn set_co_cores_inner(
         }
     }
 
-    // Timed rollback verifies the complete restored state after its writes.
-    if continue_on_error {
-        return if write_errors.is_empty() {
-            Ok(planned)
-        } else {
-            Err(Error::InvalidInput(write_errors.join("; ")))
-        };
+    if !write_errors.is_empty() {
+        return Err(Error::InvalidInput(write_errors.join("; ")));
+    }
+    Ok(())
+}
+
+/// Write soft-bound autotune updates only after a complete CPU preflight.
+/// The caller independently verifies the entire CPU vector after every write.
+pub(crate) fn set_co_cores_strict(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<Vec<PlannedOp>> {
+    let (_, writes) = plan_strict_co(transport, hw, updates, StrictCoMode::Search)?;
+    writes.execute(false)
+}
+
+pub(crate) fn restore_co_cores(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<()> {
+    set_co_cores_inner(transport, hw, updates, CoreCoWriteMode::Restore).map(drop)
+}
+
+pub(crate) fn restore_co_cores_strict(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+) -> Result<()> {
+    let (_, writes) = plan_strict_co(transport, hw, updates, StrictCoMode::Restore)?;
+    writes.execute(true).map(drop)
+}
+
+#[derive(Clone, Copy)]
+enum CoreCoWriteMode {
+    Preview { allow_extreme: bool },
+    Manual { allow_extreme: bool },
+    Restore,
+}
+
+fn set_co_cores_inner(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    updates: &[(u32, i32)],
+    mode: CoreCoWriteMode,
+) -> Result<Vec<PlannedOp>> {
+    let op = core_co_setter(hw)?;
+
+    let is_f17 = hw.capabilities.is_family_17h;
+    let is_apu = hw.codename.is_apu();
+    let allow_extreme = match mode {
+        CoreCoWriteMode::Preview { allow_extreme } | CoreCoWriteMode::Manual { allow_extreme } => {
+            allow_extreme
+        }
+        CoreCoWriteMode::Restore => true,
+    };
+    let verify_manual =
+        matches!(mode, CoreCoWriteMode::Manual { .. }) && hw.capabilities.get_co_per_core.is_some();
+
+    // Validate all inputs up front before touching hardware.
+    let mut validated_updates = Vec::with_capacity(updates.len());
+    let mut expected_final: BTreeMap<u32, i16> = BTreeMap::new();
+
+    for &(core_index, margin) in updates {
+        let core = co_core(hw, core_index)?;
+        let validated = validate_co_margin(hw, margin, allow_extreme)?;
+        validated_updates.push((core, validated));
+        if verify_manual {
+            expected_final.insert(core_index, validated);
+        }
     }
 
-    if hw.capabilities.get_co_per_core.is_some() {
+    if validated_updates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut health = MailboxHealthCache::default();
+    // Dry-run needs no mailbox access; manual writes retain their legacy fallback.
+    let resolved_masks = match mode {
+        CoreCoWriteMode::Preview { .. } => None,
+        CoreCoWriteMode::Manual { .. } | CoreCoWriteMode::Restore => {
+            Some(resolve_active_core_masks(transport, hw)?)
+        }
+    };
+
+    let mut planned = Vec::with_capacity(validated_updates.len());
+    for (core, validated) in validated_updates {
+        let mask = resolved_masks
+            .as_ref()
+            .and_then(|m| m.get(&core.index).copied())
+            .unwrap_or_else(|| core.smu_mask(is_f17, is_apu));
+        planned.push(core_co_write(core, op, mask, is_apu, validated, None));
+    }
+
+    if matches!(mode, CoreCoWriteMode::Preview { .. }) {
+        return Ok(planned);
+    }
+
+    execute_core_co_writes(
+        transport,
+        hw,
+        op,
+        &mut health,
+        &planned,
+        matches!(mode, CoreCoWriteMode::Restore),
+    )?;
+
+    if verify_manual {
         match get_co(transport, hw) {
             Ok(after) => {
                 for (core_index, expected) in expected_final {

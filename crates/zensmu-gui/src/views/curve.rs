@@ -1,5 +1,7 @@
 //! Curve Optimizer tab (all-core, per-core grouped by CCD, and iGPU CO).
 
+use super::autotune::{render_autotune_card, render_autotune_without_hardware};
+use super::autotune_recovery::render_autotune_recovery_card;
 use super::bench::render_core_cycler_card;
 use super::sweep::render_undervolt_sweep_card;
 use super::theme::*;
@@ -22,9 +24,25 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
         "Curve Optimizer",
         "Adjust voltage-frequency curve margins safely. Every write runs --dry-run first and verifies readback.",
     );
+    let show_recovered_run = app.autotune.resume_config.is_some();
+    let hw = app.hw.clone();
+    if !show_recovered_run || !app.runner.is_autotune_running() {
+        render_autotune_recovery_card(app, ui);
+    }
+    if show_recovered_run {
+        if let Some(hw) = &hw {
+            render_autotune_card(app, hw, ui, ctx);
+        } else {
+            render_autotune_without_hardware(app, ui, ctx);
+        }
+        ui.add_space(12.0);
+    }
 
-    let Some(hw) = app.hw.clone() else {
+    let Some(hw) = hw else {
         render_no_hardware_placeholder(app, ui);
+        if !show_recovered_run {
+            render_autotune_without_hardware(app, ui, ctx);
+        }
         return;
     };
 
@@ -35,6 +53,10 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
             hw.codename.display_name(),
             "Zen 2 and unsupported platforms do not expose Curve Optimizer SMU opcodes.",
         );
+        if !show_recovered_run {
+            ui.add_space(12.0);
+            render_autotune_card(app, &hw, ui, ctx);
+        }
         return;
     };
 
@@ -351,4 +373,9 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
     // Automated Undervolt Sweep Card (dry-run preview + pkexec fail-fast sweep)
     ui.add_space(12.0);
     render_undervolt_sweep_card(app, &hw, ui, ctx);
+
+    if !show_recovered_run {
+        ui.add_space(12.0);
+        render_autotune_card(app, &hw, ui, ctx);
+    }
 }

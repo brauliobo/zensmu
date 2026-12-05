@@ -1,6 +1,8 @@
 //! Automated Curve Optimizer undervolt sweep (`sweep` / `undervolt-test`) handler.
 
-use super::mutation::{capture_and_store_snapshots, confirm_before_write, emit_mutation};
+use super::mutation::{
+    capture_and_store_snapshots, confirm_before_write, emit_mutation, LastStatePolicy,
+};
 use super::signal::{SignalStopBridge, INTERRUPTED};
 use super::{probe_hw, state_dir, CliOutcome};
 use crate::commands::{Cli, SweepCommand};
@@ -119,8 +121,8 @@ pub(super) fn cmd_sweep(
     }
 
     let store = SnapshotStore::new(state_dir(cli));
-    let pre_snap = capture_and_store_snapshots(cli, transport, &hw, &store)?
-        .ok_or_else(|| Error::InvalidInput("no pre-sweep snapshot available".into()))?;
+    let pre_snap =
+        capture_and_store_snapshots(cli, transport, &hw, &store, LastStatePolicy::BestEffort)?;
     let rollback = session::ConfirmationRollback::plan(&hw, &pre_snap, &planned)?;
 
     let show_progress = !cli.json && !cli.quiet && !sweep.show_cmd_output;
@@ -139,7 +141,7 @@ pub(super) fn cmd_sweep(
         );
     }
 
-    let sig_bridge = SignalStopBridge::install();
+    let sig_bridge = SignalStopBridge::install()?;
     let stop_flag = sig_bridge.stop_flag();
     let mut saw_progress = false;
     let mut last_logged_step: Option<usize> = None;

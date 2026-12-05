@@ -34,6 +34,29 @@ enum WorkerOutcome {
     ComputeError(String),
 }
 
+/// Infrastructure failure for a target without a completed result.
+#[derive(Debug)]
+pub struct BenchWorkerFailure {
+    pub core_index: u32,
+    pub logical_cpu: u32,
+    pub error: Error,
+}
+
+impl BenchWorkerFailure {
+    fn new(core_index: u32, logical_cpu: u32, operation: &str, source: std::io::Error) -> Self {
+        Self {
+            core_index,
+            logical_cpu,
+            error: Error::Io {
+                path: format!(
+                    "{operation} benchmark worker for physical core {core_index} (logical CPU {logical_cpu})"
+                ),
+                source,
+            },
+        }
+    }
+}
+
 /// Execute the Per-Core Curve Optimizer stability tester / core-cycler.
 ///
 /// Validates `config`, then iterates over `1..=config.passes` and each target
@@ -42,15 +65,66 @@ enum WorkerOutcome {
 /// `config.sample_interval_ms`, invokes `on_progress`, detects MCE/EDAC/dmesg
 /// deltas before and after the core run, and stops promptly when `stop_flag` is
 /// set or when `config.stop_on_error` triggers on a failure.
+/// Worker spawn, affinity, and panic failures return infrastructure errors, not test failures.
 pub fn run_core_cycler<F>(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
     config: &BenchConfig,
     stop_flag: &Arc<AtomicBool>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<BenchReport>
 where
     F: FnMut(&BenchProgress),
+{
+    let (report, worker_failure) =
+        run_core_cycler_with_partial_report(transport, hw, config, stop_flag, on_progress)?;
+    match worker_failure {
+        Some(failure) => Err(failure.error),
+        None => Ok(report),
+    }
+}
+
+/// Execute the core-cycler, retaining measured results if a subsequent worker fails.
+///
+/// A worker infrastructure failure is returned alongside the partial report, not
+/// counted as a measured core failure. Invalid configuration still returns `Err`.
+pub fn run_core_cycler_with_partial_report<F>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    config: &BenchConfig,
+    stop_flag: &Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<(BenchReport, Option<BenchWorkerFailure>)>
+where
+    F: FnMut(&BenchProgress),
+{
+    run_core_cycler_with_worker(
+        transport,
+        hw,
+        config,
+        stop_flag,
+        on_progress,
+        pin_current_thread_to_cpu,
+        run_workload_batch,
+    )
+}
+
+pub(super) fn run_core_cycler_with_worker<F, P, W>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    config: &BenchConfig,
+    stop_flag: &Arc<AtomicBool>,
+    mut on_progress: F,
+    pin_worker: P,
+    run_batch: W,
+) -> Result<(BenchReport, Option<BenchWorkerFailure>)>
+where
+    F: FnMut(&BenchProgress),
+    P: Fn(u32) -> Result<()> + Copy + Send + 'static,
+    W: Fn(BenchWorkload, &mut [u64], u64) -> std::result::Result<u64, String>
+        + Clone
+        + Send
+        + 'static,
 {
     let targets = validate_bench_config(config, hw)?;
     let suite_start = Instant::now();
@@ -63,13 +137,14 @@ where
     let mut cancelled = false;
     let mut aborted_on_error = false;
     let mut any_dmesg_readable = false;
+    let mut worker_failure = None;
 
     let target_duration = Duration::from_secs(config.duration_per_core_secs);
     let sample_interval = Duration::from_millis(config.sample_interval_ms);
     let poll_slice = Duration::from_millis(POLL_SLICE_MS);
     let total_cores = targets.len();
 
-    for pass in 1..=config.passes {
+    'passes: for pass in 1..=config.passes {
         if stop_flag.load(Ordering::Relaxed) {
             cancelled = true;
             break;
@@ -90,20 +165,18 @@ where
             let core_stop = Arc::new(AtomicBool::new(false));
             let iterations = Arc::new(AtomicU64::new(0));
             let worker_ready = Arc::new(AtomicBool::new(false));
-            let worker_done = Arc::new(AtomicBool::new(false));
 
             let w_core_stop = Arc::clone(&core_stop);
             let w_global_stop = Arc::clone(stop_flag);
             let w_iterations = Arc::clone(&iterations);
             let w_ready = Arc::clone(&worker_ready);
-            let w_done = Arc::clone(&worker_done);
+            let run_batch = run_batch.clone();
             let workload = config.workload;
 
-            let worker_handle = thread::Builder::new()
+            let worker_handle = match thread::Builder::new()
                 .name(format!("zensmu-bench-c{core_index}"))
                 .spawn(move || {
-                    if let Err(err) = pin_current_thread_to_cpu(logical_cpu) {
-                        w_done.store(true, Ordering::Release);
+                    if let Err(err) = pin_worker(logical_cpu) {
                         return WorkerOutcome::PinError(err);
                     }
 
@@ -120,30 +193,31 @@ where
                     while !w_core_stop.load(Ordering::Relaxed)
                         && !w_global_stop.load(Ordering::Relaxed)
                     {
-                        match run_workload_batch(workload, &mut cache_buf, batch_idx) {
+                        match run_batch(workload, &mut cache_buf, batch_idx) {
                             Ok(digest) => {
                                 black_box(digest);
                                 batch_idx = batch_idx.wrapping_add(1);
                                 w_iterations.fetch_add(1, Ordering::Relaxed);
                             }
-                            Err(msg) => {
-                                w_done.store(true, Ordering::Release);
-                                return WorkerOutcome::ComputeError(msg);
-                            }
+                            Err(msg) => return WorkerOutcome::ComputeError(msg),
                         }
                     }
 
-                    w_done.store(true, Ordering::Release);
                     WorkerOutcome::Completed
                 })
-                .map_err(|source| Error::Io {
-                    path: format!("spawn worker thread for core {core_index}"),
-                    source,
-                })?;
+            {
+                Ok(handle) => handle,
+                Err(source) => {
+                    worker_failure =
+                        Some(BenchWorkerFailure::new(core_index, logical_cpu, "spawn", source));
+                    break 'passes;
+                }
+            };
 
             let ready_poll = Duration::from_millis(WORKER_READY_POLL_MS);
+            // Thread completion, unlike a flag set by the workload, also covers unwinding.
             while !worker_ready.load(Ordering::Acquire)
-                && !worker_done.load(Ordering::Acquire)
+                && !worker_handle.is_finished()
                 && !stop_flag.load(Ordering::Relaxed)
             {
                 thread::sleep(ready_poll);
@@ -154,7 +228,7 @@ where
                 .min(sample_interval)
                 .min(target_duration);
             while core_start.elapsed() < initial_warmup
-                && !worker_done.load(Ordering::Acquire)
+                && !worker_handle.is_finished()
                 && !stop_flag.load(Ordering::Relaxed)
             {
                 let left = initial_warmup.saturating_sub(core_start.elapsed());
@@ -170,7 +244,7 @@ where
             let mut min_voltage_v: Option<f32> = None;
             let mut max_voltage_v: Option<f32> = None;
 
-            if !worker_done.load(Ordering::Acquire) {
+            if !worker_handle.is_finished() {
                 loop {
                     let latest_freq_mhz = read_cpu_freq_mhz(logical_cpu);
                     if let Some(mhz) = latest_freq_mhz {
@@ -210,7 +284,7 @@ where
                         cancelled = true;
                         break;
                     }
-                    if worker_done.load(Ordering::Acquire) {
+                    if worker_handle.is_finished() {
                         break;
                     }
                     if elapsed >= target_duration {
@@ -222,8 +296,7 @@ where
                     let sleep_start = Instant::now();
 
                     while sleep_start.elapsed() < sleep_budget {
-                        if stop_flag.load(Ordering::Relaxed) || worker_done.load(Ordering::Acquire)
-                        {
+                        if stop_flag.load(Ordering::Relaxed) || worker_handle.is_finished() {
                             break;
                         }
                         let left = sleep_budget.saturating_sub(sleep_start.elapsed());
@@ -240,15 +313,26 @@ where
             core_stop.store(true, Ordering::Release);
 
             let worker_outcome = match worker_handle.join() {
+                Ok(WorkerOutcome::PinError(err)) => {
+                    worker_failure = Some(BenchWorkerFailure::new(
+                        core_index,
+                        logical_cpu,
+                        "pin",
+                        std::io::Error::other(err),
+                    ));
+                    break 'passes;
+                }
                 Ok(outcome) => outcome,
                 Err(_) => {
-                    WorkerOutcome::ComputeError("benchmark worker thread exited abnormally".into())
+                    worker_failure = Some(BenchWorkerFailure::new(
+                        core_index,
+                        logical_cpu,
+                        "join",
+                        std::io::Error::other("benchmark worker thread panicked"),
+                    ));
+                    break 'passes;
                 }
             };
-
-            if let WorkerOutcome::PinError(err) = worker_outcome {
-                return Err(err);
-            }
 
             let duration_secs = core_start.elapsed().as_secs_f64();
             let completed_iters = iterations.load(Ordering::Relaxed);
@@ -269,7 +353,7 @@ where
 
             let (status, error) = if mce_failed {
                 let mut detail = format!(
-                    "hardware MCE detected on core {core_index} (CE +{mce_delta_corrected}, UE +{mce_delta_uncorrected}, {} new kernel log line(s))",
+                    "system-wide MCE/EDAC changes observed while testing physical core {core_index} (logical CPU {logical_cpu}): CE +{mce_delta_corrected}, UE +{mce_delta_uncorrected}, {} new kernel log line(s)",
                     new_mce_lines.len()
                 );
                 if let WorkerOutcome::ComputeError(ref compute_msg) = worker_outcome {
@@ -332,17 +416,21 @@ where
         }
     }
 
-    let passed = !cancelled && failed_cores.is_empty() && !results.is_empty();
+    let passed =
+        worker_failure.is_none() && !cancelled && failed_cores.is_empty() && !results.is_empty();
 
-    Ok(BenchReport {
-        codename: hw.codename.display_name().to_string(),
-        workload: config.workload,
-        passes_completed,
-        total_duration_secs: suite_start.elapsed().as_secs_f64(),
-        passed,
-        cancelled,
-        failed_cores,
-        dmesg_readable: any_dmesg_readable,
-        results,
-    })
+    Ok((
+        BenchReport {
+            codename: hw.codename.display_name().to_string(),
+            workload: config.workload,
+            passes_completed,
+            total_duration_secs: suite_start.elapsed().as_secs_f64(),
+            passed,
+            cancelled,
+            failed_cores,
+            dmesg_readable: any_dmesg_readable,
+            results,
+        },
+        worker_failure,
+    ))
 }

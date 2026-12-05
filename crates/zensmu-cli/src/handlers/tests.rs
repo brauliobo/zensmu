@@ -1,60 +1,145 @@
 use super::bench::parse_core_selection;
 use super::info::render_manpage_bytes;
+use super::mutation::{capture_and_store_snapshots, LastStatePolicy};
 use super::{
-    profile::cmd_profile,
+    profile::{cmd_profile, cmd_profile_with_checkpoint_store},
     tuning::{cmd_apu, cmd_pbo, cmd_shaper},
 };
 use crate::commands::{Cli, Command};
 use clap::Parser;
+use std::{fs, path::Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 use zensmu_core::error::{Error, Result, SmuStatus};
 use zensmu_core::hw::identity::detect_hardware;
 use zensmu_core::ops::pm_table::read_telemetry;
+use zensmu_core::safety::autotune_checkpoint::AutotuneCheckpointStore;
+use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::transport::mock::MockTransport;
 use zensmu_core::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
 use zensmu_core::types::{Mailbox, SmuArgs};
 
 #[test]
+fn autotune_requires_last_state_even_if_boot_baseline_can_be_saved() {
+    let state = tempfile::tempdir().unwrap();
+    let store = SnapshotStore::new(state.path().to_path_buf());
+    let last_state = store.last_state_path();
+    std::fs::create_dir(&last_state).unwrap();
+    let cli = Cli::parse_from(["zensmu", "sweep"]);
+    let transport = MockTransport::granite_ridge_9700x();
+    let hw = detect_hardware(&transport, false).unwrap();
+
+    let err = capture_and_store_snapshots(&cli, &transport, &hw, &store, LastStatePolicy::Required)
+        .unwrap_err();
+    match err {
+        Error::Io { path, .. } => assert_eq!(std::path::Path::new(&path), last_state.as_path()),
+        err => panic!("expected last-state persistence error, got {err}"),
+    }
+    let boot = store.load_boot_baseline().unwrap().unwrap();
+    let best_effort =
+        capture_and_store_snapshots(&cli, &transport, &hw, &store, LastStatePolicy::BestEffort)
+            .unwrap();
+    assert_eq!(best_effort.co_per_core, boot.co_per_core);
+
+    let history = transport.history();
+    let co_setters = [
+        hw.capabilities.set_co_per_core,
+        hw.capabilities.set_co_all_cores,
+    ];
+    for spec in co_setters
+        .into_iter()
+        .flatten()
+        .flat_map(|dual| [Some(dual.primary), dual.fallback])
+        .flatten()
+    {
+        assert!(!history
+            .iter()
+            .any(|cmd| cmd.mailbox == spec.mailbox && cmd.opcode == spec.opcode));
+    }
+}
+
+fn guarded_profile_apply_cli(dir: &Path) -> Cli {
+    let profile = dir.join("profile.toml");
+    fs::write(
+        &profile,
+        "schema = 1\n[target]\ncodename = 'granite-ridge'\n[pbo]\nppt_w = 100\n",
+    )
+    .unwrap();
+    Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--yes",
+        "--state-dir",
+        dir.join("snapshots").to_str().unwrap(),
+        "--guard-path",
+        dir.join("applying.lock").to_str().unwrap(),
+        "profile",
+        "apply",
+        profile.to_str().unwrap(),
+        "--boot-guard",
+        "--settle-secs",
+        "1",
+    ])
+    .unwrap()
+}
+
+#[test]
+fn guarded_profile_apply_rejects_an_active_autotune_before_touching_the_boot_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cli = guarded_profile_apply_cli(dir.path());
+    let Command::Profile { action } = &cli.command else {
+        panic!("expected profile command")
+    };
+    let checkpoint_store = || AutotuneCheckpointStore::new(dir.path().join("autotune"));
+    let owner = checkpoint_store();
+    let _active_autotune = owner.try_lock().unwrap();
+    let mock = MockTransport::granite_ridge_9700x();
+
+    cli.dry_run = true;
+    assert!(matches!(
+        cmd_profile_with_checkpoint_store(&cli, &mock, action, checkpoint_store).unwrap(),
+        super::CliOutcome::Success
+    ));
+
+    let guard = dir.path().join("applying.lock");
+    let sentinel = "existing boot guard";
+    fs::write(&guard, sentinel).unwrap();
+    cli.dry_run = false;
+    let Err(err) = cmd_profile_with_checkpoint_store(&cli, &mock, action, checkpoint_store) else {
+        panic!("guarded apply must yield to active Auto Tune")
+    };
+    assert!(
+        matches!(&err, Error::LockFailed { reason, .. }
+            if reason.contains("another Auto Tune or guarded profile apply is running")),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(guard).unwrap(), sentinel);
+    assert!(!dir.path().join("snapshots").exists());
+    let hw = detect_hardware(&mock, false).unwrap();
+    assert_eq!(read_telemetry(&mock, &hw).unwrap().ppt_limit_w, Some(88.0));
+}
+
+#[test]
 fn confirming_a_profile_keeps_the_boot_guard_for_the_settle_period() {
     use std::{
-        fs, process,
+        process,
         time::{Duration, Instant},
     };
 
     const CHILD: &str = "ZENSMU_TEST_CONFIRMED_BOOT_GUARD";
     if let Ok(answer) = std::env::var(CHILD) {
         let dir = tempfile::tempdir().unwrap();
-        let profile = dir.path().join("profile.toml");
         let guard = dir.path().join("applying.lock");
-        fs::write(
-            &profile,
-            "schema = 1\n[target]\ncodename = 'granite-ridge'\n[pbo]\nppt_w = 100\n",
-        )
-        .unwrap();
-        let cli = Cli::try_parse_from([
-            "zensmu",
-            "--no-cpuid-check",
-            "--yes",
-            "--state-dir",
-            dir.path().to_str().unwrap(),
-            "--guard-path",
-            guard.to_str().unwrap(),
-            "--confirm-within",
-            "5s",
-            "profile",
-            "apply",
-            profile.to_str().unwrap(),
-            "--boot-guard",
-            "--settle-secs",
-            "1",
-        ])
-        .unwrap();
+        let mut cli = guarded_profile_apply_cli(dir.path());
+        cli.confirm_within = Some("5s".into());
         let Command::Profile { action } = &cli.command else {
             panic!("expected profile command")
         };
         let mock = MockTransport::granite_ridge_9700x();
         let start = Instant::now();
-        let result = cmd_profile(&cli, &mock, action).unwrap();
+        let result = cmd_profile_with_checkpoint_store(&cli, &mock, action, || {
+            AutotuneCheckpointStore::new(dir.path().join("autotune"))
+        })
+        .unwrap();
         let expected = if answer == "y" {
             assert!(matches!(result, super::CliOutcome::Success));
             assert!(

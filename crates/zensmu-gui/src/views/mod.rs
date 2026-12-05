@@ -1,5 +1,7 @@
 //! Dark cockpit UI panels, plots, tuning controls, and confirmation modals.
 
+mod autotune;
+mod autotune_recovery;
 mod bench;
 mod chrome;
 mod curve;
@@ -12,6 +14,9 @@ mod sweep;
 mod theme;
 mod widgets;
 
+#[cfg(test)]
+pub(crate) use autotune::render_autotune_card;
+pub(crate) use autotune_recovery::render_autotune_recovery_modals;
 #[cfg(test)]
 pub(crate) use chrome::sidebar_width_bounds;
 pub use chrome::{render_banners, render_bottom_bar, render_sidebar, render_top_bar};

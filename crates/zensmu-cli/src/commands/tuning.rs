@@ -23,6 +23,13 @@ pub enum CoAction {
         igpu: Option<i32>,
     },
 
+    /// Apply and verify a complete per-core CPU Curve Optimizer recommendation
+    ApplyRecommendation {
+        /// Nonpositive margins for every physical core, each specified exactly once
+        #[arg(long = "core", required = true, allow_hyphen_values = true, value_name = "SPEC")]
+        cores: Vec<String>,
+    },
+
     /// Reset all Curve Optimizer margins (and iGPU if supported) to 0
     Reset,
 }

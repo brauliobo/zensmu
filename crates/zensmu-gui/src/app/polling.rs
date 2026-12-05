@@ -144,6 +144,18 @@ impl ZensmuApp {
         if self.bench.running {
             return;
         }
+        let blocked = if self.runner.is_autotune_running() {
+            Some("Wait for Per-core Auto Tune to finish before starting Core-Cycler.")
+        } else if self.runner.is_applying_autotune() {
+            Some("Wait for the Auto Tune recommendation to finish applying before starting Core-Cycler.")
+        } else {
+            None
+        };
+        if let Some(msg) = blocked {
+            self.bench.error = Some(msg.into());
+            self.set_toast(ToastLevel::Warning, msg);
+            return;
+        }
         let Some(hw) = self.hw.clone() else {
             let msg = "Cannot start Core-Cycler: no Ryzen SMU hardware detected.".to_string();
             self.bench.error = Some(msg.clone());

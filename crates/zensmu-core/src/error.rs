@@ -206,6 +206,12 @@ pub enum Error {
         source: Box<Error>,
         recovery: String,
     },
+
+    #[error("could not apply Curve Optimizer recommendation: {source}; CPU CO offsets may have changed")]
+    CoRecommendationApplyFailed {
+        #[source]
+        source: Box<Error>,
+    },
 }
 
 impl Error {
@@ -214,7 +220,9 @@ impl Error {
     /// privacy-safe GitHub diagnostic report helps add hardware support or fix a bug.
     pub fn suggests_report(&self) -> bool {
         match self {
-            Self::LimitApplyFailed { source, .. } => source.suggests_report(),
+            Self::LimitApplyFailed { source, .. } | Self::CoRecommendationApplyFailed { source } => {
+                source.suggests_report()
+            }
             Self::UnsupportedCpu { .. }
             | Self::UnsupportedPmTable { .. }
             | Self::IdentityMismatch { .. }
@@ -229,7 +237,9 @@ impl Error {
     /// unexpected SMU errors.
     pub fn report_hint(&self) -> Option<&'static str> {
         match self {
-            Self::LimitApplyFailed { source, .. } => source.report_hint(),
+            Self::LimitApplyFailed { source, .. } | Self::CoRecommendationApplyFailed { source } => {
+                source.report_hint()
+            }
             Self::UnsupportedCpu { .. } | Self::IdentityMismatch { .. } => Some(
                 "Help add support for this CPU by filing a privacy-safe report: zensmu report --open (or sudo zensmu report --create)",
             ),

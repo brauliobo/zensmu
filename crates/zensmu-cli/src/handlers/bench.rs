@@ -7,8 +7,9 @@ use crate::doctor::is_effective_root;
 use crate::output::{print_bench_report, print_json};
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::Ordering;
-use zensmu_core::bench::{self, BenchConfig};
+use zensmu_core::bench::{self, BenchConfig, BenchReport, BenchWorkerFailure};
 use zensmu_core::error::{Error, Result};
+use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::safety::bounds;
 use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::session;
@@ -101,12 +102,12 @@ pub(super) fn cmd_test(
         );
     }
 
-    let sig_bridge = SignalStopBridge::install();
+    let sig_bridge = SignalStopBridge::install()?;
     let stop_flag = sig_bridge.stop_flag();
     let mut saw_progress = false;
     let mut last_logged_core: Option<(u32, u32)> = None;
 
-    let report = bench::run_core_cycler(transport, &hw, &config, stop_flag, |p| {
+    let on_progress = |p: &bench::BenchProgress| {
         if INTERRUPTED.load(Ordering::SeqCst) {
             stop_flag.store(true, Ordering::Release);
         }
@@ -150,7 +151,9 @@ pub(super) fn cmd_test(
                 temp
             );
         }
-    })?;
+    };
+    let result =
+        bench::run_core_cycler_with_partial_report(transport, &hw, &config, stop_flag, on_progress);
 
     drop(sig_bridge);
 
@@ -158,6 +161,19 @@ pub(super) fn cmd_test(
         eprintln!();
     }
 
+    let emit = |report: &BenchReport, note: Option<&str>| print_test_result(cli, report, note);
+    finish_test(cli, transport, &hw, test, is_root, result?, emit)
+}
+
+fn finish_test(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    test: &TestCommand,
+    is_root: bool,
+    (report, worker_failure): (BenchReport, Option<BenchWorkerFailure>),
+    emit: impl FnOnce(&BenchReport, Option<&str>),
+) -> Result<CliOutcome> {
     let mut rollback_note: Option<String> = None;
     if test.rollback_on_fail && !report.failed_cores.is_empty() {
         if !is_root {
@@ -169,7 +185,7 @@ pub(super) fn cmd_test(
             let path = store.last_state_path();
             match store.load_last_state() {
                 Ok(Some(snap)) => {
-                    match session::apply_snapshot(transport, &hw, &snap, true, cli.dry_run) {
+                    match session::apply_snapshot(transport, hw, &snap, true, cli.dry_run) {
                         Ok(ops) => {
                             let prefix = if cli.dry_run {
                                 "[DRY-RUN] would roll back"
@@ -206,24 +222,151 @@ pub(super) fn cmd_test(
         }
     }
 
-    if cli.json {
-        print_json(&report);
-        if let Some(ref note) = rollback_note {
-            if !cli.quiet {
-                eprintln!("rollback: {note}");
-            }
-        }
-    } else {
-        print_bench_report(&report);
-        if let Some(ref note) = rollback_note {
-            println!();
-            println!("Rollback : {note}");
-        }
+    emit(&report, rollback_note.as_deref());
+    if let Some(failure) = worker_failure {
+        return Err(failure.error);
     }
 
     if report.passed {
         Ok(CliOutcome::Success)
     } else {
         Ok(CliOutcome::ExitWithCode(1))
+    }
+}
+
+fn print_test_result(cli: &Cli, report: &BenchReport, rollback_note: Option<&str>) {
+    if cli.json {
+        print_json(report);
+        if let Some(note) = rollback_note {
+            if !cli.quiet {
+                eprintln!("rollback: {note}");
+            }
+        }
+    } else {
+        print_bench_report(report);
+        if let Some(note) = rollback_note {
+            println!();
+            println!("Rollback : {note}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Command;
+    use clap::Parser;
+    use zensmu_core::bench::{BenchWorkload, CoreBenchResult, CoreBenchStatus};
+    use zensmu_core::hw::{profiles::capabilities_for, topology::CpuTopology};
+    use zensmu_core::ops::co;
+    use zensmu_core::safety::snapshot::SmuStateSnapshot;
+    use zensmu_core::transport::mock::MockTransport;
+    use zensmu_core::types::Codename;
+
+    #[test]
+    fn autotune_core_cycler_rolls_back_a_measured_failure_despite_worker_panic() {
+        for (measured_failure, rollback_enabled) in [(true, true), (false, true), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cli = Cli::parse_from(["zensmu", "test", "--continue-on-error"]);
+            cli.state_dir = Some(dir.path().to_path_buf());
+            let Command::Test(test) = &mut cli.command else {
+                panic!("expected test command");
+            };
+            test.rollback_on_fail = rollback_enabled;
+            let Command::Test(test) = &cli.command else {
+                unreachable!();
+            };
+
+            let transport = MockTransport::granite_ridge_9700x();
+            let codename = Codename::GraniteRidge;
+            let hw = HardwareContext {
+                driver: transport.read_info().unwrap(),
+                codename,
+                cpuid: None,
+                topology: CpuTopology::synthetic(1, 8, 2),
+                capabilities: capabilities_for(codename).unwrap(),
+            };
+            let mut snapshot = SmuStateSnapshot::new(codename, hw.topology.physical_cores);
+            snapshot.co_per_core = Some(vec![(0, -8)]);
+            let store = SnapshotStore::new(state_dir(&cli));
+            store.save_last_state(&snapshot).unwrap();
+            co::set_co_cores(&transport, &hw, &[(0, -20)], false, false).unwrap();
+
+            let results = measured_failure
+                .then(|| CoreBenchResult {
+                    pass: 1,
+                    core_index: 0,
+                    logical_cpu: 0,
+                    status: CoreBenchStatus::FailedCompute,
+                    duration_secs: 0.1,
+                    iterations: 1,
+                    peak_freq_mhz: None,
+                    peak_temp_c: None,
+                    peak_power_w: None,
+                    min_voltage_v: None,
+                    max_voltage_v: None,
+                    mce_delta_corrected: 0,
+                    mce_delta_uncorrected: 0,
+                    new_mce_lines: Vec::new(),
+                    error: Some("self-check failed".into()),
+                })
+                .into_iter()
+                .collect();
+            let report = BenchReport {
+                codename: codename.display_name().into(),
+                workload: BenchWorkload::Integer,
+                passes_completed: 0,
+                total_duration_secs: 0.1,
+                passed: false,
+                cancelled: false,
+                failed_cores: if measured_failure { vec![0] } else { vec![] },
+                dmesg_readable: false,
+                results,
+            };
+            let failure = BenchWorkerFailure {
+                core_index: 1,
+                logical_cpu: 2,
+                error: Error::Io {
+                    path: "join benchmark worker for physical core 1 (logical CPU 2)".into(),
+                    source: io::Error::other("benchmark worker thread panicked"),
+                },
+            };
+            let should_restore = measured_failure && rollback_enabled;
+            let mut emitted = false;
+            let result = finish_test(
+                &cli,
+                &transport,
+                &hw,
+                test,
+                true,
+                (report, Some(failure)),
+                |report, note| {
+                    emitted = true;
+                    if measured_failure {
+                        assert_eq!(report.failed_cores, [0]);
+                        assert_eq!(report.results[0].status, CoreBenchStatus::FailedCompute);
+                    } else {
+                        assert!(report.failed_cores.is_empty());
+                        assert!(report.results.is_empty());
+                    }
+                    if should_restore {
+                        let note = note.expect("rollback must be reported alongside the test");
+                        assert!(note.contains("automatically rolled back"), "{note}");
+                        assert!(note.contains(&store.last_state_path().display().to_string()));
+                    } else {
+                        assert_eq!(note, None);
+                    }
+                },
+            );
+            assert!(emitted, "partial results must be emitted before returning");
+            let Err(err) = result else {
+                panic!("a worker panic must still return an infrastructure error");
+            };
+            assert!(err.to_string().contains("benchmark worker thread panicked"));
+            assert_eq!(
+                co::get_co(&transport, &hw).unwrap().cores[0].margin,
+                if should_restore { -8 } else { -20 }
+            );
+        }
     }
 }

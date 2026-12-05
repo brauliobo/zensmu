@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zensmu_core::config::profile::Profile;
 use zensmu_core::error::{Error, Result};
+use zensmu_core::safety::autotune_checkpoint::AutotuneCheckpointStore;
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::session::{self, LimitScope};
@@ -30,6 +31,15 @@ pub(super) fn cmd_profile(
     cli: &Cli,
     transport: &dyn SmuTransport,
     action: &ProfileAction,
+) -> Result<CliOutcome> {
+    cmd_profile_with_checkpoint_store(cli, transport, action, AutotuneCheckpointStore::default)
+}
+
+pub(super) fn cmd_profile_with_checkpoint_store(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    action: &ProfileAction,
+    checkpoint_store: impl FnOnce() -> AutotuneCheckpointStore,
 ) -> Result<CliOutcome> {
     match action {
         ProfileAction::Save { path } => {
@@ -153,6 +163,14 @@ pub(super) fn cmd_profile(
             if !confirm_before_write(cli, &planned, &format!("profile apply {}", path.display()))? {
                 return Ok(CliOutcome::ExitWithCode(1));
             }
+
+            // Guarded boot/sleep applies and live Auto Tune cannot write concurrently.
+            // Keep this ownership through rollback or settle and disarm.
+            let checkpoint_store = boot_guard.then(checkpoint_store);
+            let _autotune_guard = checkpoint_store
+                .as_ref()
+                .map(AutotuneCheckpointStore::try_lock)
+                .transpose()?;
             let prepared = prepare_confirmation(transport, &hw, &planned, confirm_secs)?;
 
             // If --boot-guard is enabled, arm persistent sentinel BEFORE any SMU writes.

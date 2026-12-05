@@ -4,13 +4,18 @@ use super::{apply_profile, rollback::settled_snapshot};
 use crate::config::profile::Profile;
 use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
-use crate::ops::co::restore_co_cores;
+use crate::ops::co::{restore_co_cores, restore_co_cores_strict};
 use crate::safety::snapshot::SmuStateSnapshot;
 use crate::transport::SmuTransport;
 use crate::types::{PlannedOp, RollbackTarget};
 use std::collections::BTreeSet;
 
-pub struct ConfirmationRollback(Vec<Profile>);
+pub struct ConfirmationRollback(RollbackPlan);
+
+enum RollbackPlan {
+    Profiles(Vec<Profile>),
+    StrictCpuCo(Vec<(u32, i32)>),
+}
 
 impl ConfirmationRollback {
     pub fn plan(
@@ -18,6 +23,38 @@ impl ConfirmationRollback {
         snapshot: &SmuStateSnapshot,
         operations: &[PlannedOp],
     ) -> Result<Self> {
+        Ok(Self(RollbackPlan::Profiles(Self::plan_profiles(
+            hw, snapshot, operations,
+        )?)))
+    }
+
+    pub(crate) fn plan_strict_cpu_co(
+        hw: &HardwareContext,
+        snapshot: &SmuStateSnapshot,
+        operations: &[PlannedOp],
+    ) -> Result<Self> {
+        if operations
+            .iter()
+            .any(|op| !matches!(op.rollback_target, Some(RollbackTarget::CoCore(_))))
+        {
+            return Err(Error::InvalidInput(
+                "strict CPU Curve Optimizer rollback requires per-core targets; no changes were applied"
+                    .into(),
+            ));
+        }
+        let updates = Self::plan_profiles(hw, snapshot, operations)?
+            .into_iter()
+            .filter_map(|profile| profile.curve_optimizer)
+            .flat_map(|co| co.per_core)
+            .collect();
+        Ok(Self(RollbackPlan::StrictCpuCo(updates)))
+    }
+
+    fn plan_profiles(
+        hw: &HardwareContext,
+        snapshot: &SmuStateSnapshot,
+        operations: &[PlannedOp],
+    ) -> Result<Vec<Profile>> {
         let baseline = Profile::from_snapshot(snapshot);
         let empty = Profile {
             curve_optimizer: None,
@@ -53,14 +90,24 @@ impl ConfirmationRollback {
                 })?;
             profiles.push(recovery);
         }
-        Ok(Self(profiles))
+        Ok(profiles)
     }
 
     pub fn restore(&self, transport: &dyn SmuTransport, hw: &HardwareContext) -> Result<()> {
+        let profiles = match &self.0 {
+            RollbackPlan::Profiles(profiles) => profiles,
+            // Autotune verifies the original full CPU vector independently after this
+            // write attempt, even when one of the targeted writes fails.
+            RollbackPlan::StrictCpuCo(updates) => {
+                return restore_co_cores_strict(transport, hw, updates).map_err(|error| {
+                    Error::InvalidInput(format!("automatic rollback incomplete: {error}"))
+                });
+            }
+        };
         let before = settled_snapshot(transport, hw)?;
         let mut issues = Vec::new();
         let mut wrote = false;
-        for desired in &self.0 {
+        for desired in profiles {
             if desired.diff_against(&before).is_empty() {
                 continue;
             }
@@ -94,8 +141,7 @@ impl ConfirmationRollback {
         }
         match settled_snapshot(transport, hw) {
             Ok(current) => {
-                let unresolved = self
-                    .0
+                let unresolved = profiles
                     .iter()
                     .flat_map(|profile| profile.diff_against(&current))
                     .map(|diff| diff.field)
@@ -373,9 +419,10 @@ mod tests {
             fast_w: Some(15),
             ..crate::ops::apu::ApuSetRequest::default()
         };
-        let planned = crate::ops::apu::set_apu(&mock, &hw, &request, false, true).unwrap();
+        let planned = crate::ops::apu::set_apu(&mock, &hw, &request, false, false).unwrap();
         let rollback = ConfirmationRollback::plan(&hw, &before, &planned).unwrap();
-        assert_eq!(rollback.0[0].apu.as_ref().and_then(|a| a.fast_w), Some(8));
-        assert_eq!(rollback.0[0].pbo.as_ref().and_then(|p| p.ppt_w), None);
+        rollback.restore(&mock, &hw).unwrap();
+        let after = pm_table::read_telemetry(&mock, &hw).unwrap();
+        assert_eq!(after.ppt_limit_w, Some(8.0));
     }
 }

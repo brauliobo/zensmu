@@ -4,12 +4,15 @@ use super::signal::{install_sigint_handler, INTERRUPTED};
 use super::{state_dir, CliOutcome};
 use crate::commands::Cli;
 use crate::output::{print_json, print_mutation, print_planned_ops, MutationOutput};
+use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use zensmu_core::error::{Error, Result};
 use zensmu_core::hw::identity::HardwareContext;
+use zensmu_core::ops::co::CoreCoMargin;
 use zensmu_core::safety::snapshot::{SmuStateSnapshot, SnapshotStore};
 use zensmu_core::session::{self, ConfirmationRollback, LimitScope};
 use zensmu_core::transport::SmuTransport;
@@ -176,8 +179,13 @@ pub(super) fn snapshot_for_mutation(
         ),
         None => (session::capture_snapshot(transport, hw)?, None),
     };
-    store_snapshots(cli, &snapshot, store);
+    store_snapshots(cli, &snapshot, store, LastStatePolicy::BestEffort)?;
     Ok((snapshot, confirmation))
+}
+
+pub(super) enum LastStatePolicy {
+    BestEffort,
+    Required,
 }
 
 pub(super) fn capture_and_store_snapshots(
@@ -185,21 +193,73 @@ pub(super) fn capture_and_store_snapshots(
     transport: &dyn SmuTransport,
     hw: &HardwareContext,
     store: &SnapshotStore,
-) -> Result<Option<SmuStateSnapshot>> {
+    last_state: LastStatePolicy,
+) -> Result<SmuStateSnapshot> {
     let snap = session::capture_snapshot(transport, hw)?;
-    store_snapshots(cli, &snap, store);
-    Ok(Some(snap))
+    store_snapshots(cli, &snap, store, last_state)?;
+    Ok(snap)
 }
 
-fn store_snapshots(cli: &Cli, snap: &SmuStateSnapshot, store: &SnapshotStore) {
+pub(super) fn capture_and_store_snapshots_with_cpu_co(
+    cli: &Cli,
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    store: &SnapshotStore,
+    last_state: LastStatePolicy,
+    cpu_co: &[CoreCoMargin],
+) -> Result<SmuStateSnapshot> {
+    let snap = session::capture_snapshot_with_cpu_co(transport, hw, cpu_co);
+    store_snapshots(cli, &snap, store, last_state)?;
+    Ok(snap)
+}
+
+fn store_snapshots(
+    cli: &Cli,
+    snap: &SmuStateSnapshot,
+    store: &SnapshotStore,
+    last_state: LastStatePolicy,
+) -> Result<()> {
+    let state_dirs = store.dir().ancestors().map(|dir| {
+        if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        }
+    });
+    // In required mode, sync newly created directories and the first existing parent.
+    // Record the chain before either snapshot write can create it.
+    let required_syncs = match last_state {
+        LastStatePolicy::BestEffort => 0,
+        LastStatePolicy::Required => state_dirs.clone().take_while(|dir| !dir.exists()).count() + 1,
+    };
+
     if let Err(err) = store.ensure_boot_baseline(snap) {
         if cli.verbose > 0 && !cli.json {
             eprintln!("warning: could not persist boot-baseline snapshot: {err}");
         }
     }
-    if let Err(err) = store.save_last_state(snap) {
-        if cli.verbose > 0 && !cli.json {
-            eprintln!("warning: could not persist last-state snapshot: {err}");
+    let saved = store.save_last_state(snap);
+    match last_state {
+        LastStatePolicy::BestEffort => {
+            if let Err(err) = saved {
+                if cli.verbose > 0 && !cli.json {
+                    eprintln!("warning: could not persist last-state snapshot: {err}");
+                }
+            }
+            Ok(())
+        }
+        LastStatePolicy::Required => {
+            saved?;
+            // SnapshotStore syncs the file before rename, but its directory sync is best effort.
+            for dir in state_dirs.take(required_syncs) {
+                File::open(dir)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|source| Error::Io {
+                        path: dir.display().to_string(),
+                        source,
+                    })?;
+            }
+            Ok(())
         }
     }
 }

@@ -8,8 +8,8 @@ mod tuning;
 mod tests;
 
 pub use monitoring::{
-    ExportAction, ExportCommand, ExportServiceAction, RecordAction, RecordCommand, RecordFormatArg,
-    RecordServiceAction, SweepCommand, TelemetryAction, TestCommand,
+    AutotuneCommand, ExportAction, ExportCommand, ExportServiceAction, RecordAction, RecordCommand,
+    RecordFormatArg, RecordServiceAction, SweepCommand, TelemetryAction, TestCommand,
 };
 pub use system::{DriverAction, PersistAction, PersistCommand, ProfileAction};
 pub use tuning::{ApuAction, CoAction, PboAction, ShaperAction};
@@ -168,6 +168,9 @@ pub enum Command {
     /// Sweep all-core Curve Optimizer steps with a built-in stress test or custom command, stopping on first issue (requires root)
     #[command(visible_alias = "undervolt-test")]
     Sweep(SweepCommand),
+
+    /// Recommend per-core Curve Optimizer offsets or manage Auto Tune recovery (live runs require root)
+    Autotune(AutotuneCommand),
 
     /// Export live PM table telemetry as an unprivileged Prometheus / OpenMetrics HTTP endpoint
     Export(ExportCommand),

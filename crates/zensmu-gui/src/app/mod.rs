@@ -4,6 +4,7 @@ mod actions;
 mod helpers;
 mod polling;
 pub mod prefs;
+mod recovery;
 mod state;
 mod tuning;
 
@@ -16,14 +17,14 @@ pub use helpers::{
 };
 pub use prefs::GuiPrefs;
 pub use state::{
-    BenchUiState, DryRunModal, PersistConfirmModal, PersistConfirmTarget, ProfileEditorState,
-    RecorderUiState, ReportModalState, StatusToast, SweepUiState, Tab, TelemetrySample, ToastLevel,
-    POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN,
-    UI_ZOOM_STEP,
+    AutotuneUiState, BenchUiState, DryRunModal, PersistConfirmModal, PersistConfirmTarget,
+    ProfileEditorState, RecorderUiState, ReportModalState, StatusToast, SweepUiState, Tab,
+    TelemetrySample, ToastLevel, POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT,
+    UI_ZOOM_MAX, UI_ZOOM_MIN, UI_ZOOM_STEP,
 };
 pub use tuning::{ApuEditorState, CoEditorState, PboEditorState, ShaperEditorState};
 
-use crate::elevate::{is_running_as_root, CommandRunner};
+use crate::elevate::{is_running_as_root, AutotuneRecoveryActionKind, CliAction, CommandRunner};
 use crate::views;
 use eframe::egui;
 use helpers::default_profile_template;
@@ -41,6 +42,8 @@ use zensmu_core::ops::co::CoSnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::SystemBoardInfo;
+#[cfg(test)]
+use zensmu_core::safety::autotune_checkpoint::AutotuneCheckpointStore;
 use zensmu_core::safety::disclaimer;
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::persist::{read_persist_status, PersistPaths, PersistStatus};
@@ -91,11 +94,18 @@ pub struct ZensmuApp {
     pub apu_editor: ApuEditorState,
     pub profile_editor: ProfileEditorState,
 
-    // Unprivileged telemetry recording, Prometheus exporter, Core-Cycler & Undervolt Sweep
+    // Telemetry recording, Prometheus exporter, and Curve Optimizer test/tuning tools
     pub recorder: RecorderUiState,
     pub exporter_status: ExporterServiceStatus,
     pub bench: BenchUiState,
     pub sweep: SweepUiState,
+    pub autotune: AutotuneUiState,
+    autotune_recovery_prompt_offered: bool,
+    autotune_recovery_in_flight: Option<AutotuneRecoveryActionKind>,
+    autotune_co_readback_in_flight: bool,
+    pending_autotune_recovery_action: Option<CliAction>,
+    #[cfg(test)]
+    autotune_recovery_store: Option<AutotuneCheckpointStore>,
 
     // Unprivileged boot/resume persistence status & confirmation modal
     pub persist_status: PersistStatus,
@@ -161,6 +171,13 @@ impl ZensmuApp {
             exporter_status: read_exporter_service_status(),
             bench: BenchUiState::default(),
             sweep: SweepUiState::default(),
+            autotune: AutotuneUiState::default(),
+            autotune_recovery_prompt_offered: false,
+            autotune_recovery_in_flight: None,
+            autotune_co_readback_in_flight: false,
+            pending_autotune_recovery_action: None,
+            #[cfg(test)]
+            autotune_recovery_store: Some(AutotuneCheckpointStore::default()),
             persist_status: read_persist_status(&PersistPaths::default(), None, None),
             persist_confirm: None,
             staging_persist_path: None,
@@ -177,6 +194,7 @@ impl ZensmuApp {
         app.probe_hardware(&cc.egui_ctx);
         app.refresh_safety_files();
         app.refresh_persist_status();
+        app.refresh_autotune_recovery(true);
         app
     }
 
@@ -200,7 +218,7 @@ impl ZensmuApp {
         }
     }
 
-    /// Switch active navigation tab, refreshing safety/daemon state for Profiles & Safety.
+    /// Switch navigation tabs and refresh the selected tab's on-disk safety or recovery state.
     pub fn select_tab(&mut self, tab: Tab) {
         self.active_tab = tab;
         if tab == Tab::ProfilesSafety {
@@ -208,6 +226,9 @@ impl ZensmuApp {
             self.refresh_persist_status();
             self.refresh_record_daemon_status();
             self.refresh_exporter_daemon_status();
+        }
+        if tab == Tab::CurveOptimizer {
+            self.refresh_autotune_recovery(true);
         }
         self.save_prefs();
     }
@@ -407,6 +428,10 @@ impl ZensmuApp {
         views::render_persist_confirm_modal(self, ctx);
         views::render_disclaimer_modal(self, ctx);
         views::render_report_modal(self, ctx);
+        views::render_autotune_recovery_modals(ctx, self);
+        if let Some(action) = self.pending_autotune_recovery_action.take() {
+            self.dispatch_cli(action, ctx);
+        }
     }
 
     /// Construct a deterministic `ZensmuApp` for headless layout tests without spawning
@@ -499,6 +524,12 @@ impl ZensmuApp {
             },
             bench: BenchUiState::default(),
             sweep: SweepUiState::default(),
+            autotune: AutotuneUiState::default(),
+            autotune_recovery_prompt_offered: false,
+            autotune_recovery_in_flight: None,
+            autotune_co_readback_in_flight: false,
+            pending_autotune_recovery_action: None,
+            autotune_recovery_store: None,
             persist_status: PersistStatus {
                 active_profile_path: zensmu_core::safety::persist::DEFAULT_ACTIVE_PROFILE_PATH
                     .into(),
@@ -529,6 +560,7 @@ impl ZensmuApp {
 
 impl Drop for ZensmuApp {
     fn drop(&mut self) {
+        self.runner.stop_autotune();
         self.save_prefs();
         let _ = self.recorder.stop();
         self.telemetry_stop.store(true, Ordering::Relaxed);

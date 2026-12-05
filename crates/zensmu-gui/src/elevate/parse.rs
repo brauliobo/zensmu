@@ -1,6 +1,7 @@
 //! JSON and error output parsers for `zensmu` CLI responses.
 
 use super::protocol::{CliError, PersistActionOutput, ReportPayload, StatusPayload};
+use zensmu_core::bench::autotune::{AutotuneRecoveryPreview, AutotuneReport};
 use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::{CoSnapshot, CoreCoMargin};
@@ -432,6 +433,18 @@ pub fn parse_sweep_report(json: &str) -> Result<SweepReport, String> {
     }
     serde_json::from_value(val)
         .map_err(|e| format!("Failed to decode undervolt sweep report from zensmu: {e}"))
+}
+
+pub(super) fn parse_autotune_recovery_preview(json: &str) -> Result<AutotuneRecoveryPreview, String> {
+    serde_json::from_str(json)
+        .map_err(|e| format!("Failed to decode Auto Tune recovery preview from zensmu: {e}"))
+}
+
+/// Parse a completed, failed, or cancelled live autotune report. Unlike a CLI
+/// error response, a failed report includes both `error` and diagnostic results.
+pub(super) fn parse_autotune_report(json: &str) -> Result<AutotuneReport, String> {
+    serde_json::from_str(json)
+        .map_err(|e| format!("Failed to decode Per-core Auto Tune report from zensmu: {e}"))
 }
 
 fn extract_error_field(val: &serde_json::Value) -> Option<String> {

@@ -7,6 +7,7 @@
 //! run to catch silent computational corruption and hardware Machine Check
 //! Exceptions caused by unstable Curve Optimizer undervolts.
 
+pub mod autotune;
 mod mce;
 mod runner;
 pub mod sweep;
@@ -22,7 +23,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 pub use mce::{diff_mce_lines, extract_mce_lines, read_mce_counters, MceCounters};
-pub use runner::run_core_cycler;
+pub use runner::{run_core_cycler, run_core_cycler_with_partial_report, BenchWorkerFailure};
 
 /// Minimum allowed stress duration per core (seconds).
 pub const MIN_DURATION_PER_CORE_SECS: u64 = 1;

@@ -48,6 +48,43 @@ fn parses_co_subcommands_with_negative_values() {
 }
 
 #[test]
+fn autotune_recommendation_command_accepts_only_core_assignments() {
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "co",
+        "apply-recommendation",
+        "--core",
+        "0=-25,1=-15",
+        "--core",
+        "2..7=-10",
+        "--json",
+        "--dry-run",
+    ])
+    .unwrap();
+    assert!(cli.dry_run && cli.json);
+    let Command::Co {
+        action: CoAction::ApplyRecommendation { cores },
+    } = cli.command
+    else {
+        panic!("expected recommendation command");
+    };
+    assert_eq!(cores, ["0=-25,1=-15", "2..7=-10"]);
+
+    for flag in ["--all=-15", "--igpu=-10"] {
+        assert!(Cli::try_parse_from([
+            "zensmu",
+            "co",
+            "apply-recommendation",
+            "--core",
+            "0=-15",
+            flag,
+        ])
+        .is_err());
+    }
+    assert!(Cli::try_parse_from(["zensmu", "co", "apply-recommendation"]).is_err());
+}
+
+#[test]
 fn parses_shaper_subcommands() {
     let get = Cli::try_parse_from(["zensmu", "shaper", "get"]).unwrap();
     assert!(matches!(
