@@ -257,6 +257,11 @@ impl DebugReport {
             if let Some(line) = format_limit_value("Tctl", t.tctl_value_c, t.tctl_limit_c, "°C") {
                 let _ = writeln!(md, "  - {line}");
             }
+            for (&ccd, &temp_c) in &t.ccd_temps_c {
+                if temp_c.is_finite() {
+                    let _ = writeln!(md, "  - **Tccd{ccd}**: {temp_c:.1} °C");
+                }
+            }
             if let Some(line) = format_limit_value("STAPM", t.stapm_value_w, t.stapm_limit_w, "W") {
                 let _ = writeln!(md, "  - {line}");
             }

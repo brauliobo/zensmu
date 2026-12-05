@@ -449,6 +449,7 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
             edc_value_a: Some(20.0),
             tctl_limit_c: Some(95.0),
             tctl_value_c: Some(61.0),
+            ccd_temps_c: std::collections::BTreeMap::new(),
             stapm_limit_w: Some(25.0),
             stapm_value_w: Some(15.0),
             slow_limit_w: Some(28.0),

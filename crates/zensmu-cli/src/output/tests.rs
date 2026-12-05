@@ -25,6 +25,7 @@ fn desktop_snapshot() -> TelemetrySnapshot {
         edc_value_a: Some(38.0),
         tctl_limit_c: Some(95.0),
         tctl_value_c: Some(54.2),
+        ccd_temps_c: std::collections::BTreeMap::new(),
         stapm_limit_w: None,
         stapm_value_w: None,
         slow_limit_w: None,
@@ -57,6 +58,7 @@ fn telemetry_format_keeps_desktop_uncluttered() {
     assert!(out.contains("  TDC   :"));
     assert!(out.contains("  EDC   :"));
     assert!(out.contains("  Tctl  :"));
+    assert!(!out.contains("Tccd1"));
     for apu_label in [
         "STAPM",
         "Slow PPT",
@@ -71,6 +73,17 @@ fn telemetry_format_keeps_desktop_uncluttered() {
             "desktop output should not contain {apu_label}:\n{out}"
         );
     }
+}
+
+#[test]
+fn telemetry_format_renders_per_ccd_temps_when_present() {
+    let mut snap = desktop_snapshot();
+    snap.ccd_temps_c.insert(1, 65.2);
+    snap.ccd_temps_c.insert(2, 54.8);
+    let out = format_telemetry(&snap);
+    assert!(out.contains("  Tctl  :"));
+    assert!(out.contains("  Tccd1 : 65.2 °C"));
+    assert!(out.contains("  Tccd2 : 54.8 °C"));
 }
 
 #[test]

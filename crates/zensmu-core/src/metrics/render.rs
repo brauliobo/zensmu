@@ -189,17 +189,23 @@ pub fn render_prometheus_metrics_with_extended(
     );
 
     // Temperatures (all sensors grouped under one metric family)
+    let mut temp_sensors: Vec<(String, Option<f32>)> = vec![
+        ("tctl".to_string(), snap.tctl_value_c),
+        ("apu_skin".to_string(), snap.apu_skin_temp_value_c),
+        ("dgpu_skin".to_string(), snap.dgpu_skin_temp_value_c),
+        ("igpu".to_string(), ext_igpu_temp),
+    ];
+    for (&ccd, &temp_c) in &snap.ccd_temps_c {
+        temp_sensors.push((format!("tccd{ccd}"), Some(temp_c)));
+    }
+    let temp_sensor_refs: Vec<(&str, Option<f32>)> =
+        temp_sensors.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     push_labeled_gauge(
         &mut out,
         "zensmu_temperature_celsius",
         "Current temperature sensor reading in degrees Celsius.",
         "sensor",
-        &[
-            ("tctl", snap.tctl_value_c),
-            ("apu_skin", snap.apu_skin_temp_value_c),
-            ("dgpu_skin", snap.dgpu_skin_temp_value_c),
-            ("igpu", ext_igpu_temp),
-        ],
+        &temp_sensor_refs,
     );
     push_labeled_gauge(
         &mut out,

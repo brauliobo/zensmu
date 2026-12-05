@@ -229,6 +229,7 @@ pub(super) fn parse_csv_samples(content: &str) -> Result<Vec<RecordedSample>> {
             edc_value_a: get_opt_f32("edc_a")?,
             tctl_limit_c: get_opt_f32("tctl_limit_c")?,
             tctl_value_c: get_opt_f32("tctl_c")?,
+            ccd_temps_c: std::collections::BTreeMap::new(),
             stapm_limit_w: get_opt_f32("stapm_limit_w")?,
             stapm_value_w: get_opt_f32("stapm_w")?,
             slow_limit_w: get_opt_f32("slow_limit_w")?,

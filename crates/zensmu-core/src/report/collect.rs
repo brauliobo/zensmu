@@ -118,7 +118,10 @@ pub(super) fn collect_debug_report_inner(
                                     &raw,
                                     max_pm_size,
                                 ) {
-                                    Ok(snap) => telemetry = Some(snap),
+                                    Ok(mut snap) => {
+                                        snap.ccd_temps_c = transport.read_ccd_temps_c();
+                                        telemetry = Some(snap);
+                                    }
                                     Err(err) => telemetry_error = Some(err.to_string()),
                                 }
                             }

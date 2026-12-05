@@ -450,3 +450,25 @@ fn exporter_serves_verified_96_core_metrics_on_shimada_peak_0x00730c04() {
     assert!(!body.contains("zensmu_core_power_watts"));
     assert_no_duplicate_metric_headers(&body);
 }
+
+#[test]
+fn exporter_emits_per_ccd_temperatures_under_temperature_family() {
+    let mock = MockTransport::granite_ridge_9700x();
+    mock.set_ccd_temps_c(std::collections::BTreeMap::from([(1, 65.2), (2, 54.8)]));
+    let hw = HardwareContext {
+        driver: mock.read_info().unwrap(),
+        codename: Codename::GraniteRidge,
+        cpuid: None,
+        topology: CpuTopology::synthetic(2, 8, 2),
+        capabilities: capabilities_for(Codename::GraniteRidge).unwrap(),
+    };
+    let snap = crate::ops::pm_table::read_telemetry(&mock, &hw).unwrap();
+    assert_eq!(snap.ccd_temps_c.get(&1), Some(&65.2));
+    assert_eq!(snap.ccd_temps_c.get(&2), Some(&54.8));
+
+    let body = render_prometheus_metrics(&hw, &snap, false);
+    assert!(body.contains("zensmu_temperature_celsius{sensor=\"tctl\"} 54.2\n"));
+    assert!(body.contains("zensmu_temperature_celsius{sensor=\"tccd1\"} 65.2\n"));
+    assert!(body.contains("zensmu_temperature_celsius{sensor=\"tccd2\"} 54.8\n"));
+    assert_no_duplicate_metric_headers(&body);
+}

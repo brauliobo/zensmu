@@ -9,6 +9,7 @@ use crate::safety::map_io_err;
 use crate::transport::SmuTransport;
 use crate::types::Codename;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 mod layouts;
@@ -75,6 +76,10 @@ pub struct TelemetrySnapshot {
     pub edc_value_a: Option<f32>,
     pub tctl_limit_c: Option<f32>,
     pub tctl_value_c: Option<f32>,
+    /// Optional per-CCD temperatures in °C keyed by 1-based CCD index
+    /// (matching Linux `k10temp` `Tccd1`, `Tccd2`, ...).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ccd_temps_c: BTreeMap<u32, f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stapm_limit_w: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +283,7 @@ fn decode_pm_table_inner(
         edc_value_a,
         tctl_limit_c: read_f32_sane(raw, layout.tctl_limit_c, -40.0, 200.0),
         tctl_value_c: read_f32_sane(raw, layout.tctl_value_c, -40.0, 200.0),
+        ccd_temps_c: BTreeMap::new(),
         stapm_limit_w: read_f32_sane(raw, layout.stapm_limit_w, 0.0, 2000.0),
         stapm_value_w: read_f32_sane(raw, layout.stapm_value_w, 0.0, 2000.0),
         slow_limit_w: read_f32_sane(raw, layout.slow_limit_w, 0.0, 2000.0),
@@ -360,13 +366,14 @@ pub(crate) fn read_telemetry_with_cores(
             capability: "pm_table_version",
             codename: hw.codename.display_name().to_string(),
         })?;
-    let snapshot = decode_pm_table_inner(
+    let mut snapshot = decode_pm_table_inner(
         hw.codename,
         version,
         &raw,
         max_size,
         Some(hw.topology.physical_cores),
     )?;
+    snapshot.ccd_temps_c = transport.read_ccd_temps_c();
     let cores = if include_per_core {
         decode_core_samples(hw, version, &raw)
     } else {

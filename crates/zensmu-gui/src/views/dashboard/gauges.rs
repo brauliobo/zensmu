@@ -1,7 +1,7 @@
 //! Rolling telemetry plots, utilization gauges, and APU limit bars.
 
 use crate::views::theme::*;
-use crate::views::widgets::{card_frame, split_or_wrap_row, utilization_color};
+use crate::views::widgets::{card_frame, split_or_wrap_row, tinted_pill, utilization_color};
 use eframe::egui::{self, Color32, RichText, Ui};
 use egui_plot::{HLine, Line, Plot, PlotPoints};
 
@@ -17,6 +17,7 @@ pub(super) struct RollingPlotSpec<'a> {
     pub(super) window_secs: f64,
     pub(super) include_y: &'a [f64],
     pub(super) points: PlotPoints<'a>,
+    pub(super) sub_pills: &'a [(String, Color32)],
 }
 
 pub(super) fn render_rolling_plot_card(ui: &mut Ui, spec: RollingPlotSpec<'_>) {
@@ -39,6 +40,14 @@ pub(super) fn render_rolling_plot_card(ui: &mut Ui, spec: RollingPlotSpec<'_>) {
                 }
             },
         );
+        if !spec.sub_pills.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (text, color) in spec.sub_pills {
+                    tinted_pill(ui, text, *color, PILL_ALPHA_AMBER);
+                }
+            });
+        }
         ui.add_space(4.0);
         let mut plot = Plot::new(spec.plot_id)
             .height(185.0)

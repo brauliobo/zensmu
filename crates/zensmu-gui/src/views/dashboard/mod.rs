@@ -6,7 +6,7 @@ mod recorder;
 use crate::app::ZensmuApp;
 use crate::views::theme::*;
 use crate::views::widgets::{
-    card_frame, cta_button, render_tab_header, split_or_wrap_row, tinted_pill,
+    card_frame, cta_button, render_tab_header, split_or_wrap_row, tinted_pill, utilization_color,
     REPORT_ON_GITHUB_LABEL,
 };
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -252,6 +252,22 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
     let ppt_limit = snap.and_then(|s| s.ppt_limit_w).map(f64::from);
     let tctl_limit = snap.and_then(|s| s.tctl_limit_c).map(f64::from);
 
+    let ccd_temp_pills: Vec<(String, Color32)> = snap
+        .map(|s| {
+            let lim = s.tctl_limit_c.filter(|l| l.is_finite() && *l > 0.0);
+            s.ccd_temps_c
+                .iter()
+                .filter(|(_, &temp)| temp.is_finite())
+                .map(|(&ccd, &temp)| {
+                    let color = lim.map_or(ACCENT_AMBER, |l| {
+                        utilization_color((temp / l).clamp(0.0, 1.0), ACCENT_AMBER)
+                    });
+                    (format!("Tccd{ccd} {temp:.1} °C"), color)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let ppt_spec = RollingPlotSpec {
         plot_id: "ppt_plot",
         title: "Package Power (PPT)",
@@ -264,6 +280,7 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
         window_secs,
         include_y: &[0.0],
         points: ppt_points,
+        sub_pills: &[],
     };
     let tctl_spec = RollingPlotSpec {
         plot_id: "tctl_plot",
@@ -277,6 +294,7 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
         window_secs,
         include_y: &[20.0, 100.0],
         points: tctl_points,
+        sub_pills: &ccd_temp_pills,
     };
 
     if ui.available_width() >= 640.0 {

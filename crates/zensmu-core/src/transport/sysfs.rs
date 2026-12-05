@@ -462,6 +462,14 @@ impl SmuTransport for SysfsTransport {
         let _lock = self.acquire_lock()?;
         self.read_smn_unlocked(addr)
     }
+
+    fn read_ccd_temps_c(&self) -> std::collections::BTreeMap<u32, f32> {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            crate::hw::hwmon::read_ccd_temps_c()
+        } else {
+            std::collections::BTreeMap::new()
+        }
+    }
 }
 
 #[cfg(test)]

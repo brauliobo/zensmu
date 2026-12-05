@@ -66,6 +66,12 @@ pub trait SmuTransport: Send + Sync {
 
     /// Perform a read-only 32-bit SMN register read (4-byte write to `smn` + 4-byte read).
     fn read_smn(&self, addr: u32) -> Result<u32>;
+
+    /// Read optional per-CCD temperatures in °C keyed by 1-based CCD index
+    /// (matching Linux `k10temp` `Tccd1`, `Tccd2`, ...).
+    fn read_ccd_temps_c(&self) -> std::collections::BTreeMap<u32, f32> {
+        std::collections::BTreeMap::new()
+    }
 }
 
 #[cfg(test)]

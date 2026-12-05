@@ -29,6 +29,7 @@ pub(super) fn has_apu_telemetry(snap: Option<&TelemetrySnapshot>) -> bool {
 
 pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
     let snap = app.telemetry.as_ref();
+    let has_ccd_temps = snap.is_some_and(|s| !s.ccd_temps_c.is_empty());
     let gauge_height = if has_apu_telemetry(snap) {
         if area.height >= 28 {
             9
@@ -37,6 +38,8 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
         } else {
             6
         }
+    } else if has_ccd_temps && area.height >= 18 {
+        7
     } else if area.height >= 16 {
         6
     } else {
@@ -257,7 +260,39 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
                 is_thermal: true,
             },
         ];
-        render_gauge_column(frame, inner, 6, &specs);
+        let ccd_temps = snap.map(|s| &s.ccd_temps_c).filter(|m| !m.is_empty());
+        if let (Some(ccds), true) = (ccd_temps, inner.height >= 5) {
+            let split = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(4), Constraint::Length(1)])
+                .split(inner);
+            render_gauge_column(frame, split[0], 6, &specs);
+            let tctl_lim = snap.and_then(|s| s.tctl_limit_c);
+            let mut spans = vec![Span::styled(
+                " CCDs  ",
+                Style::default()
+                    .fg(palette::MUTED)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            for (idx, (&ccd, &temp_c)) in ccds.iter().enumerate() {
+                if idx > 0 {
+                    spans.push(Span::styled("  ", Style::default().fg(palette::MUTED)));
+                }
+                spans.push(Span::styled(
+                    format!("Tccd{ccd} "),
+                    Style::default().fg(palette::MUTED),
+                ));
+                spans.push(Span::styled(
+                    format!("{temp_c:.1}°C"),
+                    Style::default()
+                        .fg(thermal_color(Some(temp_c), tctl_lim))
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            frame.render_widget(Paragraph::new(Line::from(spans)), split[1]);
+        } else {
+            render_gauge_column(frame, inner, 6, &specs);
+        }
         return;
     }
 

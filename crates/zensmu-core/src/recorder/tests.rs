@@ -17,6 +17,7 @@ fn sample_snapshot(ppt: f32, tctl: f32) -> TelemetrySnapshot {
         edc_value_a: Some(92.25),
         tctl_limit_c: Some(95.0),
         tctl_value_c: Some(tctl),
+        ccd_temps_c: std::collections::BTreeMap::new(),
         stapm_limit_w: None,
         stapm_value_w: None,
         slow_limit_w: None,

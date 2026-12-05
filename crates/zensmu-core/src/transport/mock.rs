@@ -1,7 +1,7 @@
 use crate::error::{Result, SmuStatus};
 use crate::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
 use crate::types::{Codename, Mailbox, SmuArgs};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 /// Recorded command for test assertions.
@@ -52,6 +52,8 @@ struct MockState {
     ln2_mode: bool,
     /// PM table bytes
     pm_table: Vec<u8>,
+    /// Optional per-CCD temperatures in °C (`Tccd1`, `Tccd2`, ...)
+    ccd_temps_c: BTreeMap<u32, f32>,
     /// Optional forced rejection status for a specific opcode
     reject_opcode: HashMap<u32, SmuStatus>,
     /// When true, simulates `ryzen_smu`'s `smu.c:213` bug where `driver_status`
@@ -121,6 +123,7 @@ impl MockTransport {
                 expo_active: true,
                 ln2_mode: false,
                 pm_table,
+                ccd_temps_c: BTreeMap::new(),
                 reject_opcode: HashMap::new(),
                 simulate_driver_false_ok_bug: false,
                 history: Vec::new(),
@@ -197,6 +200,7 @@ impl MockTransport {
                 expo_active: false,
                 ln2_mode: false,
                 pm_table,
+                ccd_temps_c: BTreeMap::new(),
                 reject_opcode: HashMap::new(),
                 simulate_driver_false_ok_bug: false,
                 history: Vec::new(),
@@ -210,6 +214,10 @@ impl MockTransport {
 
     pub fn set_reject_opcode(&self, opcode: u32, status: SmuStatus) {
         self.lock_state().reject_opcode.insert(opcode, status);
+    }
+
+    pub fn set_ccd_temps_c(&self, temps: BTreeMap<u32, f32>) {
+        self.lock_state().ccd_temps_c = temps;
     }
 
     pub fn set_simulate_false_ok_bug(&self, enabled: bool) {
@@ -551,5 +559,9 @@ impl SmuTransport for MockTransport {
 
     fn read_smn(&self, _addr: u32) -> Result<u32> {
         Ok(SmuStatus::Ok as u32)
+    }
+
+    fn read_ccd_temps_c(&self) -> BTreeMap<u32, f32> {
+        self.lock_state().ccd_temps_c.clone()
     }
 }
