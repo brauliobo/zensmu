@@ -22,7 +22,6 @@ pub fn render_dkms_conf(version: &str) -> String {
         "PACKAGE_NAME=\"ryzen_smu\"\n\
          PACKAGE_VERSION=\"{version}\"\n\
          MAKE[0]=\"make TARGET=${{kernelver}}\"\n\
-         CLEAN=\"make clean\"\n\
          BUILT_MODULE_NAME[0]=\"ryzen_smu\"\n\
          DEST_MODULE_LOCATION[0]=\"/kernel/drivers/ryzen_smu\"\n\
          AUTOINSTALL=\"yes\"\n"
