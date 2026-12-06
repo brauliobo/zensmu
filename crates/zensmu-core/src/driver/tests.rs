@@ -90,6 +90,12 @@ fn temporary_parent_requires_trusted_ancestors_and_fallback() {
     let uid = unsafe { libc::geteuid() };
     fs::create_dir(&parent).unwrap();
     fs::create_dir(&fallback).unwrap();
+    // tempfile and create_dir apply the umask, and e.g. Ubuntu gives regular users umask 0002,
+    // which makes these directories group-writable and therefore untrusted. Set the modes so the
+    // test doesn't depend on the umask.
+    fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();
     symlink(fixture.path(), &link).unwrap();
     assert_eq!(
         cmd::select_temp_parent(&parent, &fallback, uid).unwrap(),
