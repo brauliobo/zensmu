@@ -2,6 +2,7 @@
 name = "zensmu-gui"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Unprivileged native Rust desktop GUI for AMD Ryzen SMU telemetry and safe tuning"

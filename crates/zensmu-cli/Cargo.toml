@@ -2,6 +2,7 @@
 name = "zensmu-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Rust CLI and live TUI for AMD Ryzen SMU control and telemetry"
