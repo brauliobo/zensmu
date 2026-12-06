@@ -83,13 +83,22 @@ fn driver_staging_directory_is_private() {
 fn temporary_parent_requires_trusted_ancestors_and_fallback() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    // tempfile and create_dir apply the umask, and e.g. Ubuntu gives regular users umask 0002,
+    // which makes these directories group-writable and therefore untrusted. Create the fixture
+    // private from the start so nobody else can touch its contents, and set the subdirectory
+    // modes so the test doesn't depend on the umask.
+    let fixture = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
     let parent = fixture.path().join("parent with spaces");
     let fallback = fixture.path().join("fallback");
     let link = fixture.path().join("link");
     let uid = unsafe { libc::geteuid() };
     fs::create_dir(&parent).unwrap();
     fs::create_dir(&fallback).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();
     symlink(fixture.path(), &link).unwrap();
     assert_eq!(
         cmd::select_temp_parent(&parent, &fallback, uid).unwrap(),
