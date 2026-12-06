@@ -2,7 +2,7 @@
 # Consumed by zensmu-core (compile-time), packaging/scripts/fetch-ryzen-smu-dkms.sh,
 # and GitHub Actions release workflows.
 RYZEN_SMU_REPO="brauliobo/ryzen_smu"
-RYZEN_SMU_VERSION="0.3.2"
-RYZEN_SMU_TAG="v0.3.2"
-RYZEN_SMU_COMMIT="6cb76fcc1e6f53ff541afca593a64989083a1f01"
-RYZEN_SMU_SRC_SHA256="d94f0792039c0d0434a0592afb565a4affc743a9b7caa7c16305fd2266845ea6"
+RYZEN_SMU_VERSION="0.3.3"
+RYZEN_SMU_TAG="v0.3.3"
+RYZEN_SMU_COMMIT="1e448f5bfdb8ea0e02b7349dc02d49218cb6bc10"
+RYZEN_SMU_SRC_SHA256="123af231f96f614e6ba74dedb60374fdf8ec806c8e9208da7873f52c90c94b8e"

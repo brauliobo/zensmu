@@ -26,18 +26,19 @@ pub struct HardwareContext {
 }
 
 /// Read x86_64 CPUID family/model/stepping and brand string.
+#[allow(unused_unsafe)] // `__cpuid` became safe in Rust 1.94; keep `unsafe` for Rust 1.93 (Ubuntu 26.04).
 pub fn read_host_cpuid() -> Option<CpuidInfo> {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::__cpuid;
-        let leaf0 = __cpuid(0);
+        let leaf0 = unsafe { __cpuid(0) };
         let mut vendor_bytes = [0u8; 12];
         vendor_bytes[0..4].copy_from_slice(&leaf0.ebx.to_le_bytes());
         vendor_bytes[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
         vendor_bytes[8..12].copy_from_slice(&leaf0.ecx.to_le_bytes());
         let vendor = String::from_utf8_lossy(&vendor_bytes).trim().to_string();
 
-        let leaf1 = __cpuid(1);
+        let leaf1 = unsafe { __cpuid(1) };
         let eax = leaf1.eax;
         let base_family = (eax >> 8) & 0xF;
         let ext_family = (eax >> 20) & 0xFF;
@@ -56,10 +57,10 @@ pub fn read_host_cpuid() -> Option<CpuidInfo> {
         let stepping = eax & 0xF;
 
         let mut brand_bytes = Vec::with_capacity(48);
-        let max_ext = __cpuid(0x8000_0000).eax;
+        let max_ext = unsafe { __cpuid(0x8000_0000) }.eax;
         if max_ext >= 0x8000_0004 {
             for leaf in 0x8000_0002..=0x8000_0004 {
-                let r = __cpuid(leaf);
+                let r = unsafe { __cpuid(leaf) };
                 brand_bytes.extend_from_slice(&r.eax.to_le_bytes());
                 brand_bytes.extend_from_slice(&r.ebx.to_le_bytes());
                 brand_bytes.extend_from_slice(&r.ecx.to_le_bytes());

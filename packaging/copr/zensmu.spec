@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           zensmu
-Version:        0.9.1
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        Rust CLI, live TUI, and unprivileged GUI for AMD Ryzen SMU control and telemetry
 
@@ -13,7 +13,7 @@ Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
 ExclusiveArch:  x86_64
 
 BuildRequires:  cargo
-BuildRequires:  rust >= 1.78
+BuildRequires:  rust >= 1.93
 BuildRequires:  pkgconfig
 BuildRequires:  libxkbcommon-devel
 BuildRequires:  wayland-devel

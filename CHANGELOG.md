@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.9.2] - 2026-12-06
+- Removed the deprecated `CLEAN="make clean"` directive from `render_dkms_conf()` so DKMS 3.4+ (e.g. Fedora 45) no longer emits deprecation warnings during driver builds (#39).
+- Declared workspace `rust-version = "1.93"` across all crates and kept `unsafe` + `#[allow(unused_unsafe)]` around `__cpuid` in `read_host_cpuid()` so distro toolchains such as Ubuntu 26.04's Rust 1.93 build cleanly while older compilers fail with a clear MSRV error (#40).
+- Set explicit `0700`/`0755` permissions on temporary test fixtures so `cargo test --workspace` passes under `umask 0002` (Ubuntu's default user umask) as well as `0022` (#41).
+- Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.3` (clean RPM DKMS upgrade unregistration and `/usr/src/ryzen_smu-<ver>` directory ownership, deprecated `CLEAN` removal, and `dh_dkms`-matching non-zero `postinst` exit on DKMS build failure; `ryzen_smu#9`, `ryzen_smu#10`, `ryzen_smu#11`).
+
 ## [v0.9.1] - 2026-12-05
 - Fixed `zensmu top` responsive layout across narrow, tiled, and wide terminals: header menu tabs now dynamically pick the richest label tier that fits without clipping `[5:Test]` or `[?:Help]`, CPU brand titles shorten cleanly without mid-word cuts, `[5:Test & Sweep]` calculates wrapped control-panel height dynamically so hint/config rows never clip, confirmation modal headers wrap dynamically, and the `?` Help overlay computes exact whitespace-preserving wrapped height with `↑/↓`/`PgUp`/`PgDn`/`Home`/`End` scrolling.
 - Brought full factory-stock parity to `zensmu-gui`: added non-elevating unprivileged startup status probing (auto-loading live CO, Curve Shaper, PBO, and fused factory stock defaults on `ryzen_smu >= 0.3.2` without prompting `pkexec`), a clickable `Stock` / `Tuned: N≠stock` status pill in the top bar, a `Stock` column (`0` / `≠0`) in Per-Core Curve Optimizer, live Stock/Tuned pills in Curve Shaper, `Stock Default / Guard` delta highlights (`+15W`, `-20°C`, `Stock: 1x`) + `Revert All to Stock` in PBO Limits.
