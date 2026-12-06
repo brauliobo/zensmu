@@ -316,13 +316,16 @@ mod tests {
         assert!(driver_has_false_ok_bug("0.1.7"));
         assert!(!driver_has_false_ok_bug("0.2.0"));
         assert!(!driver_has_false_ok_bug("0.3.0"));
+        assert!(!driver_has_false_ok_bug("0.4.0"));
         assert!(!driver_supports_large_pm_table("0.1.7"));
         assert!(driver_supports_large_pm_table("0.2.0"));
         assert!(driver_supports_large_pm_table("0.2.0.r204.g3cf6597"));
         assert!(driver_supports_large_pm_table("0.3.0"));
+        assert!(driver_supports_large_pm_table("0.4.0"));
         assert_eq!(max_safe_pm_table_size_for("0.1.7"), 4096);
         assert_eq!(max_safe_pm_table_size_for("0.2.0"), 16384);
         assert_eq!(max_safe_pm_table_size_for("0.3.0"), 16384);
+        assert_eq!(max_safe_pm_table_size_for("0.4.0"), 16384);
 
         // Cross-model mismatch within family 0x1A is rejected
         assert!(verify_codename_against_cpuid(Codename::GraniteRidge, &mk(0x1A, 0x24)).is_err());

@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.4] - 2026-12-06
+- Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS driver pin to **`v0.4.0`**:
+  - Table-driven per-codename platform descriptors (`smu_platforms.h`), fixed uninitialized `pm_table_version` logging in `smu_read_pm_table()`, and hardened `libsmu` (`_Thread_local` + `snprintf` + `O_RDONLY` fallback).
+  - Hardened legacy `/sys/kernel/ryzen_smu_drv/` compat layer (mutex-serialized `smu_args`/`*_cmd`, `-EINVAL` on invalid write lengths, and kernel `.is_visible` attribute visibility) while preserving full ABI compatibility with both older and current `zensmu` releases.
+
 ## [v0.10.3] - 2026-12-06
 - Added safe, reversible **Cyan Skillfish / AMD BC-250** (`SMU 88.6.0`, Queue 3 RSMU) tuning controls and live readbacks (#36):
   - **Thermal limit (`zensmu pbo set --tctl <40..=100>`)**: wired `set_tctl` to RSMU `0x8B` (`set_cpu_max_temperature`, hard-capped at stock `100°C`, soft ceiling `95°C`) with live unprivileged readback via RSMU `0x40` (`get_cpu_temp_max`) populating `TelemetrySnapshot.tctl_limit_c`, enabling automatic read-after-write verification, `--confirm-within` rollback, and `zensmu reset --stock` restoration to `100°C`.
