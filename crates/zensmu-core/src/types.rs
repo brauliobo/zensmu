@@ -33,6 +33,7 @@ pub enum Codename {
     StormPeak = 25,
     StrixHalo = 26,
     ShimadaPeak = 27,
+    CyanSkillfish = 28,
 }
 
 impl Codename {
@@ -66,6 +67,7 @@ impl Codename {
             25 => Some(Self::StormPeak),
             26 => Some(Self::StrixHalo),
             27 => Some(Self::ShimadaPeak),
+            28 => Some(Self::CyanSkillfish),
             _ => None,
         }
     }
@@ -100,6 +102,7 @@ impl Codename {
             Self::StormPeak => "storm-peak",
             Self::StrixHalo => "strix-halo",
             Self::ShimadaPeak => "shimada-peak",
+            Self::CyanSkillfish => "cyan-skillfish",
         }
     }
 
@@ -133,6 +136,7 @@ impl Codename {
             Self::StormPeak => "Storm Peak (Zen 4 TR)",
             Self::StrixHalo => "Strix Halo (Zen 5 APU)",
             Self::ShimadaPeak => "Shimada Peak (Zen 5 TR)",
+            Self::CyanSkillfish => "Cyan Skillfish (Zen 2 Semi-Custom APU)",
         }
     }
 
@@ -152,6 +156,7 @@ impl Codename {
                 | Self::StrixPoint
                 | Self::HawkPoint
                 | Self::StrixHalo
+                | Self::CyanSkillfish
         )
     }
 

@@ -11,13 +11,13 @@ pub use monitoring::{
     ExportAction, ExportCommand, ExportServiceAction, RecordAction, RecordCommand, RecordFormatArg,
     RecordServiceAction, SweepCommand, TelemetryAction, TestCommand,
 };
-pub use system::{DriverAction, PersistAction, PersistCommand, ProfileAction};
+pub use system::{DebugAction, DriverAction, PersistAction, PersistCommand, ProfileAction};
 pub use tuning::{ApuAction, CoAction, PboAction, ShaperAction};
 
 #[cfg(test)]
 pub use monitoring::BenchWorkloadArg;
 #[cfg(test)]
-pub use system::DriverMethodArg;
+pub use system::{DebugMailboxArg, DriverMethodArg};
 #[cfg(test)]
 pub use tuning::ApuModeArg;
 
@@ -95,6 +95,12 @@ pub enum Command {
     Driver {
         #[command(subcommand)]
         action: Option<DriverAction>,
+    },
+
+    /// Hardware bring-up and low-level SMU / SMN / DRM gpu_metrics debug utilities
+    Debug {
+        #[command(subcommand)]
+        action: Option<DebugAction>,
     },
 
     /// Generate a privacy-safe diagnostic report for GitHub issues or CPU support requests (unprivileged)

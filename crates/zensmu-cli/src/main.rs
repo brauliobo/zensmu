@@ -50,7 +50,15 @@ fn maybe_prompt_and_setup_driver(cli: &Cli) -> bool {
         || cli.quiet
         || cli.dry_run
         || cli.sysfs_path.is_some()
-        || matches!(cli.command, Command::Driver { .. })
+        || matches!(
+            cli.command,
+            Command::Driver { .. }
+                | Command::Debug {
+                    action: None
+                        | Some(commands::DebugAction::Probe { .. })
+                        | Some(commands::DebugAction::GpuMetrics { .. })
+                }
+        )
         || !io::stdin().is_terminal()
         || !io::stderr().is_terminal()
     {

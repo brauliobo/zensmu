@@ -86,6 +86,25 @@ pub fn read_host_cpuid() -> Option<CpuidInfo> {
     }
 }
 
+/// Read x86_64 CPUID `0x8000_0001` EBX[31:28] `PkgType` (matching `ryzen_smu/smu.c`).
+#[allow(unused_unsafe)] // `__cpuid` became safe in Rust 1.94; keep `unsafe` for Rust 1.93.
+pub fn read_host_cpuid_pkg_type() -> Option<u32> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::__cpuid;
+        let max_ext = unsafe { __cpuid(0x8000_0000) }.eax;
+        if max_ext >= 0x8000_0001 {
+            Some(unsafe { __cpuid(0x8000_0001) }.ebx >> 28)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        None
+    }
+}
+
 /// Verify that `codename` is consistent with CPUID `family` (and verified `model`s
 /// for finalized silicon families), guarding against spoofed/mismatched sysfs.
 pub fn verify_codename_against_cpuid(codename: Codename, cpuid: &CpuidInfo) -> Result<()> {
@@ -100,6 +119,8 @@ pub fn verify_codename_against_cpuid(codename: Codename, cpuid: &CpuidInfo) -> R
         Codename::RavenRidge2 => Some((0x17, &[0x18, 0x20])),
         Codename::Dali => Some((0x17, &[0x20])),
         Codename::CastlePeak => Some((0x17, &[0x31])),
+        // Cyan Skillfish / Oberon (AMD BC-250, semi-custom Zen 2 APU, GitHub issue #36)
+        Codename::CyanSkillfish => Some((0x17, &[0x47])),
         Codename::Renoir => Some((0x17, &[0x60])),
         Codename::Lucienne => Some((0x17, &[0x68])),
         Codename::Matisse => Some((0x17, &[0x71])),

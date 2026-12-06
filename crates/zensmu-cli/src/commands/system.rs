@@ -160,3 +160,60 @@ pub enum PersistAction {
         remove_profile: bool,
     },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DebugMailboxArg {
+    /// RSMU mailbox (rsmu_cmd)
+    Rsmu,
+    /// MP1 mailbox (mp1_smu_cmd)
+    Mp1,
+}
+
+impl From<DebugMailboxArg> for zensmu_core::types::Mailbox {
+    fn from(arg: DebugMailboxArg) -> Self {
+        match arg {
+            DebugMailboxArg::Rsmu => zensmu_core::types::Mailbox::Rsmu,
+            DebugMailboxArg::Mp1 => zensmu_core::types::Mailbox::Mp1,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DebugAction {
+    /// Strictly read-only hardware, PCI root complex, module, SMU ping, and DRM gpu_metrics probe (unprivileged)
+    Probe {
+        /// Include raw hex dumps of /sys/class/drm/card*/device/gpu_metrics
+        #[arg(long)]
+        raw_gpu_metrics: bool,
+    },
+
+    /// Read and decode /sys/class/drm/card*/device/gpu_metrics (v2.x APU metrics, unprivileged)
+    #[command(visible_alias = "gpu")]
+    GpuMetrics {
+        /// Also print raw hex dump of the gpu_metrics binary blob
+        #[arg(long)]
+        raw: bool,
+    },
+
+    /// Perform a read-only 32-bit SMN register read via ryzen_smu (requires root; never writes SMN)
+    Smn {
+        /// 32-bit SMN register address in hex (0x03B10A80) or decimal
+        #[arg(value_name = "ADDR")]
+        addr: String,
+    },
+
+    /// Send a single mutex-serialized SMU mailbox command via ryzen_smu (opcodes outside 0x01/0x02 require root and confirmation/--yes)
+    Smu {
+        /// Target SMU mailbox
+        #[arg(short = 'm', long, value_enum, default_value_t = DebugMailboxArg::Rsmu)]
+        mailbox: DebugMailboxArg,
+
+        /// SMU command opcode in hex (e.g. 0x02) or decimal
+        #[arg(short = 'o', long, value_name = "OPCODE")]
+        op: String,
+
+        /// Up to 6 optional 32-bit input arguments (repeat --arg or comma-separate, hex 0x... or decimal)
+        #[arg(short = 'a', long = "arg", value_name = "VAL", value_delimiter = ',')]
+        args: Vec<String>,
+    },
+}

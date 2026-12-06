@@ -152,6 +152,10 @@ impl DebugReport {
         };
         let _ = writeln!(md, "| CPUID | {cpuid_str} |");
 
+        if let Some(ref pci_id) = self.system.root_complex_pci_id {
+            let _ = writeln!(md, "| Root Complex PCI | `{}` |", escape_md_cell(pci_id));
+        }
+
         let codename_str = match (self.codename, &self.driver) {
             (Some(cn), Some(drv)) => format!(
                 "`{}` (id `{}`, capabilities: {})",
@@ -220,6 +224,16 @@ impl DebugReport {
             None => "unavailable".to_string(),
         };
         let _ = writeln!(md, "| PM Table | {pm_str} |");
+
+        if !self.gpu_metrics.is_empty() {
+            let summary = self
+                .gpu_metrics
+                .iter()
+                .map(|g| format!("`{}`", escape_md_cell(&g.summary_line())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(md, "| DRM `gpu_metrics` | {summary} |");
+        }
 
         if self.driver.is_some() {
             if let Some(ref err) = self.driver_error {

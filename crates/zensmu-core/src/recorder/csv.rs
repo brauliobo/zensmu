@@ -294,6 +294,7 @@ fn codename_from_slug(slug: &str) -> Codename {
         "storm-peak" => Codename::StormPeak,
         "strix-halo" => Codename::StrixHalo,
         "shimada-peak" => Codename::ShimadaPeak,
+        "cyan-skillfish" => Codename::CyanSkillfish,
         _ => Codename::Undefined,
     }
 }

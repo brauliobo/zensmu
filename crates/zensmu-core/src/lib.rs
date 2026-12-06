@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod config;
+pub mod debug;
 pub mod driver;
 pub mod error;
 pub mod fmt;

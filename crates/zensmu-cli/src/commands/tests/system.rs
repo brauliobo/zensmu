@@ -109,6 +109,54 @@ fn parses_telemetry_top_profile_rollback_reset_completions() {
         Command::Completions { shell } => assert_eq!(shell, CompletionShell::Fish),
         other => panic!("unexpected command: {other:?}"),
     }
+
+    // Debug subcommands
+    assert!(matches!(
+        Cli::try_parse_from(["zensmu", "debug"]).unwrap().command,
+        Command::Debug { action: None }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["zensmu", "debug", "probe", "--raw-gpu-metrics"])
+            .unwrap()
+            .command,
+        Command::Debug {
+            action: Some(DebugAction::Probe {
+                raw_gpu_metrics: true
+            })
+        }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["zensmu", "debug", "gpu-metrics", "--raw"])
+            .unwrap()
+            .command,
+        Command::Debug {
+            action: Some(DebugAction::GpuMetrics { raw: true })
+        }
+    ));
+    match Cli::try_parse_from(["zensmu", "debug", "smn", "0x03B10A80"])
+        .unwrap()
+        .command
+    {
+        Command::Debug {
+            action: Some(DebugAction::Smn { addr }),
+        } => assert_eq!(addr, "0x03B10A80"),
+        other => panic!("unexpected command: {other:?}"),
+    }
+    match Cli::try_parse_from([
+        "zensmu", "debug", "smu", "-m", "rsmu", "-o", "0x02", "--arg", "1,0x10",
+    ])
+    .unwrap()
+    .command
+    {
+        Command::Debug {
+            action: Some(DebugAction::Smu { mailbox, op, args }),
+        } => {
+            assert_eq!(mailbox, DebugMailboxArg::Rsmu);
+            assert_eq!(op, "0x02");
+            assert_eq!(args, vec!["1", "0x10"]);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
 }
 
 #[test]

@@ -295,4 +295,15 @@ fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
     assert!(sm.get_expo_active.is_none());
     assert!(sm.get_fused_ppt.is_none());
     assert!(sm.get_sustained_power_thm.is_none());
+
+    // Cyan Skillfish (AMD BC-250, RSMU-only experimental read-only profile, GitHub issue #36)
+    let cs = capabilities_for(Codename::CyanSkillfish).unwrap();
+    assert!(cs.is_family_17h);
+    assert_eq!(cs.rsp_addrs.rsmu_rsp, Some(0x03B1_0A80));
+    assert_eq!(cs.rsp_addrs.mp1_rsp, None);
+    assert_eq!(cs.test_message_rsmu, Some(OpcodeSpec::rsmu(0x01)));
+    assert_eq!(cs.test_message_mp1, None);
+    assert!(cs.set_co_per_core.is_none());
+    assert!(cs.set_ppt.is_none());
+    assert!(cs.set_stapm_limit.is_none());
 }

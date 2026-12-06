@@ -210,6 +210,7 @@ fn parse_report_payload_decodes_cli_wrapper_and_bare_report() {
             board_name: Some("B450M DS3H V2".into()),
             bios_version: Some("F65b".into()),
             bios_date: Some("03/22/2024".into()),
+            root_complex_pci_id: None,
         },
         cpuid: None,
         topology: None,
@@ -231,6 +232,7 @@ fn parse_report_payload_decodes_cli_wrapper_and_bare_report() {
         shaper_error: None,
         user_note: Some("Checking VRM caps".into()),
         secure_boot: None,
+        gpu_metrics: Vec::new(),
     };
 
     let expected = ReportPayload::from_report(report.clone());

@@ -30,8 +30,9 @@ pub fn collect_debug_report(transport: &dyn SmuTransport, opts: &ReportOptions) 
     let topology = CpuTopology::detect_linux().ok();
     let hwmon_reference = scan_hwmon_dir(Path::new("/sys/class/hwmon"));
     let secure_boot = Some(detect_secure_boot());
+    let gpu_metrics = crate::debug::scan_drm_gpu_metrics(Path::new("/sys/class/drm"), false);
 
-    collect_debug_report_inner(
+    let mut report = collect_debug_report_inner(
         transport,
         opts,
         system,
@@ -39,7 +40,9 @@ pub fn collect_debug_report(transport: &dyn SmuTransport, opts: &ReportOptions) 
         topology,
         hwmon_reference,
         secure_boot,
-    )
+    );
+    report.gpu_metrics = gpu_metrics;
+    report
 }
 
 pub(super) fn collect_debug_report_inner(
@@ -261,6 +264,7 @@ pub(super) fn collect_debug_report_inner(
         shaper_error,
         user_note,
         secure_boot,
+        gpu_metrics: Vec::new(),
     }
 }
 

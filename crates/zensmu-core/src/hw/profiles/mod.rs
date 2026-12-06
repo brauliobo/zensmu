@@ -200,6 +200,7 @@ pub fn capabilities_for(codename: Codename) -> Option<CpuCapabilities> {
         Codename::StrixHalo => Some(apu1_strix_halo(codename)),
         Codename::RavenRidge | Codename::RavenRidge2 | Codename::Dali => Some(apu0_base(codename)),
         Codename::Picasso => Some(apu0_picasso(codename)),
+        Codename::CyanSkillfish => Some(apu_cyan_skillfish(codename)),
         _ => None,
     }
 }
@@ -765,6 +766,67 @@ fn zen5_shimada_peak(codename: Codename) -> CpuCapabilities {
         get_fused_soc_tdc: None,
         get_sustained_power_thm: None,
 
+        set_stapm_limit: None,
+        set_stapm_time: None,
+        set_slow_limit: None,
+        set_slow_time: None,
+        set_apu_slow_limit: None,
+        set_tdc_soc: None,
+        set_edc_soc: None,
+        set_apu_skin_temp: None,
+        set_dgpu_skin_temp: None,
+        set_max_performance: None,
+        set_power_saving: None,
+    }
+}
+
+/// Semi-custom Zen 2 APU: Cyan Skillfish / Oberon (e.g. AMD BC-250, family `0x17` model `0x47`).
+///
+/// Supported experimentally by `brauliobo/ryzen_smu >= 0.3.4` (`codename_id = 28`, PCI root
+/// `1022:13e0`, RSMU `0x3B10A20`/`0x3B10A80`/`0x3B10A88`, MP1 disabled so `ryzen_smu` never
+/// collides with `amdgpu`'s `smu_v11_0_0` mailbox).
+///
+/// Read-only initial profile: zero write opcodes are enabled until firmware `88.6.0` RSMU
+/// capabilities are hardware-verified on GitHub issue #36.
+fn apu_cyan_skillfish(codename: Codename) -> CpuCapabilities {
+    CpuCapabilities {
+        codename,
+        is_family_17h: true,
+        rsp_addrs: MailboxRspAddrs {
+            rsmu_rsp: Some(0x03B1_0A80),
+            mp1_rsp: None,
+        },
+        co_bounds: None,
+        test_message_rsmu: Some(OpcodeSpec::rsmu(0x01)),
+        test_message_mp1: None,
+        get_co_per_core: None,
+        set_co_per_core: None,
+        set_co_all_cores: None,
+        get_igpu_co: None,
+        set_igpu_co: None,
+        get_curve_shaper: None,
+        set_curve_shaper: None,
+        set_ppt: None,
+        set_tdc: None,
+        set_edc: None,
+        set_tctl: None,
+        get_pbo_scalar: None,
+        set_pbo_scalar: None,
+        set_pbo_en: None,
+        get_fmax: None,
+        set_fmax: None,
+        get_is_overclockable: None,
+        get_expo_active: None,
+        get_ln2_mode: None,
+        get_perf_data: None,
+        get_fused_ppt: None,
+        get_fused_slow: None,
+        get_fused_fast: None,
+        get_fused_apu_slow: None,
+        get_fused_vdd_tdc: None,
+        get_fused_edc: None,
+        get_fused_soc_tdc: None,
+        get_sustained_power_thm: None,
         set_stapm_limit: None,
         set_stapm_time: None,
         set_slow_limit: None,

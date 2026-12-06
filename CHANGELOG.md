@@ -2,6 +2,15 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.0] - 2026-12-06
+- Added **`zensmu debug`** hardware bring-up & SMU diagnostics CLI toolset (with `--json` support):
+  - `zensmu debug probe [--raw-gpu-metrics]` (unprivileged) — inspects CPUID (`family`/`model`/`stepping`/`pkg_type`), PCI Root Complex (`0000:00:00.0`), loaded AMD/SMU/DRM modules, `ryzen_smu` state, strictly read-only `TestMessage` (`0x01`) + `GetSmuVersion` (`0x02`) checks, and `/sys/class/drm/card*/device/gpu_metrics`.
+  - `zensmu debug gpu-metrics [--raw]` (unprivileged) — decodes Linux `amdgpu` `gpu_metrics` `v2.x` APU metrics (GFX/SoC/L3/per-core temperatures, power, clocks, and throttle flags) plus optional hex dump.
+  - `zensmu debug smn <ADDR>` (root, read-only) — safe 32-bit SMN register read via `ryzen_smu`.
+  - `zensmu debug smu -m <rsmu|mp1> -o <OPCODE> [--arg ...]` (supports `--dry-run`, interactive/`--yes` confirmation guardrail outside universal read-only opcodes `0x01`/`0x02`) — mutex-serialized single SMU mailbox transaction via `ryzen_smu`.
+- Added experimental read-only support for **Cyan Skillfish / Oberon** (AMD BC-250, family `0x17` model `0x47`, PCI `1022:13e0`, `codename_id = 28`, RSMU-only with MP1 disabled so it never collides with `amdgpu`, #36) and updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.4`.
+- Enriched `zensmu report` to automatically include the privacy-safe Root Complex PCI vendor:device ID and `amdgpu` `gpu_metrics` summary when present.
+
 ## [v0.9.2] - 2026-12-06
 - Removed the deprecated `CLEAN="make clean"` directive from `render_dkms_conf()` so DKMS 3.4+ (e.g. Fedora 45) no longer emits deprecation warnings during driver builds (#39).
 - Declared workspace `rust-version = "1.93"` across all crates and kept `unsafe` + `#[allow(unused_unsafe)]` around `__cpuid` in `read_host_cpuid()` so distro toolchains such as Ubuntu 26.04's Rust 1.93 build cleanly while older compilers fail with a clear MSRV error (#40).

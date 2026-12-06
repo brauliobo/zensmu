@@ -61,6 +61,7 @@ fn mock_system_info() -> SystemBoardInfo {
         board_name: Some("B650M-HDV/M.2".into()),
         bios_version: Some("3.10".into()),
         bios_date: Some("10/24/2024".into()),
+        root_complex_pci_id: Some("1022:14d8".into()),
     }
 }
 

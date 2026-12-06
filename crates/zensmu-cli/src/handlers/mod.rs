@@ -1,6 +1,7 @@
 //! CLI subcommand dispatch and shared execution context helpers.
 
 mod bench;
+mod debug;
 mod info;
 mod monitoring;
 mod mutation;
@@ -80,6 +81,7 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         Command::Manpage => info::cmd_manpage(),
         Command::Doctor => info::cmd_doctor(cli, &transport),
         Command::Driver { action } => info::cmd_driver(cli, action.as_ref()),
+        Command::Debug { action } => debug::cmd_debug(cli, &transport, action.as_ref()),
         Command::Report {
             note,
             raw_pm_table,

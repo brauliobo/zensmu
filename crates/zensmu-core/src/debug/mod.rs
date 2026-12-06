@@ -1,0 +1,19 @@
+//! Hardware & SMU debugging primitives: unprivileged system/PCI/DRM probes,
+//! `amdgpu` `gpu_metrics` (`v2.x`) decoding, read-only SMN register reads,
+//! and explicit single-shot SMU mailbox transactions.
+
+pub mod gpu_metrics;
+pub mod probe;
+
+#[cfg(test)]
+mod tests;
+
+pub use gpu_metrics::{
+    parse_gpu_metrics_bytes, scan_drm_gpu_metrics, GpuMetricsHeader, GpuMetricsSnapshot,
+    GpuMetricsV2Decoded,
+};
+pub use probe::{
+    collect_system_debug_probe, detect_root_complex_pci, execute_debug_smn_read, execute_debug_smu,
+    is_readonly_debug_opcode, parse_u32_auto, LoadedModuleSummary, PciDeviceSummary, SmnReadResult,
+    SmuProbeOutcome, SmuRawCallResult, SystemDebugProbe,
+};

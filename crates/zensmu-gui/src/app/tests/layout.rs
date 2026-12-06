@@ -895,6 +895,7 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
                 shaper_error: None,
                 user_note: None,
                 secure_boot: None,
+                gpu_metrics: Vec::new(),
             }));
             let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
             let close = find_text(&texts, "Close");

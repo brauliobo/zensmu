@@ -56,6 +56,10 @@ impl SmuStatus {
         matches!(self, Self::Ok)
     }
 
+    pub fn raw_code(self) -> u32 {
+        self as u32
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Ok => "OK",

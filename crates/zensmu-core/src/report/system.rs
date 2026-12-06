@@ -14,6 +14,9 @@ pub struct SystemBoardInfo {
     pub board_name: Option<String>,
     pub bios_version: Option<String>,
     pub bios_date: Option<String>,
+    /// Privacy-safe PCI vendor:device ID of the host root complex (`0000:00:00.0`, e.g. `1022:13e0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_complex_pci_id: Option<String>,
 }
 
 impl SystemBoardInfo {
@@ -28,6 +31,8 @@ impl SystemBoardInfo {
             board_name: read_trimmed_file(Path::new("/sys/devices/virtual/dmi/id/board_name")),
             bios_version: read_trimmed_file(Path::new("/sys/devices/virtual/dmi/id/bios_version")),
             bios_date: read_trimmed_file(Path::new("/sys/devices/virtual/dmi/id/bios_date")),
+            root_complex_pci_id: crate::debug::detect_root_complex_pci()
+                .map(|p| p.vendor_device_id()),
         }
     }
 
