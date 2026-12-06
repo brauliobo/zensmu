@@ -323,6 +323,21 @@ pub(crate) fn read_telemetry_with_cores(
     include_per_core: bool,
 ) -> Result<(TelemetrySnapshot, Vec<CoreMetricsSample>)> {
     if !hw.driver.has_pm_table {
+        if hw.codename == Codename::CyanSkillfish {
+            if let Some(apu) = transport.read_amdgpu_apu_telemetry() {
+                let ccd_hwmon = if hw.topology.ccd_count > 1 {
+                    transport.read_ccd_temps_c()
+                } else {
+                    BTreeMap::new()
+                };
+                return Ok(decode_cyan_skillfish_telemetry(
+                    &apu,
+                    hw.topology.ccd_count,
+                    ccd_hwmon,
+                    include_per_core,
+                ));
+            }
+        }
         return Err(Error::UnsupportedCapability {
             capability: "pm_table",
             codename: hw.codename.display_name().to_string(),
@@ -389,6 +404,147 @@ pub(crate) fn read_telemetry_with_cores(
         Vec::new()
     };
     Ok((snapshot, cores))
+}
+
+/// Build a [`TelemetrySnapshot`] (and optional per-core [`CoreMetricsSample`]s) for
+/// Cyan Skillfish / AMD BC-250 from unprivileged `amdgpu` `gpu_metrics v2.2` + `hwmon`.
+///
+/// Prefers `amdgpu` hwmon `PPT` (in µW) over `gpu_metrics_v2_2.average_socket_power`
+/// (`u16` mW, which wraps above 65.535 W on unlocked 8-core parts under load).
+pub fn decode_cyan_skillfish_telemetry(
+    apu: &crate::hw::hwmon::AmdgpuApuTelemetry,
+    ccd_count: u32,
+    ccd_hwmon: BTreeMap<u32, f32>,
+    include_per_core: bool,
+) -> (TelemetrySnapshot, Vec<CoreMetricsSample>) {
+    let v2 = apu.gpu_metrics.as_ref().and_then(|s| s.v2.as_ref());
+    let (table_version, table_size) = match apu.gpu_metrics.as_ref() {
+        Some(s) => (
+            ((s.header.format_revision as u32) << 16) | (s.header.content_revision as u32),
+            s.byte_len,
+        ),
+        None => (0, 0),
+    };
+
+    let ppt_value_w = apu.amdgpu_ppt_w.or_else(|| {
+        v2.and_then(|m| m.average_socket_power_mw)
+            .map(|mw| mw as f32 / 1000.0)
+    });
+    let tctl_value_c = apu
+        .k10temp_tctl_c
+        .or_else(|| v2.and_then(|m| m.temperature_soc_c));
+
+    let mut ccd_temps_c = if ccd_count > 1 && ccd_hwmon.len() > 1 {
+        ccd_hwmon
+    } else {
+        BTreeMap::new()
+    };
+    if ccd_count > 1 && ccd_temps_c.is_empty() {
+        if let Some(m) = v2 {
+            let l3_temps: BTreeMap<u32, f32> = m
+                .temperature_l3_c
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| t.map(|val| (i as u32 + 1, val)))
+                .collect();
+            if l3_temps.len() > 1 {
+                ccd_temps_c = l3_temps;
+            }
+        }
+    }
+
+    let fclk_mhz = v2
+        .and_then(|m| m.current_fclk_mhz.or(m.average_fclk_mhz))
+        .filter(|&c| c > 0)
+        .map(f32::from);
+    let uclk_mhz = v2
+        .and_then(|m| m.current_uclk_mhz.or(m.average_uclk_mhz))
+        .filter(|&c| c > 0)
+        .map(f32::from);
+    // In Linux `cyan_skillfish_ppt.c`, `current_uclk` and `current_fclk` are populated
+    // from `metrics.Current.MemclkFrequency`.
+    let mclk_mhz = uclk_mhz;
+
+    let snapshot = TelemetrySnapshot {
+        codename: Codename::CyanSkillfish,
+        table_version,
+        table_size,
+        ppt_limit_w: None,
+        ppt_value_w,
+        tdc_limit_a: None,
+        tdc_value_a: None,
+        edc_limit_a: None,
+        edc_value_a: None,
+        tctl_limit_c: None,
+        tctl_value_c,
+        ccd_temps_c,
+        stapm_limit_w: None,
+        stapm_value_w: None,
+        slow_limit_w: None,
+        slow_value_w: None,
+        apu_slow_limit_w: None,
+        apu_slow_value_w: None,
+        tdc_soc_limit_a: None,
+        tdc_soc_value_a: None,
+        edc_soc_limit_a: None,
+        edc_soc_value_a: None,
+        apu_skin_temp_limit_c: None,
+        apu_skin_temp_value_c: None,
+        dgpu_skin_temp_limit_c: None,
+        dgpu_skin_temp_value_c: None,
+        fclk_mhz,
+        uclk_mhz,
+        mclk_mhz,
+        vddcr_soc_v: apu.amdgpu_vddnb_v,
+        vddcr_misc_v: None,
+        cldo_vddp_v: None,
+        cldo_vddg_iod_v: None,
+        cldo_vddg_ccd_v: None,
+    };
+
+    let cores = if include_per_core {
+        v2.map(|m| {
+            let slots = m
+                .current_coreclk_mhz
+                .len()
+                .max(m.temperature_core_c.len())
+                .max(m.average_core_power_mw.len());
+            (0..slots)
+                .filter_map(|i| {
+                    let clock_mhz = m
+                        .current_coreclk_mhz
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .map(f32::from);
+                    let temperature_c = m.temperature_core_c.get(i).copied().flatten();
+                    let power_w = m
+                        .average_core_power_mw
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .map(|mw| mw as f32 / 1000.0);
+                    if clock_mhz.is_none() && temperature_c.is_none() && power_w.is_none() {
+                        return None;
+                    }
+                    Some(CoreMetricsSample {
+                        core: i as u32,
+                        clock_mhz,
+                        effective_clock_mhz: None,
+                        temperature_c,
+                        voltage_v: None,
+                        power_w,
+                        c0_percent: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    (snapshot, cores)
 }
 
 struct CoreArrayLayout {

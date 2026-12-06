@@ -84,15 +84,31 @@ pub(super) fn collect_debug_report_inner(
     if let Some(ref drv) = driver {
         let max_pm_size = crate::hw::identity::max_safe_pm_table_size_for(&drv.drv_version);
         if !drv.has_pm_table {
-            telemetry_error = Some(
-                Error::UnsupportedCapability {
-                    capability: "pm_table",
-                    codename: codename
-                        .map(|c| c.display_name().to_string())
-                        .unwrap_or_else(|| format!("id={}", drv.codename_id)),
+            if codename == Some(Codename::CyanSkillfish) {
+                if let Some(apu) = transport.read_amdgpu_apu_telemetry() {
+                    let ccd_count = topology.as_ref().map(|t| t.ccd_count).unwrap_or(1);
+                    let ccd_hwmon = if ccd_count > 1 {
+                        transport.read_ccd_temps_c()
+                    } else {
+                        std::collections::BTreeMap::new()
+                    };
+                    let (snap, _) = pm_table::decode_cyan_skillfish_telemetry(
+                        &apu, ccd_count, ccd_hwmon, false,
+                    );
+                    telemetry = Some(snap);
                 }
-                .to_string(),
-            );
+            }
+            if telemetry.is_none() {
+                telemetry_error = Some(
+                    Error::UnsupportedCapability {
+                        capability: "pm_table",
+                        codename: codename
+                            .map(|c| c.display_name().to_string())
+                            .unwrap_or_else(|| format!("id={}", drv.codename_id)),
+                    }
+                    .to_string(),
+                );
+            }
         } else if let Some(sz) = drv.pm_table_size.filter(|&s| s > max_pm_size) {
             telemetry_error = Some(Error::PmTableTooLarge { size: sz }.to_string());
         } else {

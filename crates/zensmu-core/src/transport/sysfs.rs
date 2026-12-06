@@ -479,6 +479,14 @@ impl SmuTransport for SysfsTransport {
             std::collections::BTreeMap::new()
         }
     }
+
+    fn read_amdgpu_apu_telemetry(&self) -> Option<crate::hw::hwmon::AmdgpuApuTelemetry> {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            crate::hw::hwmon::read_amdgpu_apu_telemetry()
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

@@ -72,6 +72,13 @@ pub trait SmuTransport: Send + Sync {
     fn read_ccd_temps_c(&self) -> std::collections::BTreeMap<u32, f32> {
         std::collections::BTreeMap::new()
     }
+
+    /// Read optional unprivileged `amdgpu` `gpu_metrics` + `hwmon` telemetry
+    /// (used for semi-custom APUs such as Cyan Skillfish / AMD BC-250 where SMU
+    /// telemetry is served by `amdgpu` rather than a `ryzen_smu` PM table).
+    fn read_amdgpu_apu_telemetry(&self) -> Option<crate::hw::hwmon::AmdgpuApuTelemetry> {
+        None
+    }
 }
 
 #[cfg(test)]

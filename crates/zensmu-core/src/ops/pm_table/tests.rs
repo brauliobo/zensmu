@@ -988,3 +988,116 @@ fn shimada_peak_0x00730c04_real_hardware_fixtures_decode_header_and_96_cores() {
             && c.temperature_c.is_some_and(|t| (35.0..=48.0).contains(&t))
     }));
 }
+
+#[test]
+fn cyan_skillfish_bc250_real_gpu_metrics_v2_2_capture_decodes_telemetry_and_cores() {
+    // Real 128-byte amdgpu gpu_metrics v2.2 capture from AMD BC-250
+    // (Cyan Skillfish, BIOS P3.00, SMU 88.6.0, GitHub issue #36).
+    const BC250_GPU_METRICS_V2_2: [u8; 128] = [
+        0x80, 0x00, 0x02, 0x02, 0xf3, 0x16, 0x89, 0x17, 0xe0, 0x15, 0x37, 0x14, 0xcd, 0x14, 0xd3,
+        0x13, 0xa1, 0x13, 0x56, 0x13, 0xff, 0xff, 0xff, 0xff, 0xff, 0x14, 0xba, 0x13, 0x00, 0x00,
+        0xff, 0xff, 0xc6, 0x22, 0x34, 0xa2, 0xca, 0x00, 0x00, 0x00, 0x90, 0x9b, 0xff, 0xff, 0xf3,
+        0x03, 0x93, 0x33, 0x3a, 0x00, 0x03, 0x00, 0x03, 0x00, 0x03, 0x00, 0x03, 0x00, 0x03, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0x97, 0x04, 0xe6, 0x04, 0xc2, 0x01, 0xc2, 0x01, 0x00, 0x00, 0x57,
+        0x04, 0x97, 0x04, 0xe6, 0x04, 0xc2, 0x01, 0xc2, 0x01, 0x00, 0x00, 0x57, 0x04, 0x40, 0x06,
+        0xd8, 0x03, 0xd8, 0x03, 0x20, 0x03, 0x20, 0x03, 0x20, 0x03, 0xff, 0xff, 0xff, 0xff, 0x40,
+        0x06, 0x20, 0x03, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+
+    let gm = crate::debug::parse_gpu_metrics_bytes(
+        "card0",
+        "/sys/class/drm/card0/device/gpu_metrics",
+        &BC250_GPU_METRICS_V2_2,
+        false,
+    )
+    .expect("real BC-250 gpu_metrics v2.2 should parse");
+
+    let apu = crate::hw::hwmon::AmdgpuApuTelemetry {
+        gpu_metrics: Some(gm.clone()),
+        k10temp_tctl_c: Some(60.6),
+        amdgpu_ppt_w: Some(40.5),
+        amdgpu_edge_c: Some(59.0),
+        amdgpu_vddnb_v: Some(0.818),
+        amdgpu_vddgfx_v: Some(0.693),
+    };
+
+    struct Bc250Transport(crate::hw::hwmon::AmdgpuApuTelemetry);
+    impl SmuTransport for Bc250Transport {
+        fn read_info(&self) -> Result<crate::transport::DriverSysfsInfo> {
+            Ok(crate::transport::DriverSysfsInfo {
+                drv_version: "0.3.4".into(),
+                smu_version: "88.6.0".into(),
+                codename_id: Codename::CyanSkillfish as u32,
+                mp1_if_version: 5,
+                has_rsmu: true,
+                has_pm_table: false,
+                pm_table_version: None,
+                pm_table_size: None,
+            })
+        }
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            Err(Error::UnsupportedCapability {
+                capability: "pm_table",
+                codename: "Cyan Skillfish".into(),
+            })
+        }
+        fn send_command(
+            &self,
+            _mailbox: crate::types::Mailbox,
+            _opcode: u32,
+            _args: crate::types::SmuArgs,
+            _verify_rsp_smn_addr: Option<u32>,
+        ) -> Result<crate::transport::MailboxResponse> {
+            Err(Error::UnsupportedCapability {
+                capability: "mailbox",
+                codename: "Cyan Skillfish".into(),
+            })
+        }
+        fn read_smn(&self, _addr: u32) -> Result<u32> {
+            Ok(0)
+        }
+        fn read_amdgpu_apu_telemetry(&self) -> Option<crate::hw::hwmon::AmdgpuApuTelemetry> {
+            Some(self.0.clone())
+        }
+    }
+
+    let transport = Bc250Transport(apu.clone());
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::CyanSkillfish,
+        cpuid: None,
+        topology: CpuTopology::synthetic(2, 3, 2),
+        capabilities: capabilities_for(Codename::CyanSkillfish).unwrap(),
+    };
+
+    let (snap, cores) = read_telemetry_with_cores(&transport, &hw, true).unwrap();
+    assert_eq!(snap.codename, Codename::CyanSkillfish);
+    assert_eq!(snap.table_version, 0x0002_0002);
+    assert_eq!(snap.table_size, 128);
+    assert_eq!(snap.ppt_value_w, Some(40.5));
+    assert_eq!(snap.tctl_value_c, Some(60.6));
+    assert_eq!(snap.ccd_temps_c.get(&1), Some(&53.75));
+    assert_eq!(snap.ccd_temps_c.get(&2), Some(&50.5));
+    assert_eq!(snap.fclk_mhz, Some(450.0));
+    assert_eq!(snap.uclk_mhz, Some(450.0));
+    assert_eq!(snap.mclk_mhz, Some(450.0));
+    assert_eq!(snap.vddcr_soc_v, Some(0.818));
+
+    assert_eq!(cores.len(), 6);
+    assert_eq!(cores[0].clock_mhz, Some(1600.0));
+    assert_eq!(cores[0].temperature_c, Some(56.0));
+    assert!((cores[0].power_w.unwrap() - 0.058).abs() < 1e-4);
+    assert_eq!(cores[5].clock_mhz, Some(800.0));
+    assert_eq!(cores[5].temperature_c, Some(49.5));
+    assert!((cores[5].power_w.unwrap() - 0.003).abs() < 1e-4);
+
+    // Without amdgpu hwmon PPT, falls back cleanly to gpu_metrics average_socket_power_mw (39.824 W)
+    let fallback_apu = crate::hw::hwmon::AmdgpuApuTelemetry {
+        gpu_metrics: Some(gm),
+        ..Default::default()
+    };
+    let (fb_snap, _) = decode_cyan_skillfish_telemetry(&fallback_apu, 2, BTreeMap::new(), false);
+    assert!((fb_snap.ppt_value_w.unwrap() - 39.824).abs() < 1e-3);
+    assert_eq!(fb_snap.tctl_value_c, Some(60.25));
+}

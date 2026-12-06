@@ -2,6 +2,10 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.1] - 2026-12-06
+- Wired live unprivileged telemetry for **Cyan Skillfish / AMD BC-250** (`codename_id = 28`, #36) from Linux `amdgpu` `gpu_metrics v2.2` + `hwmon` (`k10temp` `Tctl` + `amdgpu` `PPT`/`vddnb`), enabling `zensmu telemetry`, `zensmu top`, `zensmu-gui`, `zensmu record`, `zensmu export --per-core`, `zensmu status`, `zensmu doctor`, and `zensmu report` out of the box (preferring `amdgpu` hwmon `PPT` in µW so unlocked 8-core loads above 65.5 W never hit `gpu_metrics_v2_2`'s `u16` mW wrap).
+- Added a real 128-byte AMD BC-250 `gpu_metrics v2.2` hardware regression test fixture covering header telemetry, per-CCD L3 temperatures, and all active per-core clocks, temperatures, and power readings (#36).
+
 ## [v0.10.0] - 2026-12-06
 - Added **`zensmu debug`** hardware bring-up & SMU diagnostics CLI toolset (with `--json` support):
   - `zensmu debug probe [--raw-gpu-metrics]` (unprivileged) — inspects CPUID (`family`/`model`/`stepping`/`pkg_type`), PCI Root Complex (`0000:00:00.0`), loaded AMD/SMU/DRM modules, `ryzen_smu` state, strictly read-only `TestMessage` (`0x01`) + `GetSmuVersion` (`0x02`) checks, and `/sys/class/drm/card*/device/gpu_metrics`.
