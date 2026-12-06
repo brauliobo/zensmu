@@ -202,6 +202,17 @@ pub enum DebugAction {
         addr: String,
     },
 
+    /// Read a contiguous block of 32-bit SMN registers via ryzen_smu (requires root; strictly read-only, 1..=64 dwords)
+    SmnDump {
+        /// 4-byte aligned start SMN address in hex (e.g. 0x0115A870) or decimal
+        #[arg(value_name = "ADDR")]
+        addr: String,
+
+        /// Number of 32-bit dwords to read (1..=64)
+        #[arg(short = 'c', long, default_value_t = 16, value_name = "N")]
+        count: u32,
+    },
+
     /// Send a single mutex-serialized SMU mailbox command via ryzen_smu (opcodes outside 0x01/0x02 require root and confirmation/--yes)
     Smu {
         /// Target SMU mailbox

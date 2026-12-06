@@ -6,9 +6,10 @@ use crate::output::print_json;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use zensmu_core::debug::{
-    collect_system_debug_probe, execute_debug_smn_read, execute_debug_smu,
-    is_readonly_debug_opcode, parse_u32_auto, scan_drm_gpu_metrics, GpuMetricsSnapshot,
-    SmnReadResult, SmuRawCallResult, SystemDebugProbe,
+    collect_system_debug_probe, execute_debug_smn_dump, execute_debug_smn_read, execute_debug_smu,
+    is_readonly_debug_opcode, parse_u32_auto, scan_drm_gpu_metrics, CpufreqSummary,
+    DrmPowerControlsSummary, GpuMetricsSnapshot, SmnDumpResult, SmnReadResult, SmuRawCallResult,
+    SystemDebugProbe,
 };
 use zensmu_core::error::{Error, Result};
 use zensmu_core::hw::identity::driver_has_false_ok_bug;
@@ -66,6 +67,32 @@ pub(super) fn cmd_debug(
                 print_json(&res);
             } else {
                 print_smn_read(&res);
+            }
+            Ok(CliOutcome::Success)
+        }
+        DebugAction::SmnDump { addr, count } => {
+            let start_addr = parse_u32_auto(addr)?;
+            if cli.dry_run {
+                let preview = serde_json::json!({
+                    "dry_run": true,
+                    "operation": "smn_dump",
+                    "start_addr": format!("0x{start_addr:08X}"),
+                    "count": count,
+                });
+                if cli.json {
+                    print_json(&preview);
+                } else {
+                    println!(
+                        "[dry-run] Read-only SMN dump at 0x{start_addr:08X} ({count} dword(s))"
+                    );
+                }
+                return Ok(CliOutcome::Success);
+            }
+            let res = execute_debug_smn_dump(transport, start_addr, *count)?;
+            if cli.json {
+                print_json(&res);
+            } else {
+                print_smn_dump(&res);
             }
             Ok(CliOutcome::Success)
         }
@@ -282,8 +309,104 @@ fn print_debug_probe(probe: &SystemDebugProbe) {
         println!("MP1  Ver  (0x02) : {}", p.detail);
     }
 
+    if let Some(ref cf) = probe.cpufreq {
+        println!();
+        print_cpufreq_summary(cf);
+    }
+
+    if !probe.drm_controls.is_empty() {
+        println!();
+        for ctrl in &probe.drm_controls {
+            print_drm_controls(ctrl);
+        }
+    }
+
     println!();
     print_gpu_metrics(&probe.gpu_metrics);
+}
+
+fn print_cpufreq_summary(cf: &CpufreqSummary) {
+    println!("CPU Frequency / ACPI Controls");
+    println!(
+        "  Driver / Gov   : {} / {}",
+        cf.driver.as_deref().unwrap_or("n/a"),
+        cf.governor.as_deref().unwrap_or("n/a")
+    );
+    if cf.cpuinfo_min_khz.is_some() || cf.cpuinfo_max_khz.is_some() {
+        println!(
+            "  Hardware Range : {} .. {} MHz (scaling: {} .. {} MHz)",
+            cf.cpuinfo_min_khz
+                .map(|k| format!("{}", k / 1000))
+                .unwrap_or_else(|| "n/a".into()),
+            cf.cpuinfo_max_khz
+                .map(|k| format!("{}", k / 1000))
+                .unwrap_or_else(|| "n/a".into()),
+            cf.scaling_min_khz
+                .map(|k| format!("{}", k / 1000))
+                .unwrap_or_else(|| "n/a".into()),
+            cf.scaling_max_khz
+                .map(|k| format!("{}", k / 1000))
+                .unwrap_or_else(|| "n/a".into()),
+        );
+    }
+    if let Some(boost) = cf.boost {
+        println!(
+            "  Boost          : {}",
+            if boost { "enabled" } else { "disabled" }
+        );
+    }
+    if let Some(ref epp) = cf.energy_performance_preference {
+        println!("  EPP            : {epp}");
+    }
+    if !cf.available_frequencies_khz.is_empty() {
+        let freqs = cf
+            .available_frequencies_khz
+            .iter()
+            .map(|k| format!("{} MHz", k / 1000))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("  P-States       : {freqs}");
+    }
+}
+
+fn print_drm_controls(ctrl: &DrmPowerControlsSummary) {
+    println!("DRM Power / Clock Controls ({})", ctrl.card);
+    if let Some(ref lvl) = ctrl.performance_level {
+        println!("  DPM Level      : {lvl}");
+    }
+    let mut caps = Vec::new();
+    if let Some(w) = ctrl.power_cap_w {
+        caps.push(format!("cap={w:.1}W"));
+    }
+    if let Some(w) = ctrl.power_cap_default_w {
+        caps.push(format!("default={w:.1}W"));
+    }
+    if let (Some(lo), Some(hi)) = (ctrl.power_cap_min_w, ctrl.power_cap_max_w) {
+        caps.push(format!("range={lo:.1}..{hi:.1}W"));
+    } else if let Some(hi) = ctrl.power_cap_max_w {
+        caps.push(format!("max={hi:.1}W"));
+    }
+    if caps.is_empty() {
+        println!("  hwmon PowerCap : not exposed");
+    } else {
+        println!("  hwmon PowerCap : {}", caps.join("  "));
+    }
+    for (label, lines) in [
+        ("pp_dpm_sclk", &ctrl.pp_dpm_sclk),
+        ("pp_dpm_mclk", &ctrl.pp_dpm_mclk),
+        ("pp_dpm_fclk", &ctrl.pp_dpm_fclk),
+        ("pp_dpm_socclk", &ctrl.pp_dpm_socclk),
+    ] {
+        if !lines.is_empty() {
+            println!("  {label:<14} : {}", lines.join(" | "));
+        }
+    }
+    if !ctrl.pp_od_clk_voltage.is_empty() {
+        println!("  pp_od_clk_volt :");
+        for line in &ctrl.pp_od_clk_voltage {
+            println!("    {line}");
+        }
+    }
 }
 
 fn print_gpu_metrics(metrics: &[GpuMetricsSnapshot]) {
@@ -381,6 +504,27 @@ fn print_smn_read(res: &SmnReadResult) {
     );
 }
 
+fn print_smn_dump(res: &SmnDumpResult) {
+    println!(
+        "SMN Dump 0x{:08X} ({} dword(s), read-only):",
+        res.start_addr, res.count
+    );
+    for entry in &res.entries {
+        println!(
+            "  0x{:08X} : 0x{:08X} ({})",
+            entry.addr, entry.value, entry.value
+        );
+    }
+}
+
+fn format_smu_status(status: zensmu_core::error::SmuStatus) -> String {
+    if status.is_ok() {
+        format!("{} (0x{:02X})", status.label(), status.raw_code())
+    } else {
+        status.label().to_string()
+    }
+}
+
 fn print_smu_raw_call(res: &SmuRawCallResult) {
     println!(
         "Mailbox : {}  Opcode : 0x{:02X} ({})",
@@ -389,19 +533,11 @@ fn print_smu_raw_call(res: &SmuRawCallResult) {
         res.opcode
     );
     println!("In Args : [{}]", format_args_hex(&res.input_args));
-    println!(
-        "Driver  : {} (0x{:02X})",
-        res.driver_status.label(),
-        res.driver_status_code
-    );
-    if let (Some(hw), Some(code)) = (res.hw_status, res.hw_status_code) {
-        println!("HW RSP  : {} (0x{:02X})", hw.label(), code);
+    println!("Driver  : {}", format_smu_status(res.driver_status));
+    if let Some(hw) = res.hw_status {
+        println!("HW RSP  : {}", format_smu_status(hw));
     }
-    println!(
-        "Status  : {} (0x{:02X})",
-        res.effective_status.label(),
-        res.effective_status.raw_code()
-    );
+    println!("Status  : {}", format_smu_status(res.effective_status));
     for (idx, val) in res.output_args.iter().enumerate() {
         println!("arg{idx}    : 0x{val:08X} ({val})");
     }

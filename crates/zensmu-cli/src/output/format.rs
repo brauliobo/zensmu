@@ -153,12 +153,20 @@ pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
+    let source_desc = if t.codename == zensmu_core::types::Codename::CyanSkillfish {
+        format!(
+            "amdgpu gpu_metrics v{}.{}, {} bytes",
+            t.table_version >> 16,
+            t.table_version & 0xFFFF,
+            t.table_size
+        )
+    } else {
+        format!("PM Table 0x{:08X}, {} bytes", t.table_version, t.table_size)
+    };
     let _ = writeln!(
         out,
-        "Telemetry — {} (PM Table 0x{:08X}, {} bytes)",
+        "Telemetry — {} ({source_desc})",
         t.codename.display_name(),
-        t.table_version,
-        t.table_size
     );
     let _ = writeln!(out, "{RULE_EQ_60}");
     let _ = writeln!(out, "Power & Thermals:");

@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.2] - 2026-12-06
+- Extended `zensmu debug probe` (unprivileged) to capture Linux CPU frequency/ACPI/boost controls (`scaling_driver`, `scaling_governor`, P-states, `boost`, `EPP`) and `amdgpu` DRM power/clock controls (`power_dpm_force_performance_level`, `hwmon` `power1_cap*`, `pp_dpm_*`, `pp_od_clk_voltage`) to surface all available thermal/power tuning knobs on semi-custom APUs like the AMD BC-250 (#36).
+- Added `zensmu debug smn-dump <ADDR> [-c N]` (root, strictly read-only, 1..=64 aligned 32-bit dwords) for safe contiguous SMN register inspection via `ryzen_smu`.
+- Fixed `zensmu doctor` on Cyan Skillfish (`amdgpu` `gpu_metrics` telemetry now reports `[PASS]` instead of a missing `pm_table` warning; unprivileged `TestMessage` passes directly on `ryzen_smu >= 0.3.2` and disabled MP1 mailboxes no longer suggest `sudo`), labeled Cyan Skillfish telemetry headers as `amdgpu gpu_metrics v2.2`, and removed the duplicate `(0xFE)` suffix in `zensmu debug smu` status output (#36).
+
 ## [v0.10.1] - 2026-12-06
 - Wired live unprivileged telemetry for **Cyan Skillfish / AMD BC-250** (`codename_id = 28`, #36) from Linux `amdgpu` `gpu_metrics v2.2` + `hwmon` (`k10temp` `Tctl` + `amdgpu` `PPT`/`vddnb`), enabling `zensmu telemetry`, `zensmu top`, `zensmu-gui`, `zensmu record`, `zensmu export --per-core`, `zensmu status`, `zensmu doctor`, and `zensmu report` out of the box (preferring `amdgpu` hwmon `PPT` in µW so unlocked 8-core loads above 65.5 W never hit `gpu_metrics_v2_2`'s `u16` mW wrap).
 - Added a real 128-byte AMD BC-250 `gpu_metrics v2.2` hardware regression test fixture covering header telemetry, per-CCD L3 temperatures, and all active per-core clocks, temperatures, and power readings (#36).

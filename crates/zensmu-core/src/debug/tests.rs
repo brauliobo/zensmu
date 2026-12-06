@@ -1,7 +1,8 @@
 use super::gpu_metrics::{parse_gpu_metrics_bytes, scan_drm_gpu_metrics};
 use super::probe::{
-    collect_system_debug_probe_inner, execute_debug_smn_read, execute_debug_smu,
-    is_readonly_debug_opcode, parse_relevant_modules, parse_u32_auto, read_pci_device_dir,
+    collect_system_debug_probe_inner, execute_debug_smn_dump, execute_debug_smn_read,
+    execute_debug_smu, is_readonly_debug_opcode, parse_relevant_modules, parse_u32_auto,
+    read_cpufreq_summary_from_dirs, read_pci_device_dir, scan_drm_power_controls,
     LoadedModuleSummary, PciDeviceSummary,
 };
 use crate::error::{Error, Result, SmuStatus};
@@ -227,4 +228,69 @@ fn parse_u32_auto_and_modules_and_debug_calls() {
         .detail
         .contains("88.6.0"));
     assert!(probe.mp1_test_message.is_none());
+
+    let dump = execute_debug_smn_dump(&mock, 0x03B1_0A80, 2).unwrap();
+    assert_eq!(dump.entries.len(), 2);
+    assert_eq!(dump.entries[0].value, 1);
+    assert_eq!(dump.entries[1].addr, 0x03B1_0A84);
+    assert!(execute_debug_smn_dump(&mock, 0x03B1_0A81, 2).is_err());
+    assert!(execute_debug_smn_dump(&mock, 0x03B1_0A80, 0).is_err());
+    assert!(execute_debug_smn_dump(&mock, 0x03B1_0A80, 65).is_err());
+}
+
+#[test]
+fn reads_cpufreq_and_drm_power_controls_from_dirs() {
+    let tmp = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+
+    let cpufreq_dir = tmp.path().join("cpufreq");
+    fs::create_dir_all(&cpufreq_dir).unwrap();
+    fs::write(cpufreq_dir.join("scaling_driver"), "acpi-cpufreq\n").unwrap();
+    fs::write(cpufreq_dir.join("scaling_governor"), "schedutil\n").unwrap();
+    fs::write(cpufreq_dir.join("cpuinfo_min_freq"), "800000\n").unwrap();
+    fs::write(cpufreq_dir.join("cpuinfo_max_freq"), "3200000\n").unwrap();
+    fs::write(cpufreq_dir.join("scaling_min_freq"), "800000\n").unwrap();
+    fs::write(cpufreq_dir.join("scaling_max_freq"), "3200000\n").unwrap();
+    fs::write(
+        cpufreq_dir.join("scaling_available_frequencies"),
+        "3200000 2200000 800000\n",
+    )
+    .unwrap();
+    let boost_file = tmp.path().join("boost");
+    fs::write(&boost_file, "1\n").unwrap();
+
+    let cf = read_cpufreq_summary_from_dirs(&cpufreq_dir, &boost_file).unwrap();
+    assert_eq!(cf.driver.as_deref(), Some("acpi-cpufreq"));
+    assert_eq!(cf.governor.as_deref(), Some("schedutil"));
+    assert_eq!(cf.cpuinfo_max_khz, Some(3_200_000));
+    assert_eq!(cf.boost, Some(true));
+    assert_eq!(
+        cf.available_frequencies_khz,
+        vec![3_200_000, 2_200_000, 800_000]
+    );
+
+    let drm_dir = tmp.path().join("drm");
+    let dev_dir = drm_dir.join("card0").join("device");
+    let hwmon_dir = dev_dir.join("hwmon").join("hwmon1");
+    fs::create_dir_all(&hwmon_dir).unwrap();
+    fs::write(dev_dir.join("power_dpm_force_performance_level"), "auto\n").unwrap();
+    fs::write(
+        dev_dir.join("pp_od_clk_voltage"),
+        "OD_SCLK:\n0: 1000Mhz\n1: 2000Mhz\n",
+    )
+    .unwrap();
+    fs::write(dev_dir.join("pp_dpm_sclk"), "0: 1000Mhz *\n1: 1500Mhz\n").unwrap();
+    fs::write(hwmon_dir.join("power1_cap"), "120000000\n").unwrap();
+    fs::write(hwmon_dir.join("power1_cap_max"), "200000000\n").unwrap();
+
+    let ctrls = scan_drm_power_controls(&drm_dir);
+    assert_eq!(ctrls.len(), 1);
+    assert_eq!(ctrls[0].card, "card0");
+    assert_eq!(ctrls[0].performance_level.as_deref(), Some("auto"));
+    assert_eq!(ctrls[0].power_cap_w, Some(120.0));
+    assert_eq!(ctrls[0].power_cap_max_w, Some(200.0));
+    assert_eq!(ctrls[0].pp_od_clk_voltage.len(), 3);
+    assert_eq!(ctrls[0].pp_dpm_sclk.len(), 2);
 }

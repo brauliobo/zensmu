@@ -421,6 +421,19 @@ fn check_pm_table(transport: &dyn SmuTransport, hw_opt: Option<&HardwareContext>
     };
 
     if !hw.driver.has_pm_table {
+        if let Ok(snap) = pm_table::read_telemetry(transport, hw) {
+            return DoctorCheck::pass(
+                ID,
+                NAME,
+                format!(
+                    "amdgpu gpu_metrics v{}.{} + hwmon telemetry ({} bytes) decoded cleanly for {}",
+                    snap.table_version >> 16,
+                    snap.table_version & 0xFFFF,
+                    snap.table_size,
+                    snap.codename.display_name()
+                ),
+            );
+        }
         return DoctorCheck::warn(
             ID,
             NAME,
@@ -554,26 +567,12 @@ fn check_mailbox_health_all(
         return;
     };
 
-    if !is_root {
-        for (id, name) in [
-            ("mailbox_rsmu", RSMU_TEST_MSG_NAME),
-            ("mailbox_mp1", MP1_TEST_MSG_NAME),
-        ] {
-            checks.push(DoctorCheck::skip(
-                id,
-                name,
-                "skipped: mailbox health check requires root privileges",
-                Some("Re-run with: sudo zensmu doctor"),
-            ));
-        }
-        return;
-    }
-
     checks.push(check_single_mailbox(
         transport,
         hw,
         Mailbox::Rsmu,
         hw.driver.has_rsmu && hw.capabilities.test_message_rsmu.is_some(),
+        is_root,
         "mailbox_rsmu",
         RSMU_TEST_MSG_NAME,
         "RSMU mailbox not exposed on this platform",
@@ -583,7 +582,8 @@ fn check_mailbox_health_all(
         transport,
         hw,
         Mailbox::Mp1,
-        hw.capabilities.test_message_mp1.is_some(),
+        hw.driver.mp1_if_version < 5 && hw.capabilities.test_message_mp1.is_some(),
+        is_root,
         "mailbox_mp1",
         MP1_TEST_MSG_NAME,
         "MP1 TestMessage not configured for this platform",
@@ -597,6 +597,7 @@ fn check_single_mailbox(
     hw: &HardwareContext,
     mailbox: Mailbox,
     available: bool,
+    is_root: bool,
     id: &str,
     name: &str,
     unavailable_msg: &str,
@@ -611,6 +612,12 @@ fn check_single_mailbox(
             id,
             name,
             format!("{label} responded 0x1338 to TestMessage(0x1337) with verified RSP OK"),
+        ),
+        Err(Error::PermissionDenied { .. }) if !is_root => DoctorCheck::skip(
+            id,
+            name,
+            "skipped: mailbox health check requires root privileges",
+            Some("Re-run with: sudo zensmu doctor"),
         ),
         Err(err) => DoctorCheck::fail(
             id,

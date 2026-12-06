@@ -142,6 +142,18 @@ fn parses_telemetry_top_profile_rollback_reset_completions() {
         } => assert_eq!(addr, "0x03B10A80"),
         other => panic!("unexpected command: {other:?}"),
     }
+    match Cli::try_parse_from(["zensmu", "debug", "smn-dump", "0x0115A870", "-c", "4"])
+        .unwrap()
+        .command
+    {
+        Command::Debug {
+            action: Some(DebugAction::SmnDump { addr, count }),
+        } => {
+            assert_eq!(addr, "0x0115A870");
+            assert_eq!(count, 4);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
     match Cli::try_parse_from([
         "zensmu", "debug", "smu", "-m", "rsmu", "-o", "0x02", "--arg", "1,0x10",
     ])

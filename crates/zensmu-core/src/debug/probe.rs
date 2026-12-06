@@ -14,6 +14,9 @@ use std::path::Path;
 /// Standard SMU opcodes that are always strictly read-only across all Ryzen families.
 pub const READONLY_DEBUG_OPCODES: &[u32] = &[0x01, 0x02];
 
+/// Maximum number of 32-bit dwords read in a single `execute_debug_smn_dump` call.
+pub const MAX_SMN_DUMP_COUNT: u32 = 64;
+
 /// Returns `true` when `opcode` is universally read-only (`0x01` TestMessage, `0x02` GetSmuVersion).
 pub fn is_readonly_debug_opcode(opcode: u32) -> bool {
     READONLY_DEBUG_OPCODES.contains(&opcode)
@@ -91,6 +94,63 @@ pub struct SmnReadResult {
     pub value: u32,
 }
 
+/// Result of a strictly read-only contiguous 32-bit SMN register dump.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmnDumpResult {
+    pub start_addr: u32,
+    pub count: u32,
+    pub entries: Vec<SmnReadResult>,
+}
+
+/// Unprivileged Linux `cpufreq` / ACPI / boost state summary (from `cpu0/cpufreq`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CpufreqSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub governor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpuinfo_min_khz: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpuinfo_max_khz: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scaling_min_khz: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scaling_max_khz: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boost: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy_performance_preference: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_frequencies_khz: Vec<u32>,
+}
+
+/// Unprivileged DRM (`amdgpu`) power-cap, DPM, and OverDrive sysfs summary for a card.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DrmPowerControlsSummary {
+    pub card: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub performance_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_cap_w: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_cap_min_w: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_cap_max_w: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_cap_default_w: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pp_od_clk_voltage: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pp_dpm_sclk: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pp_dpm_mclk: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pp_dpm_fclk: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pp_dpm_socclk: Vec<String>,
+}
+
 /// Outcome of a read-only mailbox probe (`TestMessage` / `GetSmuVersion`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmuProbeOutcome {
@@ -121,7 +181,145 @@ pub struct SystemDebugProbe {
     pub mp1_test_message: Option<SmuProbeOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mp1_smu_version: Option<SmuProbeOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpufreq: Option<CpufreqSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drm_controls: Vec<DrmPowerControlsSummary>,
     pub gpu_metrics: Vec<GpuMetricsSnapshot>,
+}
+
+/// Detect Linux `cpufreq` driver, governor, min/max frequencies, and boost status (unprivileged).
+pub fn detect_cpufreq_summary() -> Option<CpufreqSummary> {
+    read_cpufreq_summary_from_dirs(
+        Path::new("/sys/devices/system/cpu/cpu0/cpufreq"),
+        Path::new("/sys/devices/system/cpu/cpufreq/boost"),
+    )
+}
+
+pub(crate) fn read_cpufreq_summary_from_dirs(
+    cpu0_cpufreq: &Path,
+    boost_path: &Path,
+) -> Option<CpufreqSummary> {
+    let driver = read_trimmed(&cpu0_cpufreq.join("scaling_driver"));
+    let governor = read_trimmed(&cpu0_cpufreq.join("scaling_governor"));
+    let cpuinfo_min_khz = read_u32_file(&cpu0_cpufreq.join("cpuinfo_min_freq"));
+    let cpuinfo_max_khz = read_u32_file(&cpu0_cpufreq.join("cpuinfo_max_freq"));
+    let scaling_min_khz = read_u32_file(&cpu0_cpufreq.join("scaling_min_freq"));
+    let scaling_max_khz = read_u32_file(&cpu0_cpufreq.join("scaling_max_freq"));
+    let boost = read_trimmed(boost_path)
+        .or_else(|| read_trimmed(&cpu0_cpufreq.join("boost")))
+        .and_then(|s| match s.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        });
+    let energy_performance_preference =
+        read_trimmed(&cpu0_cpufreq.join("energy_performance_preference"));
+    let available_frequencies_khz =
+        read_trimmed(&cpu0_cpufreq.join("scaling_available_frequencies"))
+            .map(|s| {
+                s.split_whitespace()
+                    .filter_map(|t| t.parse::<u32>().ok())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+    let has_any = driver.is_some()
+        || governor.is_some()
+        || cpuinfo_max_khz.is_some()
+        || scaling_max_khz.is_some()
+        || boost.is_some();
+    has_any.then_some(CpufreqSummary {
+        driver,
+        governor,
+        cpuinfo_min_khz,
+        cpuinfo_max_khz,
+        scaling_min_khz,
+        scaling_max_khz,
+        boost,
+        energy_performance_preference,
+        available_frequencies_khz,
+    })
+}
+
+/// Detect unprivileged DRM (`amdgpu`) power-cap, DPM state, and OverDrive controls.
+pub fn detect_drm_power_controls() -> Vec<DrmPowerControlsSummary> {
+    scan_drm_power_controls(Path::new("/sys/class/drm"))
+}
+
+pub(crate) fn scan_drm_power_controls(drm_dir: &Path) -> Vec<DrmPowerControlsSummary> {
+    let Ok(entries) = fs::read_dir(drm_dir) else {
+        return Vec::new();
+    };
+    let mut cards: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let dev = entry.path().join("device");
+        if dev.is_dir() {
+            cards.push((name, dev));
+        }
+    }
+    cards.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out = Vec::new();
+    for (card, dev) in cards {
+        let performance_level = read_trimmed(&dev.join("power_dpm_force_performance_level"));
+        let pp_od_clk_voltage = read_nonempty_lines(&dev.join("pp_od_clk_voltage"), 24);
+        let pp_dpm_sclk = read_nonempty_lines(&dev.join("pp_dpm_sclk"), 16);
+        let pp_dpm_mclk = read_nonempty_lines(&dev.join("pp_dpm_mclk"), 16);
+        let pp_dpm_fclk = read_nonempty_lines(&dev.join("pp_dpm_fclk"), 16);
+        let pp_dpm_socclk = read_nonempty_lines(&dev.join("pp_dpm_socclk"), 16);
+
+        let (power_cap_w, power_cap_min_w, power_cap_max_w, power_cap_default_w) =
+            read_card_hwmon_power_caps(&dev.join("hwmon"));
+
+        let has_any = performance_level.is_some()
+            || power_cap_w.is_some()
+            || power_cap_max_w.is_some()
+            || !pp_od_clk_voltage.is_empty()
+            || !pp_dpm_sclk.is_empty()
+            || !pp_dpm_fclk.is_empty()
+            || !pp_dpm_socclk.is_empty();
+        if has_any {
+            out.push(DrmPowerControlsSummary {
+                card,
+                performance_level,
+                power_cap_w,
+                power_cap_min_w,
+                power_cap_max_w,
+                power_cap_default_w,
+                pp_od_clk_voltage,
+                pp_dpm_sclk,
+                pp_dpm_mclk,
+                pp_dpm_fclk,
+                pp_dpm_socclk,
+            });
+        }
+    }
+    out
+}
+
+fn read_card_hwmon_power_caps(
+    hwmon_dir: &Path,
+) -> (Option<f32>, Option<f32>, Option<f32>, Option<f32>) {
+    let Ok(entries) = fs::read_dir(hwmon_dir) else {
+        return (None, None, None, None);
+    };
+    let mut dirs: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        let cap = read_uw_as_w(&dir.join("power1_cap"));
+        let min = read_uw_as_w(&dir.join("power1_cap_min"));
+        let max = read_uw_as_w(&dir.join("power1_cap_max"));
+        let def = read_uw_as_w(&dir.join("power1_cap_default"));
+        if cap.is_some() || min.is_some() || max.is_some() || def.is_some() {
+            return (cap, min, max, def);
+        }
+    }
+    (None, None, None, None)
 }
 
 /// Detect the host PCI Root Complex (`0000:00:00.0`) from Linux sysfs (unprivileged).
@@ -195,15 +393,20 @@ pub fn collect_system_debug_probe(
         .map(|s| parse_relevant_modules(&s))
         .unwrap_or_default();
     let gpu_metrics = scan_drm_gpu_metrics(Path::new("/sys/class/drm"), include_raw_gpu_metrics);
+    let cpufreq = detect_cpufreq_summary();
+    let drm_controls = detect_drm_power_controls();
 
-    collect_system_debug_probe_inner(
+    let mut probe = collect_system_debug_probe_inner(
         transport,
         cpuid,
         cpuid_pkg_type,
         root_complex,
         loaded_modules,
         gpu_metrics,
-    )
+    );
+    probe.cpufreq = cpufreq;
+    probe.drm_controls = drm_controls;
+    probe
 }
 
 pub(super) fn collect_system_debug_probe_inner(
@@ -270,6 +473,8 @@ pub(super) fn collect_system_debug_probe_inner(
         rsmu_smu_version,
         mp1_test_message,
         mp1_smu_version,
+        cpufreq: None,
+        drm_controls: Vec::new(),
         gpu_metrics,
     }
 }
@@ -301,6 +506,38 @@ pub fn execute_debug_smu(
 pub fn execute_debug_smn_read(transport: &dyn SmuTransport, addr: u32) -> Result<SmnReadResult> {
     let value = transport.read_smn(addr)?;
     Ok(SmnReadResult { addr, value })
+}
+
+/// Execute a strictly read-only contiguous 32-bit SMN register dump (`1..=64` dwords,
+/// 4-byte aligned start address). Never writes SMN.
+pub fn execute_debug_smn_dump(
+    transport: &dyn SmuTransport,
+    start_addr: u32,
+    count: u32,
+) -> Result<SmnDumpResult> {
+    if !start_addr.is_multiple_of(4) {
+        return Err(Error::InvalidInput(format!(
+            "SMN dump start address 0x{start_addr:08X} must be 4-byte aligned"
+        )));
+    }
+    if count == 0 || count > MAX_SMN_DUMP_COUNT {
+        return Err(Error::InvalidInput(format!(
+            "SMN dump count {count} out of range (allowed: 1..={MAX_SMN_DUMP_COUNT})"
+        )));
+    }
+    let mut entries = Vec::with_capacity(count as usize);
+    for idx in 0..count {
+        let addr = start_addr
+            .checked_add(idx * 4)
+            .ok_or_else(|| Error::InvalidInput("SMN dump address overflow".into()))?;
+        let value = transport.read_smn(addr)?;
+        entries.push(SmnReadResult { addr, value });
+    }
+    Ok(SmnDumpResult {
+        start_addr,
+        count,
+        entries,
+    })
 }
 
 fn probe_test_message(
@@ -383,4 +620,26 @@ fn read_trimmed(path: &Path) -> Option<String> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+fn read_u32_file(path: &Path) -> Option<u32> {
+    read_trimmed(path)?.parse::<u32>().ok()
+}
+
+fn read_uw_as_w(path: &Path) -> Option<f32> {
+    let uw: u64 = read_trimmed(path)?.parse().ok()?;
+    let w = (uw as f64 / 1_000_000.0) as f32;
+    (w.is_finite() && (0.0..=2000.0).contains(&w)).then_some(w)
+}
+
+fn read_nonempty_lines(path: &Path, max_lines: usize) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .take(max_lines)
+        .map(str::to_string)
+        .collect()
 }
