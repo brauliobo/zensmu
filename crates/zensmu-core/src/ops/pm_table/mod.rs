@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::hw::identity::HardwareContext;
 use crate::safety::map_io_err;
 use crate::transport::SmuTransport;
-use crate::types::Codename;
+use crate::types::{Codename, Mailbox};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -330,12 +330,19 @@ pub(crate) fn read_telemetry_with_cores(
                 } else {
                     BTreeMap::new()
                 };
-                return Ok(decode_cyan_skillfish_telemetry(
+                let (mut snapshot, cores) = decode_cyan_skillfish_telemetry(
                     &apu,
                     hw.topology.ccd_count,
                     ccd_hwmon,
                     include_per_core,
-                ));
+                );
+                let verify_rsp =
+                    crate::hw::identity::driver_has_false_ok_bug(&hw.driver.drv_version)
+                        .then_some(hw.capabilities.rsp_addrs.rsmu_rsp)
+                        .flatten();
+                snapshot.tctl_limit_c =
+                    read_cyan_skillfish_tctl_limit_c(transport, hw.driver.has_rsmu, verify_rsp);
+                return Ok((snapshot, cores));
             }
         }
         return Err(Error::UnsupportedCapability {
@@ -404,6 +411,31 @@ pub(crate) fn read_telemetry_with_cores(
         Vec::new()
     };
     Ok((snapshot, cores))
+}
+
+/// Best-effort read-only RSMU Queue 3 query (`0x40` `get_cpu_temp_max`) on Cyan Skillfish
+/// (AMD BC-250, firmware `88.6.0`). Returns `None` cleanly if RSMU is unavailable or denied
+/// (e.g. unprivileged on `ryzen_smu < 0.3.5`).
+pub(crate) fn read_cyan_skillfish_tctl_limit_c(
+    transport: &dyn SmuTransport,
+    has_rsmu: bool,
+    verify_rsp: Option<u32>,
+) -> Option<f32> {
+    if !has_rsmu {
+        return None;
+    }
+    let resp = transport
+        .send_command(Mailbox::Rsmu, 0x40, [0; 6], verify_rsp)
+        .ok()?;
+    if !resp.effective_status().is_ok() {
+        return None;
+    }
+    let temp_c = resp.args[0];
+    if (40..=105).contains(&temp_c) {
+        Some(temp_c as f32)
+    } else {
+        None
+    }
 }
 
 /// Build a [`TelemetrySnapshot`] (and optional per-core [`CoreMetricsSample`]s) for

@@ -375,6 +375,10 @@ pub fn reset_to_stock(
 
     // 3. PBO Limits → Fused factory defaults & Scalar → 1x
     let fused = live_pbo.as_ref().map(|p| &p.fused);
+    let stock_tctl_c = fused.and_then(|f| f.tjmax_c).or_else(|| {
+        (hw.codename == crate::types::Codename::CyanSkillfish)
+            .then_some(crate::safety::bounds::CYAN_SKILLFISH_TCTL_MAX_C)
+    });
     let pbo_desired = PboProfile {
         ppt_w: cap_if(
             caps.set_ppt.is_some() && !hw.codename.is_apu(),
@@ -382,7 +386,7 @@ pub fn reset_to_stock(
         ),
         tdc_a: cap_if(caps.set_tdc.is_some(), fused.and_then(|f| f.vdd_tdc_a)),
         edc_a: cap_if(caps.set_edc.is_some(), fused.and_then(|f| f.edc_a)),
-        tctl_c: cap_if(caps.set_tctl.is_some(), fused.and_then(|f| f.tjmax_c)),
+        tctl_c: cap_if(caps.set_tctl.is_some(), stock_tctl_c),
         scalar: cap_if(caps.set_pbo_scalar.is_some(), Some(1)),
         fmax_mhz: None,
     };

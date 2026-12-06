@@ -296,14 +296,29 @@ fn strix_point_and_strix_halo_profiles_match_zen5_apu_spec() {
     assert!(sm.get_fused_ppt.is_none());
     assert!(sm.get_sustained_power_thm.is_none());
 
-    // Cyan Skillfish (AMD BC-250, RSMU-only experimental read-only profile, GitHub issue #36)
+    // Cyan Skillfish (AMD BC-250, RSMU-only safe Queue 3 profile, GitHub issue #36)
     let cs = capabilities_for(Codename::CyanSkillfish).unwrap();
     assert!(cs.is_family_17h);
     assert_eq!(cs.rsp_addrs.rsmu_rsp, Some(0x03B1_0A80));
     assert_eq!(cs.rsp_addrs.mp1_rsp, None);
+    assert_eq!(
+        cs.co_bounds,
+        Some(CoBounds {
+            min: -50,
+            max: 0,
+            soft_min: -35,
+        })
+    );
     assert_eq!(cs.test_message_rsmu, Some(OpcodeSpec::rsmu(0x01)));
     assert_eq!(cs.test_message_mp1, None);
-    assert!(cs.set_co_per_core.is_none());
+    assert_eq!(cs.get_co_per_core, None);
+    assert_eq!(cs.set_co_per_core, None);
+    assert_eq!(cs.set_co_all_cores, Some(DualOpcode::rsmu_only(0x50)));
+    assert_eq!(cs.set_tdc, Some(DualOpcode::rsmu_only(0x77)));
+    assert_eq!(cs.set_tctl, Some(DualOpcode::rsmu_only(0x8B)));
     assert!(cs.set_ppt.is_none());
+    assert!(cs.set_edc.is_none());
+    // High-risk uncapped boost clock OC (0x8F) must remain intentionally excluded.
+    assert!(cs.set_fmax.is_none());
     assert!(cs.set_stapm_limit.is_none());
 }

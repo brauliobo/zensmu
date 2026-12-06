@@ -2,6 +2,14 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.3] - 2026-12-06
+- Added safe, reversible **Cyan Skillfish / AMD BC-250** (`SMU 88.6.0`, Queue 3 RSMU) tuning controls and live readbacks (#36):
+  - **Thermal limit (`zensmu pbo set --tctl <40..=100>`)**: wired `set_tctl` to RSMU `0x8B` (`set_cpu_max_temperature`, hard-capped at stock `100°C`, soft ceiling `95°C`) with live unprivileged readback via RSMU `0x40` (`get_cpu_temp_max`) populating `TelemetrySnapshot.tctl_limit_c`, enabling automatic read-after-write verification, `--confirm-within` rollback, and `zensmu reset --stock` restoration to `100°C`.
+  - **CPU current limit (`zensmu pbo set --tdc <A>`)**: wired `set_tdc` to RSMU `0x77` (`set_cpu_max_current`, mA).
+  - **Undervolt-only all-core F/VID curve scaling (`zensmu co set --all <-50..=0>`)**: wired `set_co_all_cores` to RSMU `0x50` (`scale_f_vid_curve`, signed 16-bit in low 16 bits, strictly undervolt-only `-50..=0` with soft guard `-35` and stock `0`).
+  - Explicitly excluded high-risk opcodes (`0x8F` `set_max_cpu_boost_clk` and raw VID forcing `0x0F`/`0x6D`) to prevent uncapped boost-clock board damage.
+- Extended `zensmu debug probe` on Cyan Skillfish to display strictly read-only RSMU Queue 3 status (`0x36` CPU mV, `0x37` GPU mV, `0x40` Tctl max °C), updated `feature_summary()` `pbo_limits` and TUI overview write-only CO messaging for partial-capability platforms, and bumped bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to `v0.3.5` (unprivileged `O_RDONLY` allowlist for verified Cyan Skillfish Queue 3 getters).
+
 ## [v0.10.2] - 2026-12-06
 - Extended `zensmu debug probe` (unprivileged) to capture Linux CPU frequency/ACPI/boost controls (`scaling_driver`, `scaling_governor`, P-states, `boost`, `EPP`) and `amdgpu` DRM power/clock controls (`power_dpm_force_performance_level`, `hwmon` `power1_cap*`, `pp_dpm_*`, `pp_od_clk_voltage`) to surface all available thermal/power tuning knobs on semi-custom APUs like the AMD BC-250 (#36).
 - Added `zensmu debug smn-dump <ADDR> [-c N]` (root, strictly read-only, 1..=64 aligned 32-bit dwords) for safe contiguous SMN register inspection via `ryzen_smu`.

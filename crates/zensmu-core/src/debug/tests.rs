@@ -52,6 +52,21 @@ impl SmuTransport for CyanSkillfishStubTransport {
                 hw_status: None,
                 args: [0x0058_0600, 0, 0, 0, 0, 0],
             }),
+            (Mailbox::Rsmu, 0x36) => Ok(MailboxResponse {
+                driver_status: SmuStatus::Ok,
+                hw_status: None,
+                args: [1050, 0, 0, 0, 0, 0],
+            }),
+            (Mailbox::Rsmu, 0x37) => Ok(MailboxResponse {
+                driver_status: SmuStatus::Ok,
+                hw_status: None,
+                args: [925, 0, 0, 0, 0, 0],
+            }),
+            (Mailbox::Rsmu, 0x40) => Ok(MailboxResponse {
+                driver_status: SmuStatus::Ok,
+                hw_status: None,
+                args: [100, 0, 0, 0, 0, 0],
+            }),
             _ => Ok(MailboxResponse {
                 driver_status: SmuStatus::UnknownCmd,
                 hw_status: None,
@@ -228,6 +243,13 @@ fn parse_u32_auto_and_modules_and_debug_calls() {
         .detail
         .contains("88.6.0"));
     assert!(probe.mp1_test_message.is_none());
+    let q3 = probe
+        .cyan_skillfish_rsmu
+        .as_ref()
+        .expect("cyan skillfish Q3 RSMU probe should be populated");
+    assert_eq!(q3.cpu_voltage_mv, Some(1050));
+    assert_eq!(q3.gpu_voltage_mv, Some(925));
+    assert_eq!(q3.cpu_temp_max_c, Some(100));
 
     let dump = execute_debug_smn_dump(&mock, 0x03B1_0A80, 2).unwrap();
     assert_eq!(dump.entries.len(), 2);
@@ -293,4 +315,217 @@ fn reads_cpufreq_and_drm_power_controls_from_dirs() {
     assert_eq!(ctrls[0].power_cap_max_w, Some(200.0));
     assert_eq!(ctrls[0].pp_od_clk_voltage.len(), 3);
     assert_eq!(ctrls[0].pp_dpm_sclk.len(), 2);
+}
+
+#[test]
+fn cyan_skillfish_safe_controls_bounds_readback_and_stock_reset() {
+    use crate::hw::hwmon::AmdgpuApuTelemetry;
+    use crate::hw::identity::HardwareContext;
+    use crate::hw::profiles::capabilities_for;
+    use crate::hw::topology::CpuTopology;
+    use crate::ops::{co, pbo, pm_table};
+    use crate::safety::bounds::{
+        tctl_max_c_for, validate_co_margin_for_codename, validate_tctl_celsius_for,
+    };
+    use crate::session::reset_to_stock;
+    use std::sync::Mutex;
+
+    // 1. Bounds: CO is strictly undervolt-only (-50..=0, soft -35); Tctl max is 100 C (soft 95 C).
+    assert!(matches!(
+        validate_co_margin_for_codename("co_margin", 1, Codename::CyanSkillfish, true),
+        Err(Error::OutOfBounds { .. })
+    ));
+    assert!(
+        validate_co_margin_for_codename("co_margin", 0, Codename::CyanSkillfish, false).is_ok()
+    );
+    assert!(
+        validate_co_margin_for_codename("co_margin", -20, Codename::CyanSkillfish, false).is_ok()
+    );
+    assert!(matches!(
+        validate_co_margin_for_codename("co_margin", -40, Codename::CyanSkillfish, false),
+        Err(Error::ExtremeValueBlocked { .. })
+    ));
+    assert!(
+        validate_co_margin_for_codename("co_margin", -40, Codename::CyanSkillfish, true).is_ok()
+    );
+    assert_eq!(tctl_max_c_for(Codename::CyanSkillfish), 100);
+    assert!(matches!(
+        validate_tctl_celsius_for(Codename::CyanSkillfish, 101, true),
+        Err(Error::OutOfBounds { .. })
+    ));
+    assert!(validate_tctl_celsius_for(Codename::CyanSkillfish, 85, false).is_ok());
+    assert!(matches!(
+        validate_tctl_celsius_for(Codename::CyanSkillfish, 100, false),
+        Err(Error::ExtremeValueBlocked { .. })
+    ));
+    assert!(validate_tctl_celsius_for(Codename::CyanSkillfish, 100, true).is_ok());
+
+    // 2. Stateful mock BC-250 transport tracking RSMU 0x50, 0x77, 0x8B, and live 0x40 readback.
+    struct StatefulBc250Transport {
+        tctl_c: Mutex<u32>,
+        calls: Mutex<Vec<(Mailbox, u32, SmuArgs)>>,
+    }
+
+    impl SmuTransport for StatefulBc250Transport {
+        fn read_info(&self) -> Result<DriverSysfsInfo> {
+            Ok(DriverSysfsInfo {
+                drv_version: "0.3.5".into(),
+                smu_version: "88.6.0".into(),
+                codename_id: Codename::CyanSkillfish as u32,
+                mp1_if_version: 5,
+                has_rsmu: true,
+                has_pm_table: false,
+                pm_table_version: None,
+                pm_table_size: None,
+            })
+        }
+
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            Err(Error::UnsupportedCapability {
+                capability: "pm_table",
+                codename: "Cyan Skillfish".into(),
+            })
+        }
+
+        fn read_amdgpu_apu_telemetry(&self) -> Option<AmdgpuApuTelemetry> {
+            let snap = parse_gpu_metrics_bytes(
+                "card0",
+                "/sys/class/drm/card0/device/gpu_metrics",
+                &synthetic_gpu_metrics_v2_2(),
+                false,
+            );
+            Some(AmdgpuApuTelemetry {
+                gpu_metrics: snap,
+                k10temp_tctl_c: Some(54.0),
+                amdgpu_edge_c: Some(52.0),
+                amdgpu_ppt_w: Some(45.1),
+                amdgpu_vddgfx_v: Some(0.92),
+                amdgpu_vddnb_v: Some(0.85),
+            })
+        }
+
+        fn send_command(
+            &self,
+            mailbox: Mailbox,
+            opcode: u32,
+            args: SmuArgs,
+            _verify_rsp_smn_addr: Option<u32>,
+        ) -> Result<MailboxResponse> {
+            self.calls.lock().unwrap().push((mailbox, opcode, args));
+            match (mailbox, opcode) {
+                (Mailbox::Rsmu, 0x01) => Ok(MailboxResponse {
+                    driver_status: SmuStatus::Ok,
+                    hw_status: None,
+                    args: [args[0].wrapping_add(1), 0, 0, 0, 0, 0],
+                }),
+                (Mailbox::Rsmu, 0x40) => Ok(MailboxResponse {
+                    driver_status: SmuStatus::Ok,
+                    hw_status: None,
+                    args: [*self.tctl_c.lock().unwrap(), 0, 0, 0, 0, 0],
+                }),
+                (Mailbox::Rsmu, 0x8B) => {
+                    *self.tctl_c.lock().unwrap() = args[0];
+                    Ok(MailboxResponse {
+                        driver_status: SmuStatus::Ok,
+                        hw_status: None,
+                        args,
+                    })
+                }
+                (Mailbox::Rsmu, 0x50 | 0x77) => Ok(MailboxResponse {
+                    driver_status: SmuStatus::Ok,
+                    hw_status: None,
+                    args,
+                }),
+                _ => Ok(MailboxResponse {
+                    driver_status: SmuStatus::UnknownCmd,
+                    hw_status: None,
+                    args: [0; 6],
+                }),
+            }
+        }
+
+        fn read_smn(&self, _addr: u32) -> Result<u32> {
+            Ok(1)
+        }
+    }
+
+    let transport = StatefulBc250Transport {
+        tctl_c: Mutex::new(100),
+        calls: Mutex::new(Vec::new()),
+    };
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::CyanSkillfish,
+        cpuid: None,
+        topology: CpuTopology::fallback(6),
+        capabilities: capabilities_for(Codename::CyanSkillfish).unwrap(),
+    };
+
+    // Telemetry populates live tctl_limit_c from RSMU 0x40.
+    let telem = pm_table::read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(telem.tctl_limit_c, Some(100.0));
+    assert_eq!(telem.tctl_value_c, Some(54.0));
+
+    // All-core CO -15 encodes signed 16-bit in low 16 bits (0x0000_FFF1) on RSMU 0x50.
+    let co_ops = co::set_co_all(&transport, &hw, -15, false, false).unwrap();
+    assert_eq!(co_ops.len(), 1);
+    assert_eq!(co_ops[0].opcode, 0x50);
+    assert_eq!(co_ops[0].args[0], 0x0000_FFF1);
+
+    // PBO Tctl 85 C writes RSMU 0x8B and verifies live readback via RSMU 0x40.
+    let tctl_ops = pbo::set_pbo(
+        &transport,
+        &hw,
+        &pbo::PboSetRequest {
+            tctl_c: Some(85),
+            ..Default::default()
+        },
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(tctl_ops.len(), 1);
+    assert_eq!(tctl_ops[0].opcode, 0x8B);
+    assert_eq!(tctl_ops[0].args[0], 85);
+    assert!(!tctl_ops[0].readback_unavailable);
+    assert_eq!(
+        pm_table::read_telemetry(&transport, &hw)
+            .unwrap()
+            .tctl_limit_c,
+        Some(85.0)
+    );
+
+    // PBO TDC 90 A writes 90_000 mA to RSMU 0x77 (readback unavailable, succeeds cleanly).
+    let tdc_ops = pbo::set_pbo(
+        &transport,
+        &hw,
+        &pbo::PboSetRequest {
+            tdc_a: Some(90),
+            ..Default::default()
+        },
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(tdc_ops.len(), 1);
+    assert_eq!(tdc_ops[0].opcode, 0x77);
+    assert_eq!(tdc_ops[0].args[0], 90_000);
+    assert!(tdc_ops[0].readback_unavailable);
+
+    // reset_to_stock reverts CO -> 0 (0x50) and Tctl -> 100 C (0x8B).
+    let reset_ops = reset_to_stock(&transport, &hw, false).unwrap();
+    assert!(reset_ops
+        .iter()
+        .any(|op| op.opcode == 0x50 && op.args[0] == 0));
+    assert!(reset_ops
+        .iter()
+        .any(|op| op.opcode == 0x8B && op.args[0] == 100));
+    assert_eq!(*transport.tctl_c.lock().unwrap(), 100);
+
+    // Second reset_to_stock sees Tctl already at stock 100 C and skips 0x8B.
+    let reset_ops2 = reset_to_stock(&transport, &hw, false).unwrap();
+    assert!(reset_ops2
+        .iter()
+        .any(|op| op.opcode == 0x50 && op.args[0] == 0));
+    assert!(!reset_ops2.iter().any(|op| op.opcode == 0x8B));
 }

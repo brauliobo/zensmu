@@ -691,7 +691,10 @@ pub(super) fn build_co_summary_lines<'a>(
                 lines.push(Line::from(pill_spans));
             }
         }
-        MailboxState::Unsupported if hw.capabilities.set_co_per_core.is_some() => {
+        MailboxState::Unsupported
+            if hw.capabilities.set_co_per_core.is_some()
+                || hw.capabilities.set_co_all_cores.is_some() =>
+        {
             lines.push(Line::from(vec![
                 Span::styled("CO: ", Style::default().fg(palette::MUTED)),
                 Span::styled(

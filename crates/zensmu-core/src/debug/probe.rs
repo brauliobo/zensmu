@@ -160,6 +160,18 @@ pub struct SmuProbeOutcome {
     pub raw: Option<SmuRawCallResult>,
 }
 
+/// Strictly read-only RSMU Queue 3 telemetry probe for Cyan Skillfish / AMD BC-250
+/// (Robin 5 firmware `88.6.0`, requires `brauliobo/ryzen_smu >= 0.3.5` unprivileged).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CyanSkillfishRsmuProbe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_voltage_mv: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_voltage_mv: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_temp_max_c: Option<u32>,
+}
+
 /// Complete strictly read-only system & SMU debug probe snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemDebugProbe {
@@ -181,6 +193,8 @@ pub struct SystemDebugProbe {
     pub mp1_test_message: Option<SmuProbeOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mp1_smu_version: Option<SmuProbeOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cyan_skillfish_rsmu: Option<CyanSkillfishRsmuProbe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpufreq: Option<CpufreqSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -446,11 +460,15 @@ pub(super) fn collect_system_debug_probe_inner(
     let mut rsmu_smu_version = None;
     let mut mp1_test_message = None;
     let mut mp1_smu_version = None;
+    let mut cyan_skillfish_rsmu = None;
 
     if let Some(ref drv) = driver {
         if drv.has_rsmu {
             rsmu_test_message = Some(probe_test_message(transport, Mailbox::Rsmu, rsmu_rsp));
             rsmu_smu_version = Some(probe_smu_version(transport, Mailbox::Rsmu, rsmu_rsp));
+            if codename == Some(Codename::CyanSkillfish) {
+                cyan_skillfish_rsmu = probe_cyan_skillfish_rsmu(transport, rsmu_rsp);
+            }
         }
         // Only probe MP1 when the driver exposes a valid MP1 interface (mp1_if_version < 5).
         if drv.mp1_if_version < 5 {
@@ -473,6 +491,7 @@ pub(super) fn collect_system_debug_probe_inner(
         rsmu_smu_version,
         mp1_test_message,
         mp1_smu_version,
+        cyan_skillfish_rsmu,
         cpufreq: None,
         drm_controls: Vec::new(),
         gpu_metrics,
@@ -601,6 +620,27 @@ fn probe_smu_version(
             raw: None,
         },
     }
+}
+
+fn probe_cyan_skillfish_rsmu(
+    transport: &dyn SmuTransport,
+    verify_rsp: Option<u32>,
+) -> Option<CyanSkillfishRsmuProbe> {
+    let query_u32 = |op: u32| -> Option<u32> {
+        let res = execute_debug_smu(transport, Mailbox::Rsmu, op, [0; 6], verify_rsp).ok()?;
+        res.effective_status.is_ok().then_some(res.output_args[0])
+    };
+    let cpu_voltage_mv = query_u32(0x36).filter(|&mv| (200..=2000).contains(&mv));
+    let gpu_voltage_mv = query_u32(0x37).filter(|&mv| (200..=2000).contains(&mv));
+    let cpu_temp_max_c = query_u32(0x40).filter(|&c| (40..=105).contains(&c));
+    if cpu_voltage_mv.is_none() && gpu_voltage_mv.is_none() && cpu_temp_max_c.is_none() {
+        return None;
+    }
+    Some(CyanSkillfishRsmuProbe {
+        cpu_voltage_mv,
+        gpu_voltage_mv,
+        cpu_temp_max_c,
+    })
 }
 
 fn format_smu_version_u32(raw: u32) -> String {

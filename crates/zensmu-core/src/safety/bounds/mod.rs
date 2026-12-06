@@ -37,6 +37,8 @@ pub const TCTL_MIN_C: u32 = 40;
 pub const TCTL_MAX_C: u32 = 95;
 pub const TCTL_SOFT_MAX_C: u32 = 95;
 pub const APU_TCTL_MAX_C: u32 = 105;
+/// Cyan Skillfish / AMD BC-250 (`0x8B` `set_cpu_max_temperature`) stock ceiling is `100°C`.
+pub const CYAN_SKILLFISH_TCTL_MAX_C: u32 = 100;
 
 pub const PBO_SCALAR_MIN: u32 = 1;
 pub const PBO_SCALAR_MAX: u32 = 10;
@@ -634,9 +636,12 @@ pub fn validate_edc_amps(amps: u32, allow_extreme: bool) -> Result<()> {
 }
 
 /// Return the hard maximum Tctl/TjMax thermal ceiling in °C for a given CPU codename
-/// (`95°C` on desktop CPUs, `105°C` on mobile APUs whose factory TjMax is 100–105°C).
+/// (`95°C` on desktop CPUs, `100°C` on Cyan Skillfish / BC-250, `105°C` on mobile APUs
+/// whose factory TjMax is 100–105°C).
 pub fn tctl_max_c_for(codename: Codename) -> u32 {
-    if codename.is_apu() {
+    if codename == Codename::CyanSkillfish {
+        CYAN_SKILLFISH_TCTL_MAX_C
+    } else if codename.is_apu() {
         APU_TCTL_MAX_C
     } else {
         TCTL_MAX_C
@@ -653,6 +658,8 @@ pub fn validate_tctl_celsius(temp_c: u32, _allow_extreme: bool) -> Result<()> {
 /// Validate PBO thermal throttle limit (Tctl / TjMax) in degrees Celsius for a specific CPU codename.
 ///
 /// - Desktop CPUs: hard ceiling `95°C` (never overridden by `allow_extreme`).
+/// - Cyan Skillfish (AMD BC-250): conservative soft ceiling `95°C`, hard ceiling `100°C`
+///   (matching stock firmware `88.6.0` `0x8B` max `100°C`).
 /// - Mobile APUs (e.g. Cezanne 5800H with 100°C factory Tctl / 105°C TjMax): conservative soft
 ///   ceiling `95°C`, hard ceiling `105°C` (requires `allow_extreme` above `95°C`, allowing
 ///   snapshot restore and boot persistence on 100°C laptops).
@@ -666,7 +673,7 @@ pub fn validate_tctl_celsius_for(
             "pbo.tctl_c",
             temp_c,
             TCTL_MIN_C,
-            APU_TCTL_MAX_C,
+            tctl_max_c_for(codename),
             TCTL_SOFT_MAX_C,
             "°C",
             allow_extreme,

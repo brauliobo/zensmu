@@ -168,9 +168,9 @@ impl CpuCapabilities {
             (
                 "pbo_limits",
                 self.set_ppt.is_some()
-                    && self.set_tdc.is_some()
-                    && self.set_edc.is_some()
-                    && self.set_tctl.is_some(),
+                    || self.set_tdc.is_some()
+                    || self.set_edc.is_some()
+                    || self.set_tctl.is_some(),
             ),
             ("pbo_scalar", self.set_pbo_scalar.is_some()),
             ("fmax_boost_limit", self.set_fmax.is_some()),
@@ -782,12 +782,21 @@ fn zen5_shimada_peak(codename: Codename) -> CpuCapabilities {
 
 /// Semi-custom Zen 2 APU: Cyan Skillfish / Oberon (e.g. AMD BC-250, family `0x17` model `0x47`).
 ///
-/// Supported experimentally by `brauliobo/ryzen_smu >= 0.3.4` (`codename_id = 28`, PCI root
-/// `1022:13e0`, RSMU `0x3B10A20`/`0x3B10A80`/`0x3B10A88`, MP1 disabled so `ryzen_smu` never
-/// collides with `amdgpu`'s `smu_v11_0_0` mailbox).
+/// Supported by `brauliobo/ryzen_smu >= 0.3.4` (`codename_id = 28`, PCI root `1022:13e0`,
+/// Queue 3 RSMU `0x3B10A20`/`0x3B10A80`/`0x3B10A88`, MP1 disabled so `ryzen_smu` never
+/// collides with `amdgpu`'s `smu_v11_0_0` Queue 0 mailbox). Unprivileged Queue 3 getters
+/// (`0x36`, `0x37`, `0x40`, `0x42`, `0x43`, ...) require `brauliobo/ryzen_smu >= 0.3.5`.
 ///
-/// Read-only initial profile: zero write opcodes are enabled until firmware `88.6.0` RSMU
-/// capabilities are hardware-verified on GitHub issue #36.
+/// Safe, reversible Queue 3 controls cross-referenced against Robin 5 firmware `88.6.0`
+/// (`bc250-collective/bc250_smu_oc` & `amd_smu_reverse_engineering`, GitHub issue #36):
+/// - `set_co_all_cores`: RSMU `0x50` (`scale_f_vid_curve`, signed 16-bit in low 16 bits,
+///   strictly undervolt-only `-50..=0`, soft `-35`, stock `0`).
+/// - `set_tdc`: RSMU `0x77` (`set_cpu_max_current`, mA).
+/// - `set_tctl`: RSMU `0x8B` (`set_cpu_max_temperature`, °C `40..=100`, soft `95`, stock `100`,
+///   with live readback via RSMU `0x40` `get_cpu_temp_max`).
+///
+/// High-risk opcodes (`0x8F` `set_max_cpu_boost_clk` which can brick boards if raised above
+/// 3500 MHz without VID capping, and raw VID forcing `0x0F`/`0x6D`) are intentionally excluded.
 fn apu_cyan_skillfish(codename: Codename) -> CpuCapabilities {
     CpuCapabilities {
         codename,
@@ -796,20 +805,24 @@ fn apu_cyan_skillfish(codename: Codename) -> CpuCapabilities {
             rsmu_rsp: Some(0x03B1_0A80),
             mp1_rsp: None,
         },
-        co_bounds: None,
+        co_bounds: Some(CoBounds {
+            min: -50,
+            max: 0,
+            soft_min: -35,
+        }),
         test_message_rsmu: Some(OpcodeSpec::rsmu(0x01)),
         test_message_mp1: None,
         get_co_per_core: None,
         set_co_per_core: None,
-        set_co_all_cores: None,
+        set_co_all_cores: Some(DualOpcode::rsmu_only(0x50)),
         get_igpu_co: None,
         set_igpu_co: None,
         get_curve_shaper: None,
         set_curve_shaper: None,
         set_ppt: None,
-        set_tdc: None,
+        set_tdc: Some(DualOpcode::rsmu_only(0x77)),
         set_edc: None,
-        set_tctl: None,
+        set_tctl: Some(DualOpcode::rsmu_only(0x8B)),
         get_pbo_scalar: None,
         set_pbo_scalar: None,
         set_pbo_en: None,

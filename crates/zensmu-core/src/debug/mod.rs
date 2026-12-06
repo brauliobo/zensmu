@@ -15,7 +15,7 @@ pub use gpu_metrics::{
 pub use probe::{
     collect_system_debug_probe, detect_cpufreq_summary, detect_drm_power_controls,
     detect_root_complex_pci, execute_debug_smn_dump, execute_debug_smn_read, execute_debug_smu,
-    is_readonly_debug_opcode, parse_u32_auto, CpufreqSummary, DrmPowerControlsSummary,
-    LoadedModuleSummary, PciDeviceSummary, SmnDumpResult, SmnReadResult, SmuProbeOutcome,
-    SmuRawCallResult, SystemDebugProbe, MAX_SMN_DUMP_COUNT,
+    is_readonly_debug_opcode, parse_u32_auto, CpufreqSummary, CyanSkillfishRsmuProbe,
+    DrmPowerControlsSummary, LoadedModuleSummary, PciDeviceSummary, SmnDumpResult, SmnReadResult,
+    SmuProbeOutcome, SmuRawCallResult, SystemDebugProbe, MAX_SMN_DUMP_COUNT,
 };

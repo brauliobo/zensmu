@@ -259,7 +259,7 @@ fn verify_pm_limits_with_delays<F>(
 where
     F: FnMut(&pm_table::TelemetrySnapshot) -> Result<MissingPmFields>,
 {
-    if !hw.driver.has_pm_table {
+    if !hw.driver.has_pm_table && hw.codename != crate::types::Codename::CyanSkillfish {
         return Ok(None);
     }
     if hw

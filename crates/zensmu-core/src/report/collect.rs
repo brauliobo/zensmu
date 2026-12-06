@@ -92,8 +92,16 @@ pub(super) fn collect_debug_report_inner(
                     } else {
                         std::collections::BTreeMap::new()
                     };
-                    let (snap, _) = pm_table::decode_cyan_skillfish_telemetry(
+                    let (mut snap, _) = pm_table::decode_cyan_skillfish_telemetry(
                         &apu, ccd_count, ccd_hwmon, false,
+                    );
+                    let verify_rsp = crate::hw::identity::driver_has_false_ok_bug(&drv.drv_version)
+                        .then(|| capabilities.as_ref().and_then(|c| c.rsp_addrs.rsmu_rsp))
+                        .flatten();
+                    snap.tctl_limit_c = pm_table::read_cyan_skillfish_tctl_limit_c(
+                        transport,
+                        drv.has_rsmu,
+                        verify_rsp,
                     );
                     telemetry = Some(snap);
                 }

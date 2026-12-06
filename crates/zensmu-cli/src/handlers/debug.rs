@@ -308,6 +308,21 @@ fn print_debug_probe(probe: &SystemDebugProbe) {
     if let Some(ref p) = probe.mp1_smu_version {
         println!("MP1  Ver  (0x02) : {}", p.detail);
     }
+    if let Some(ref cs) = probe.cyan_skillfish_rsmu {
+        let mut parts = Vec::new();
+        if let Some(mv) = cs.cpu_voltage_mv {
+            parts.push(format!("CPU={mv} mV (0x36)"));
+        }
+        if let Some(mv) = cs.gpu_voltage_mv {
+            parts.push(format!("GPU={mv} mV (0x37)"));
+        }
+        if let Some(c) = cs.cpu_temp_max_c {
+            parts.push(format!("TctlMax={c}°C (0x40)"));
+        }
+        if !parts.is_empty() {
+            println!("RSMU Q3 Status   : {}", parts.join("  "));
+        }
+    }
 
     if let Some(ref cf) = probe.cpufreq {
         println!();
