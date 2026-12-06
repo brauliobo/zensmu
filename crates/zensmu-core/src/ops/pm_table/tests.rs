@@ -791,7 +791,11 @@ fn dump_raw_pm_table_preserves_unknown_layouts_and_output_aliases() {
 
     let mut transport = MockTransport::granite_ridge_9700x();
     transport.info.pm_table_version = Some(0xdead_beef);
-    let dir = tempfile::tempdir().unwrap();
+    // Private from the start so the output can't be swapped for a symlink before the chmod.
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let out = dir.path().join("pm_table.bin");
     let alias = dir.path().join("alias.bin");
     fs::write(&out, b"previous").unwrap();

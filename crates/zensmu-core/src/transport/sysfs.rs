@@ -565,7 +565,11 @@ mod tests {
     fn read_only_ioctl_node_falls_back_to_rdonly_open() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        // Private from the start so the node can't be swapped for a symlink before the chmods.
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let path = dir.path().join("ryzen_smu");
         fs::write(&path, []).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
