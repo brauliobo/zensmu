@@ -58,15 +58,37 @@ impl RyzenSmuTransaction {
     }
 }
 
-fn read_pm_snapshot(mut read: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
-    // A chunked driver can return EAGAIN after replacing a snapshot. Reopen from offset zero.
-    for _ in 0..2 {
+fn read_pm_snapshot(read: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    read_pm_snapshot_with_delay(read, thread::sleep)
+}
+
+fn read_pm_snapshot_with_delay(
+    mut read: impl FnMut() -> Result<Vec<u8>>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<Vec<u8>> {
+    // A chunked driver can return EAGAIN after replacing a snapshot (reopen immediately
+    // from offset zero), and an overloaded SMU can transiently return EIO on older drivers
+    // that do not retry Busy/Timeout in-kernel (back off briefly and retry).
+    const EIO_BACKOFF_MS: [u64; 2] = [15, 40];
+    let mut stale_retries = 0usize;
+    let mut eio_retries = 0usize;
+    loop {
         match read() {
-            Err(Error::Io { source, .. }) if source.kind() == ErrorKind::WouldBlock => {}
+            Err(Error::Io { source, .. })
+                if source.kind() == ErrorKind::WouldBlock && stale_retries < 2 =>
+            {
+                stale_retries += 1;
+            }
+            Err(Error::Io { source, .. })
+                if source.raw_os_error() == Some(libc::EIO)
+                    && eio_retries < EIO_BACKOFF_MS.len() =>
+            {
+                sleep(Duration::from_millis(EIO_BACKOFF_MS[eio_retries]));
+                eio_retries += 1;
+            }
             result => return result,
         }
     }
-    read()
 }
 
 /// Real Linux transport for `/sys/kernel/ryzen_smu_drv` and atomic `/dev/ryzen_smu` ioctl (`>= 0.3.0`).
@@ -636,5 +658,51 @@ mod tests {
             assert!(matches!(error, Error::Io { source, .. } if source.kind() == kind));
             assert_eq!(attempts, expected_attempts);
         }
+    }
+
+    #[test]
+    fn pm_snapshot_retries_transient_eio_with_backoff() {
+        let mut sleeps = Vec::new();
+        let mut reads = [
+            Err(map_io_err(
+                Path::new("pm_table"),
+                std::io::Error::from_raw_os_error(libc::EIO),
+            )),
+            Err(map_io_err(
+                Path::new("pm_table"),
+                std::io::Error::from_raw_os_error(libc::EIO),
+            )),
+            Ok(vec![7; 64]),
+        ]
+        .into_iter();
+        let snapshot =
+            read_pm_snapshot_with_delay(|| reads.next().unwrap(), |d| sleeps.push(d)).unwrap();
+
+        assert_eq!(snapshot, vec![7; 64]);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_millis(15), Duration::from_millis(40)]
+        );
+
+        // Persistent EIO stops after 3 total attempts (initial + 2 retries).
+        let mut attempts = 0;
+        let mut exhausted_sleeps = Vec::new();
+        let err = read_pm_snapshot_with_delay(
+            || {
+                attempts += 1;
+                Err(map_io_err(
+                    Path::new("pm_table"),
+                    std::io::Error::from_raw_os_error(libc::EIO),
+                ))
+            },
+            |d| exhausted_sleeps.push(d),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Io { source, .. } if source.raw_os_error() == Some(libc::EIO)
+        ));
+        assert_eq!(attempts, 3);
+        assert_eq!(exhausted_sleeps.len(), 2);
     }
 }

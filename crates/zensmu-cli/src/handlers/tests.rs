@@ -601,3 +601,116 @@ fn interrupted_confirmation_input_retries_but_fatal_io_errors_roll_back() {
         );
     }
 }
+
+struct FlakyPmTransport {
+    backend: MockTransport,
+    fail_errnos: std::sync::Mutex<std::collections::VecDeque<Option<i32>>>,
+}
+
+impl FlakyPmTransport {
+    fn new(script: &[Option<i32>]) -> Self {
+        Self {
+            backend: MockTransport::granite_ridge_9700x(),
+            fail_errnos: std::sync::Mutex::new(script.iter().copied().collect()),
+        }
+    }
+}
+
+impl SmuTransport for FlakyPmTransport {
+    fn read_info(&self) -> Result<DriverSysfsInfo> {
+        self.backend.read_info()
+    }
+
+    fn read_pm_table(&self) -> Result<Vec<u8>> {
+        if let Some(Some(errno)) = self.fail_errnos.lock().unwrap().pop_front() {
+            return Err(Error::Io {
+                path: "/sys/kernel/ryzen_smu_drv/pm_table".into(),
+                source: std::io::Error::from_raw_os_error(errno),
+            });
+        }
+        self.backend.read_pm_table()
+    }
+
+    fn send_command(
+        &self,
+        mailbox: Mailbox,
+        opcode: u32,
+        args: SmuArgs,
+        verify: Option<u32>,
+    ) -> Result<MailboxResponse> {
+        self.backend.send_command(mailbox, opcode, args, verify)
+    }
+
+    fn read_smn(&self, addr: u32) -> Result<u32> {
+        self.backend.read_smn(addr)
+    }
+}
+
+#[test]
+fn record_skips_transient_eio_and_finishes_recording() {
+    use super::monitoring::cmd_record_live;
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.csv");
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--quiet",
+        "record",
+        "--interval",
+        "100ms",
+        "--samples",
+        "2",
+        "--output",
+        out.to_str().unwrap(),
+    ])
+    .unwrap();
+    let Command::Record(rec) = &cli.command else {
+        panic!("expected record command");
+    };
+    let transport = FlakyPmTransport::new(&[None, Some(libc::EIO), Some(libc::EIO), None]);
+    let outcome = cmd_record_live(&cli, &transport, rec).unwrap();
+    assert!(matches!(outcome, super::CliOutcome::Success));
+
+    let csv = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(csv.lines().count(), 3); // header + 2 valid samples
+}
+
+#[test]
+fn record_aborts_after_sustained_eio_and_flushes_partial_output() {
+    use super::monitoring::cmd_record_live;
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("partial.csv");
+    let cli = Cli::try_parse_from([
+        "zensmu",
+        "--no-cpuid-check",
+        "--quiet",
+        "record",
+        "--interval",
+        "100ms",
+        "--samples",
+        "5",
+        "--output",
+        out.to_str().unwrap(),
+    ])
+    .unwrap();
+    let Command::Record(rec) = &cli.command else {
+        panic!("expected record command");
+    };
+    let transport = FlakyPmTransport::new(&[
+        None,
+        Some(libc::EIO),
+        Some(libc::EIO),
+        Some(libc::EIO),
+        Some(libc::EIO),
+        Some(libc::EIO),
+    ]);
+    let Err(err) = cmd_record_live(&cli, &transport, rec) else {
+        panic!("expected sustained EIO error");
+    };
+    assert!(err.is_transient_telemetry_io());
+
+    let csv = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(csv.lines().count(), 2); // header + 1 flushed sample
+}

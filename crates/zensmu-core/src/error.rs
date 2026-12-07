@@ -213,6 +213,18 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns true when an I/O error is a transient PM-table read hiccup
+    /// (`EIO` from a busy/timed-out SMU under heavy load, or `EAGAIN`/`WouldBlock`
+    /// from a concurrent snapshot refresh).
+    pub fn is_transient_telemetry_io(&self) -> bool {
+        matches!(
+            self,
+            Self::Io { source, .. }
+                if source.raw_os_error() == Some(libc::EIO)
+                    || source.kind() == std::io::ErrorKind::WouldBlock
+        )
+    }
+
     /// Returns true when this error indicates an untested CPU, unrecognized PM table
     /// version, CPUID mismatch, or unexpected SMU/verification error where a
     /// privacy-safe GitHub diagnostic report helps add hardware support or fix a bug.

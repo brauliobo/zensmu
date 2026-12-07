@@ -28,6 +28,7 @@ use zensmu_core::safety::bounds;
 use zensmu_core::transport::SmuTransport;
 
 const ERR_COMBINE_OUTPUT_AND_PTS: &str = "cannot combine --output and --pts-name";
+const MAX_CONSECUTIVE_TRANSIENT_READ_ERRORS: u32 = 5;
 
 fn format_user_service_note(service_name: &str, enable: bool, dry_run: bool) -> String {
     match (enable, dry_run) {
@@ -64,23 +65,40 @@ pub(super) fn cmd_telemetry(
             let is_tty = io::stdout().is_terminal();
 
             install_sigint_handler();
+            let mut consecutive_read_errors = 0u32;
             while !INTERRUPTED.load(Ordering::SeqCst) {
-                let snap = pm_table::read_telemetry(transport, &hw)?;
-                if cli.json {
-                    print_json_compact(&snap);
-                    let _ = io::stdout().flush();
-                } else {
-                    if is_tty {
-                        print!("\x1b[2J\x1b[H");
-                    } else {
-                        println!("---");
+                match pm_table::read_telemetry(transport, &hw) {
+                    Ok(snap) => {
+                        consecutive_read_errors = 0;
+                        if cli.json {
+                            print_json_compact(&snap);
+                            let _ = io::stdout().flush();
+                        } else {
+                            if is_tty {
+                                print!("\x1b[2J\x1b[H");
+                            } else {
+                                println!("---");
+                            }
+                            print_telemetry(&snap);
+                            if is_tty {
+                                println!();
+                                println!("Refreshing every {interval_ms} ms (Ctrl-C to exit)...");
+                            }
+                            let _ = io::stdout().flush();
+                        }
                     }
-                    print_telemetry(&snap);
-                    if is_tty {
-                        println!();
-                        println!("Refreshing every {interval_ms} ms (Ctrl-C to exit)...");
+                    Err(err) if err.is_transient_telemetry_io() => {
+                        consecutive_read_errors += 1;
+                        if !cli.quiet {
+                            eprintln!(
+                                "warning: transient telemetry read error (skipping sample; {consecutive_read_errors}/{MAX_CONSECUTIVE_TRANSIENT_READ_ERRORS}): {err}"
+                            );
+                        }
+                        if consecutive_read_errors >= MAX_CONSECUTIVE_TRANSIENT_READ_ERRORS {
+                            return Err(err);
+                        }
                     }
-                    let _ = io::stdout().flush();
+                    Err(err) => return Err(err),
                 }
 
                 let target = Instant::now() + Duration::from_millis(interval_ms);
@@ -371,10 +389,33 @@ pub(super) fn cmd_record_live(
     let started = Instant::now();
     let deadline = duration_ms.map(|ms| started + Duration::from_millis(ms));
     let interval = Duration::from_millis(interval_ms);
+    let mut consecutive_read_errors = 0u32;
+    let mut skipped_samples = 0u64;
 
     while !INTERRUPTED.load(Ordering::SeqCst) {
-        let snap = pm_table::read_telemetry(transport, &hw)?;
-        recorder.write_snapshot(&snap)?;
+        match pm_table::read_telemetry(transport, &hw) {
+            Ok(snap) => {
+                consecutive_read_errors = 0;
+                recorder.write_snapshot(&snap)?;
+            }
+            Err(err) if err.is_transient_telemetry_io() => {
+                consecutive_read_errors += 1;
+                skipped_samples += 1;
+                if !cli.quiet {
+                    eprintln!(
+                        "warning: transient telemetry read error (skipping sample; {consecutive_read_errors}/{MAX_CONSECUTIVE_TRANSIENT_READ_ERRORS}): {err}"
+                    );
+                }
+                if consecutive_read_errors >= MAX_CONSECUTIVE_TRANSIENT_READ_ERRORS {
+                    let _ = recorder.flush();
+                    return Err(err);
+                }
+            }
+            Err(err) => {
+                let _ = recorder.flush();
+                return Err(err);
+            }
+        }
 
         if let Some(max_samples) = rec.samples {
             if recorder.stats().samples_written >= max_samples {
@@ -410,6 +451,11 @@ pub(super) fn cmd_record_live(
         print_json(&stats);
     } else if !cli.quiet {
         print_record_stats(&stats, resolved_pts_name.as_deref());
+        if skipped_samples > 0 {
+            eprintln!(
+                "Skipped {skipped_samples} sample(s) due to transient telemetry read errors."
+            );
+        }
     }
 
     Ok(CliOutcome::Success)
