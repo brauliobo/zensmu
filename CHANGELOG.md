@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.5] - 2026-12-07
+- Fixed transient `I/O error on /sys/kernel/ryzen_smu_drv/pm_table` under heavy CPU saturation (#42):
+  - Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS driver pin to **`v0.4.1`**, retrying transient `SMU_Return_CmdRejectedBusy` (`0xFC`) and `SMU_Return_CommandTimeout` (`0xFB`) alongside `0xFD` during PM table transfers with escalating backoff (`10, 25, 100, 250, 250` ms) and rate-limited status logging.
+  - Added brief transient `EIO` retry (`15 ms`, `40 ms`) in `SysfsTransport::read_pm_table()` so single-shot commands and older driver installs also recover cleanly.
+  - Made `zensmu record` and `zensmu telemetry watch` skip isolated transient `EIO`/`EAGAIN` ticks with a stderr warning (aborting only after 5 consecutive failures) and always flush recorded output on exit.
+
 ## [v0.10.4] - 2026-12-06
 - Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS driver pin to **`v0.4.0`**:
   - Table-driven per-codename platform descriptors (`smu_platforms.h`), fixed uninitialized `pm_table_version` logging in `smu_read_pm_table()`, and hardened `libsmu` (`_Thread_local` + `snprintf` + `O_RDONLY` fallback).
