@@ -1,9 +1,11 @@
 //! Async-signal-safe SIGINT/SIGTERM handlers and thread stop bridge.
 
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use zensmu_core::error::{Error, Result};
 
 pub(super) static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -11,19 +13,25 @@ extern "C" fn handle_sigint(_sig: libc::c_int) {
     INTERRUPTED.store(true, Ordering::SeqCst);
 }
 
-pub(super) fn install_sigint_handler() {
-    INTERRUPTED.store(false, Ordering::SeqCst);
-    unsafe {
-        libc::signal(libc::SIGINT, handle_sigint as *const () as usize);
+fn install_signal(signal: libc::c_int, name: &str) -> Result<()> {
+    if unsafe { libc::signal(signal, handle_sigint as *const () as usize) } == libc::SIG_ERR {
+        return Err(Error::Io {
+            path: format!("{name} handler"),
+            source: io::Error::last_os_error(),
+        });
     }
+    Ok(())
 }
 
-pub(super) fn install_stop_signal_handlers() {
+pub(super) fn install_sigint_handler() -> Result<()> {
     INTERRUPTED.store(false, Ordering::SeqCst);
-    unsafe {
-        libc::signal(libc::SIGINT, handle_sigint as *const () as usize);
-        libc::signal(libc::SIGTERM, handle_sigint as *const () as usize);
-    }
+    install_signal(libc::SIGINT, "SIGINT")
+}
+
+pub(super) fn install_stop_signal_handlers() -> Result<()> {
+    INTERRUPTED.store(false, Ordering::SeqCst);
+    install_signal(libc::SIGINT, "SIGINT")?;
+    install_signal(libc::SIGTERM, "SIGTERM")
 }
 
 /// Bridges the async-signal-safe `INTERRUPTED` flag to a shared `Arc<AtomicBool>`
@@ -35,8 +43,8 @@ pub(super) struct SignalStopBridge {
 }
 
 impl SignalStopBridge {
-    pub(super) fn install() -> Self {
-        install_stop_signal_handlers();
+    pub(super) fn install() -> Result<Self> {
+        install_stop_signal_handlers()?;
         let stop_flag = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let t_stop = Arc::clone(&stop_flag);
@@ -52,12 +60,15 @@ impl SignalStopBridge {
                     thread::sleep(Duration::from_millis(25));
                 }
             })
-            .ok();
-        Self {
+            .map_err(|source| Error::Io {
+                path: "signal stop bridge thread".into(),
+                source,
+            })?;
+        Ok(Self {
             stop_flag,
             done,
-            handle,
-        }
+            handle: Some(handle),
+        })
     }
 
     pub(super) fn stop_flag(&self) -> &Arc<AtomicBool> {
