@@ -190,23 +190,56 @@ jobs:
               --generate-notes
           fi
 
-      - name: Update Homebrew Formula on main
+      - name: Update Homebrew & Arch Manifests on main
         if: ${{ github.ref_type == 'tag' }}
         env:
+          TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           SHA256="$(awk '{print $1}' "dist/zensmu-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")"
-          git fetch origin main
+          git fetch origin main --tags
           git checkout -B main origin/main
+
+          # Compute Arch VCS pkgver from the tag commit itself (before the manifest commit)
+          GIT_VER="$(git describe --long --tags --abbrev=7 "${TAG}" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g')"
+
           sed -i \
             -e "s/^  version \".*\"/  version \"${VERSION}\"/" \
             -e "s/^  sha256 \".*\"/  sha256 \"${SHA256}\"/" \
             Formula/zensmu.rb
-          if ! git diff --quiet Formula/zensmu.rb; then
+
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=${GIT_VER}/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            packaging/arch/PKGBUILD
+          sed -i \
+            -e "s/^\tpkgver = .*/\tpkgver = ${GIT_VER}/" \
+            -e "s/^\tpkgrel = .*/\tpkgrel = 1/" \
+            packaging/arch/.SRCINFO
+
+          TAR_URL="https://github.com/brauliobo/zensmu/releases/download/v${VERSION}/zensmu-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=${VERSION}/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s/^sha256sums=.*/sha256sums=('${SHA256}')/" \
+            packaging/arch/zensmu-bin/PKGBUILD
+          sed -i \
+            -e "s/^\tpkgver = .*/\tpkgver = ${VERSION}/" \
+            -e "s/^\tpkgrel = .*/\tpkgrel = 1/" \
+            -e "s|^\tsource = .*|\tsource = zensmu-bin-${VERSION}-x86_64.tar.gz::${TAR_URL}|" \
+            -e "s/^\tsha256sums = .*/\tsha256sums = ${SHA256}/" \
+            packaging/arch/zensmu-bin/.SRCINFO
+
+          if ! git diff --quiet Formula/zensmu.rb packaging/arch; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add Formula/zensmu.rb
-            git commit -m "chore(homebrew): bump formula to ${VERSION}"
+            git add \
+              Formula/zensmu.rb \
+              packaging/arch/PKGBUILD \
+              packaging/arch/.SRCINFO \
+              packaging/arch/zensmu-bin/PKGBUILD \
+              packaging/arch/zensmu-bin/.SRCINFO
+            git commit -m "chore(release): sync Homebrew and Arch manifests for ${TAG} [skip ci]"
             git push origin main
           fi

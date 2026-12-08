@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build release binaries, create the zensmu-bin Arch package (.pkg.tar.zst),
-# and optionally publish it to a local pacman repository (e.g. /srv/wb-archer).
+# and optionally publish it to a local pacman repository (`--publish <repo-dir> [db-file]`).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -47,7 +47,7 @@ sed -i "s|^pkgrel=.*|pkgrel=${PKGREL}|" "${BUILD_DIR}/PKGBUILD"
 echo "==> Running makepkg"
 (cd "${BUILD_DIR}" && makepkg -f --noconfirm)
 
-PKG_FILE="$(ls "${BUILD_DIR}"/zensmu-bin-*.pkg.tar.zst | head -n 1)"
+PKG_FILE="$(find "${BUILD_DIR}" -maxdepth 1 -name 'zensmu-bin-*.pkg.tar.zst' | head -n 1)"
 OUT_DIR="${REPO_ROOT}/dist"
 mkdir -p "${OUT_DIR}"
 cp "${PKG_FILE}" "${OUT_DIR}/"
@@ -55,16 +55,21 @@ FINAL_PKG="${OUT_DIR}/$(basename "${PKG_FILE}")"
 echo "==> Built package: ${FINAL_PKG}"
 
 if [[ "${1:-}" == "--publish" ]]; then
-    REPO_DIR="${2:-/srv/wb-archer}"
-    DB_NAME="${3:-wb-archer.db.tar.gz}"
+    REPO_DIR="${2:-${PACMAN_REPO_DIR:-}}"
+    if [[ -z "${REPO_DIR}" ]]; then
+        echo "error: --publish requires <repo-dir> (or PACMAN_REPO_DIR)" >&2
+        exit 2
+    fi
+    DEFAULT_DB="$(basename "${REPO_DIR}").db.tar.gz"
+    DB_NAME="${3:-${PACMAN_REPO_DB:-${DEFAULT_DB}}}"
     echo "==> Publishing $(basename "${FINAL_PKG}") to ${REPO_DIR} (${DB_NAME})"
     sudo install -Dm644 -o root -g http "${FINAL_PKG}" "${REPO_DIR}/$(basename "${FINAL_PKG}")"
-    sudo repo-add "${REPO_DIR}/${DB_NAME}" "${REPO_DIR}/$(basename "${FINAL_PKG}")"
+    sudo repo-add -R "${REPO_DIR}/${DB_NAME}" "${REPO_DIR}/$(basename "${FINAL_PKG}")"
     # Dereference .db / .files symlinks created by repo-add into regular files
-    # (HTTP servers such as oxiroute reject symlinks with 403 Forbidden).
+    # so static HTTP file servers that reject symlinks serve them cleanly.
     DB_BASE="${DB_NAME%.db.tar.gz}"
-    sudo cp -L --remove-destination "${REPO_DIR}/${DB_BASE}.db.tar.gz" "${REPO_DIR}/${DB_BASE}.db"
-    sudo cp -L --remove-destination "${REPO_DIR}/${DB_BASE}.files.tar.gz" "${REPO_DIR}/${DB_BASE}.files"
-    sudo chmod 644 "${REPO_DIR}/${DB_BASE}.db" "${REPO_DIR}/${DB_BASE}.files"
+    sudo rm -f "${REPO_DIR}/${DB_BASE}.db" "${REPO_DIR}/${DB_BASE}.files"
+    sudo install -Dm644 -o root -g http "${REPO_DIR}/${DB_BASE}.db.tar.gz" "${REPO_DIR}/${DB_BASE}.db"
+    sudo install -Dm644 -o root -g http "${REPO_DIR}/${DB_BASE}.files.tar.gz" "${REPO_DIR}/${DB_BASE}.files"
     echo "==> Published successfully to ${REPO_DIR}"
 fi
