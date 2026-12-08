@@ -207,10 +207,7 @@ pub fn detect_hardware(
             Some(pkg) => pkg == 1,
             // When host CPUID is unavailable (e.g. mock / `--no-cpuid-check`), infer mobile
             // Dragon Range from its FL1 PM table versions (`0x0054_0108` / `0x0054_0208`).
-            None => matches!(
-                driver.pm_table_version,
-                Some(0x0054_0108 | 0x0054_0208)
-            ),
+            None => matches!(driver.pm_table_version, Some(0x0054_0108 | 0x0054_0208)),
         };
 
     let capabilities = if is_dragon_range {

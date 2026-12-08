@@ -1081,7 +1081,9 @@ mod tests {
         assert_eq!(ops[0].mailbox, Mailbox::Mp1);
         assert_eq!(ops[0].opcode, 0x3E);
         assert_eq!(
-            pm_table::read_telemetry(&transport, &hw).unwrap().ppt_limit_w,
+            pm_table::read_telemetry(&transport, &hw)
+                .unwrap()
+                .ppt_limit_w,
             Some(120.0)
         );
 

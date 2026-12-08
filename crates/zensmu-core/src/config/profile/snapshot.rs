@@ -28,8 +28,8 @@ impl Profile {
     /// read-only telemetry/queries such as `fmax_mhz` on Zen 2/3 or Lucienne
     /// never fail validation or apply.
     pub fn from_snapshot(snap: &SmuStateSnapshot) -> Self {
-        let is_dragon_range_snap = snap.codename == Codename::Raphael
-            && (snap.stapm_w.is_some() || snap.slow_w.is_some());
+        let is_dragon_range_snap =
+            snap.codename == Codename::Raphael && (snap.stapm_w.is_some() || snap.slow_w.is_some());
         let caps = if is_dragon_range_snap {
             Some(dragon_range_capabilities())
         } else {

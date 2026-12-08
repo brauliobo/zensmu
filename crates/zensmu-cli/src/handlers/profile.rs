@@ -107,7 +107,11 @@ pub(super) fn cmd_profile(
         ProfileAction::Diff { path } => {
             let hw = probe_hw(cli, transport)?;
             let profile = Profile::load(path)?;
-            profile.validate_for_capabilities(&hw.capabilities, hw.topology.physical_cores, true)?;
+            profile.validate_for_capabilities(
+                &hw.capabilities,
+                hw.topology.physical_cores,
+                true,
+            )?;
             let snap = session::capture_snapshot(transport, &hw)?;
             let diffs = profile.diff_against(&snap);
             let out = ProfileDiffOutput {

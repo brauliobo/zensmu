@@ -280,7 +280,8 @@ fn decode_pm_table_inner(
             (lim, val)
         }
     };
-    let (stapm_limit_w, stapm_value_w) = read_opt_dptc_pair(layout.stapm_limit_w, layout.stapm_value_w);
+    let (stapm_limit_w, stapm_value_w) =
+        read_opt_dptc_pair(layout.stapm_limit_w, layout.stapm_value_w);
     let (slow_limit_w, slow_value_w) = read_opt_dptc_pair(layout.slow_limit_w, layout.slow_value_w);
     let (apu_slow_limit_w, apu_slow_value_w) =
         read_opt_dptc_pair(layout.apu_slow_limit_w, layout.apu_slow_value_w);

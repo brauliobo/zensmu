@@ -500,7 +500,11 @@ pub fn apply_profile(
     allow_extreme: bool,
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
-    profile.validate_for_capabilities(&hw.capabilities, hw.topology.physical_cores, allow_extreme)?;
+    profile.validate_for_capabilities(
+        &hw.capabilities,
+        hw.topology.physical_cores,
+        allow_extreme,
+    )?;
     // Resolve every partial tier before a write to any section of the profile.
     let mut baseline = None;
     let mut shaper_plan = Vec::new();
