@@ -2,6 +2,13 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.11.0] - 2026-12-08
+- Hardened core-cycler reliability, signal handling, and `/dev/ryzen_smu` ioctl status verification (incorporating key fixes from #37 by `@Deneby67`):
+  - Separated benchmark worker infrastructure failures (`spawn`, `pin`, thread `panic`) via `BenchWorkerFailure` and `run_core_cycler_with_partial_report()` using `worker_handle.is_finished()`, preventing worker panics from hanging or misclassifying as `FailedCompute` while still preserving/rolling back previously measured core failures.
+  - Propagated `SIG_ERR` and signal-bridge thread spawn failures via `Result` across CLI signal handlers (`test`, `sweep`, `record`, `export`, confirmation).
+  - Populated `hw_status` from atomic `/dev/ryzen_smu` ioctl `self.status` responses in `RyzenSmuTransaction::mailbox_response()`.
+- Unified public release & packaging automation (`packaging/scripts/release.sh`, synchronized Homebrew + Arch manifest commits).
+
 ## [v0.10.7] - 2026-12-08
 - Adjusted conservative APU soft power ceilings for **Dragon Range** (`Codename::Raphael`, #44) so stock HX wattages (e.g. `100 W` STAPM / `135 W` Fast PPT / `115 W` Slow PPT) work cleanly without requiring `--allow-extreme`:
   - `apu.fast_w` now shares `ppt_limits_for(codename).soft_max_w` (`230 W` on Dragon Range, `120 W` on standard mobile APUs).
