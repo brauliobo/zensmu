@@ -7,8 +7,9 @@
 #   3. Git tag push -> GitHub Actions `Release` (.tar.gz, .deb, .rpm, .pkg.tar.zst, Formula/zensmu.rb)
 #      and `Publish APT & RPM Repositories` (GitHub Pages)
 #   4. Arch PKGBUILD/.SRCINFO updates on main + AUR pushes (zensmu-git and zensmu-bin)
-#   5. Optional external post-release hook (`$ZENSMU_RELEASE_POST_HOOK` or
-#      `$XDG_CONFIG_HOME/zensmu/release-post-hook`) for private/local tasks outside git
+#   5. Optional local post-release hook (`$ZENSMU_RELEASE_POST_HOOK` or
+#      `packaging/local/release-post-hook`, gitignored) and optional `packaging/local/env`
+#      for private/local environment and tasks outside version control
 #
 # Usage:
 #   packaging/scripts/release.sh VERSION [--ryzen-smu TAG] [--dry-run]
@@ -18,12 +19,17 @@
 # Environment:
 #   AUR_SSH_KEY              Optional SSH private key path added to a scoped ssh-agent for AUR pushes.
 #   ZENSMU_RELEASE_POST_HOOK Optional executable run after public release sync (default:
-#                            ${XDG_CONFIG_HOME:-$HOME/.config}/zensmu/release-post-hook).
+#                            packaging/local/release-post-hook).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GH_REPO="brauliobo/zensmu"
-DEFAULT_HOOK="${XDG_CONFIG_HOME:-$HOME/.config}/zensmu/release-post-hook"
+LOCAL_DIR="${REPO_ROOT}/packaging/local"
+if [[ -r "${LOCAL_DIR}/env" ]]; then
+    # shellcheck source=/dev/null
+    source "${LOCAL_DIR}/env"
+fi
+DEFAULT_HOOK="${LOCAL_DIR}/release-post-hook"
 
 VERSION=""
 RYZEN_SMU_TAG_ARG=""
@@ -31,7 +37,7 @@ MODE="release"
 DRY_RUN=""
 
 usage() {
-    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
