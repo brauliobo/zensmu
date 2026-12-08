@@ -217,6 +217,7 @@ fn parse_u32_auto_and_modules_and_debug_calls() {
             family: 0x17,
             model: 0x47,
             stepping: 0,
+            pkg_type: None,
         }),
         Some(0),
         Some(PciDeviceSummary {

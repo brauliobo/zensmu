@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.6] - 2026-12-08
+- Fixed **Dragon Range** (`Ryzen 7045HX` / `8040HX`, e.g. `Ryzen 9 8940HX`, CPUID `0x19/0x61` FL1 `pkg_type == 1` / PM table `0x00540108`, `0x00540208`) power-limit controls and telemetry (#44):
+  - Detected mobile Dragon Range separately from desktop Raphael (preserving chiplet Curve Optimizer `RSMU 0xD5`/`0x06`/`0x07` while switching package power limits from no-op `RSMU 0x56` to verified **`MP1 0x3E`** Fast PPT, **`MP1 0x4F`/`0x4E`** STAPM, and **`MP1 0x5F`/`0x60`** Slow PPT).
+  - Decoded active `STAPM` (`0x000`/`0x004`), `Slow PPT` (`0x010`/`0x014`), and `APU Slow` (`0x018`/`0x01C`) fields on `0x00540108`/`0x00540208` when non-zero (keeping desktop Raphael output uncluttered), enabling `zensmu pbo set --ppt` and `zensmu apu set --stapm/--fast/--slow`, read-after-write verification, snapshots/profiles, TUI, and GUI DPTC controls.
+
 ## [v0.10.5] - 2026-12-07
 - Fixed transient `I/O error on /sys/kernel/ryzen_smu_drv/pm_table` under heavy CPU saturation (#42):
   - Updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS driver pin to **`v0.4.1`**, retrying transient `SMU_Return_CmdRejectedBusy` (`0xFC`) and `SMU_Return_CommandTimeout` (`0xFB`) alongside `0xFD` during PM table transfers with escalating backoff (`10, 25, 100, 250, 250` ms) and rate-limited status logging.

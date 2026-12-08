@@ -107,7 +107,7 @@ pub(super) fn cmd_profile(
         ProfileAction::Diff { path } => {
             let hw = probe_hw(cli, transport)?;
             let profile = Profile::load(path)?;
-            profile.validate_for(hw.codename, hw.topology.physical_cores, true)?;
+            profile.validate_for_capabilities(&hw.capabilities, hw.topology.physical_cores, true)?;
             let snap = session::capture_snapshot(transport, &hw)?;
             let diffs = profile.diff_against(&snap);
             let out = ProfileDiffOutput {
@@ -130,7 +130,11 @@ pub(super) fn cmd_profile(
             let confirm_secs = parse_confirm_secs(cli)?;
             let hw = probe_hw(cli, transport)?;
             let profile = Profile::load(path)?;
-            profile.validate_for(hw.codename, hw.topology.physical_cores, cli.allow_extreme)?;
+            profile.validate_for_capabilities(
+                &hw.capabilities,
+                hw.topology.physical_cores,
+                cli.allow_extreme,
+            )?;
 
             // Build dry-run plan first (validates everything cleanly before touching guard or SMU)
             let planned =

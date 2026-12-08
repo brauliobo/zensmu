@@ -87,7 +87,9 @@ pub fn ppt_limits_for(codename: Codename) -> PptLimits {
 
 /// A batch can specify both names for Fast PPT only if they request the same limit.
 pub fn validate_ppt_aliases(codename: Codename, ppt: Option<u32>, fast: Option<u32>) -> Result<()> {
-    if codename.is_apu() && matches!((ppt, fast), (Some(ppt), Some(fast)) if ppt != fast) {
+    if (codename.is_apu() || codename == Codename::Raphael)
+        && matches!((ppt, fast), (Some(ppt), Some(fast)) if ppt != fast)
+    {
         return Err(Error::InvalidInput(
             "pbo.ppt_w and apu.fast_w must agree on an APU".into(),
         ));

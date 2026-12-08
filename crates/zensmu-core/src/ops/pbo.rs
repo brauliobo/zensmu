@@ -972,4 +972,160 @@ mod tests {
             Err(Error::OutOfBounds { .. })
         ));
     }
+
+    #[test]
+    fn dragon_range_uses_mp1_for_ppt_stapm_and_slow_and_keeps_chiplet_co() {
+        use crate::{
+            config::profile::Profile,
+            ops::apu::{set_apu, ApuSetRequest},
+            ops::co::{get_co, set_co_cores},
+            safety::snapshot::SmuStateSnapshot,
+            transport::MailboxResponse,
+            types::{Mailbox, SmuArgs},
+        };
+        use std::sync::Mutex;
+
+        struct DragonRangeMock {
+            pm: Mutex<Vec<u8>>,
+            sent: Mutex<Vec<(Mailbox, u32, u32)>>,
+        }
+
+        impl SmuTransport for DragonRangeMock {
+            fn read_info(&self) -> Result<crate::transport::DriverSysfsInfo> {
+                Ok(crate::transport::DriverSysfsInfo {
+                    drv_version: "0.4.1".into(),
+                    smu_version: "84.110.0".into(),
+                    codename_id: Codename::Raphael as u32,
+                    mp1_if_version: 2,
+                    has_rsmu: true,
+                    has_pm_table: true,
+                    pm_table_version: Some(0x0054_0208),
+                    pm_table_size: Some(0x8D0),
+                })
+            }
+
+            fn read_pm_table(&self) -> Result<Vec<u8>> {
+                Ok(self.pm.lock().unwrap().clone())
+            }
+
+            fn send_command(
+                &self,
+                mailbox: Mailbox,
+                opcode: u32,
+                args: SmuArgs,
+                _verify: Option<u32>,
+            ) -> Result<MailboxResponse> {
+                self.sent.lock().unwrap().push((mailbox, opcode, args[0]));
+                let mut out = [0u32; 6];
+                match (mailbox, opcode) {
+                    (Mailbox::Rsmu | Mailbox::Mp1, 0x01) => {
+                        out[0] = args[0].wrapping_add(1);
+                    }
+                    // Simulate Dragon Range firmware behavior (#44): MP1 0x3E/0x4F/0x5F update PM table.
+                    (Mailbox::Mp1, 0x4F) => {
+                        let w = (args[0] as f32) / 1000.0;
+                        self.pm.lock().unwrap()[0x000..0x004].copy_from_slice(&w.to_le_bytes());
+                    }
+                    (Mailbox::Mp1, 0x3E) => {
+                        let w = (args[0] as f32) / 1000.0;
+                        self.pm.lock().unwrap()[0x008..0x00C].copy_from_slice(&w.to_le_bytes());
+                    }
+                    (Mailbox::Mp1, 0x5F) => {
+                        let w = (args[0] as f32) / 1000.0;
+                        self.pm.lock().unwrap()[0x010..0x014].copy_from_slice(&w.to_le_bytes());
+                    }
+                    (Mailbox::Rsmu, 0xD5 | 0xD7) => {
+                        out[0] = (-15i16 as u16) as u32;
+                    }
+                    (Mailbox::Rsmu, 0x06) => {}
+                    other => panic!("unexpected SMU call on Dragon Range: {other:?}"),
+                }
+                Ok(MailboxResponse {
+                    driver_status: SmuStatus::Ok,
+                    hw_status: None,
+                    args: out,
+                })
+            }
+
+            fn read_smn(&self, _: u32) -> Result<u32> {
+                unreachable!()
+            }
+        }
+
+        let mut pm = vec![0u8; 0x8D0];
+        pm[0x000..0x004].copy_from_slice(&100.0f32.to_le_bytes()); // STAPM
+        pm[0x008..0x00C].copy_from_slice(&135.0f32.to_le_bytes()); // Fast PPT
+        pm[0x010..0x014].copy_from_slice(&115.0f32.to_le_bytes()); // Slow PPT
+        let transport = DragonRangeMock {
+            pm: Mutex::new(pm),
+            sent: Mutex::new(Vec::new()),
+        };
+
+        let hw = crate::hw::identity::detect_hardware(&transport, false).unwrap();
+        assert!(hw.is_dragon_range());
+        assert!(!hw.codename.is_apu()); // Chiplet CO preserved!
+
+        // 1. `pbo set --ppt` must send MP1 0x3E (NOT RSMU 0x56) and read back from 0x008.
+        let ops = set_pbo(
+            &transport,
+            &hw,
+            &PboSetRequest {
+                ppt_w: Some(120),
+                ..Default::default()
+            },
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].mailbox, Mailbox::Mp1);
+        assert_eq!(ops[0].opcode, 0x3E);
+        assert_eq!(
+            pm_table::read_telemetry(&transport, &hw).unwrap().ppt_limit_w,
+            Some(120.0)
+        );
+
+        // 2. `apu set --stapm --fast --slow` uses MP1 0x4F / 0x3E / 0x5F and verifies all three.
+        set_apu(
+            &transport,
+            &hw,
+            &ApuSetRequest {
+                stapm_w: Some(90),
+                fast_w: Some(110),
+                slow_w: Some(100),
+                ..Default::default()
+            },
+            false,
+            false,
+        )
+        .unwrap();
+        let telem = pm_table::read_telemetry(&transport, &hw).unwrap();
+        assert_eq!(telem.stapm_limit_w, Some(90.0));
+        assert_eq!(telem.ppt_limit_w, Some(110.0));
+        assert_eq!(telem.slow_limit_w, Some(100.0));
+
+        // 3. Profile snapshot + validation captures STAPM/Slow on Dragon Range.
+        let mut snap = SmuStateSnapshot::new(Codename::Raphael, hw.topology.physical_cores);
+        snap.ppt_w = Some(110);
+        snap.stapm_w = Some(90);
+        snap.slow_w = Some(100);
+        let prof = Profile::from_snapshot(&snap);
+        assert_eq!(prof.apu.as_ref().and_then(|a| a.stapm_w), Some(90));
+        assert_eq!(prof.apu.as_ref().and_then(|a| a.slow_w), Some(100));
+        prof.validate_for_capabilities(&hw.capabilities, hw.topology.physical_cores, false)
+            .unwrap();
+        prof.validate_for(Codename::Raphael, hw.topology.physical_cores, false)
+            .unwrap();
+
+        // 4. Chiplet CO encoding still queries `(ccd << 28) | (local << 20)` on RSMU 0xD5 / 0x06.
+        let _ = get_co(&transport, &hw).unwrap();
+        set_co_cores(&transport, &hw, &[(0, -15)], false, false).unwrap();
+        let sent = transport.sent.lock().unwrap();
+        assert!(sent
+            .iter()
+            .any(|&(mb, op, arg)| mb == Mailbox::Rsmu && op == 0xD5 && arg == 0));
+        assert!(!sent
+            .iter()
+            .any(|&(mb, op, _)| mb == Mailbox::Rsmu && op == 0x56));
+    }
 }

@@ -271,6 +271,20 @@ fn decode_pm_table_inner(
         (val, _) => val,
     };
 
+    let read_opt_dptc_pair = |lim_off: Option<usize>, val_off: Option<usize>| {
+        let lim = read_f32_sane(raw, lim_off, 0.0, 2000.0);
+        let val = read_f32_sane(raw, val_off, 0.0, 2000.0);
+        if codename == Codename::Raphael && lim.is_none_or(|w| w <= 0.0) {
+            (None, None)
+        } else {
+            (lim, val)
+        }
+    };
+    let (stapm_limit_w, stapm_value_w) = read_opt_dptc_pair(layout.stapm_limit_w, layout.stapm_value_w);
+    let (slow_limit_w, slow_value_w) = read_opt_dptc_pair(layout.slow_limit_w, layout.slow_value_w);
+    let (apu_slow_limit_w, apu_slow_value_w) =
+        read_opt_dptc_pair(layout.apu_slow_limit_w, layout.apu_slow_value_w);
+
     Ok(TelemetrySnapshot {
         codename,
         table_version: version,
@@ -284,12 +298,12 @@ fn decode_pm_table_inner(
         tctl_limit_c: read_f32_sane(raw, layout.tctl_limit_c, -40.0, 200.0),
         tctl_value_c: read_f32_sane(raw, layout.tctl_value_c, -40.0, 200.0),
         ccd_temps_c: BTreeMap::new(),
-        stapm_limit_w: read_f32_sane(raw, layout.stapm_limit_w, 0.0, 2000.0),
-        stapm_value_w: read_f32_sane(raw, layout.stapm_value_w, 0.0, 2000.0),
-        slow_limit_w: read_f32_sane(raw, layout.slow_limit_w, 0.0, 2000.0),
-        slow_value_w: read_f32_sane(raw, layout.slow_value_w, 0.0, 2000.0),
-        apu_slow_limit_w: read_f32_sane(raw, layout.apu_slow_limit_w, 0.0, 2000.0),
-        apu_slow_value_w: read_f32_sane(raw, layout.apu_slow_value_w, 0.0, 2000.0),
+        stapm_limit_w,
+        stapm_value_w,
+        slow_limit_w,
+        slow_value_w,
+        apu_slow_limit_w,
+        apu_slow_value_w,
         tdc_soc_limit_a: read_f32_sane(raw, layout.tdc_soc_limit_a, 0.0, 2000.0),
         tdc_soc_value_a: read_f32_sane(raw, layout.tdc_soc_value_a, 0.0, 2000.0),
         edc_soc_limit_a: read_f32_sane(raw, layout.edc_soc_limit_a, 0.0, 2000.0),

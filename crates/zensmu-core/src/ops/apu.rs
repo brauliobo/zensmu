@@ -79,7 +79,7 @@ pub fn set_apu(
 ) -> Result<Vec<PlannedOp>> {
     let caps = &hw.capabilities;
     let codename = hw.codename.display_name();
-    let is_apu = hw.codename.is_apu();
+    let supports_dptc = caps.supports_apu_dptc();
     let to_milli = |v: u32| v.saturating_mul(1000);
     // AMD APU skin temp uses Q8.8 fixed-point encoding (temp_c << 8).
     let to_q8_8 = |v: u32| v << 8;
@@ -119,7 +119,7 @@ pub fn set_apu(
         &mut exec_ops,
         Some((&mut pm_ops, "apu.fast_w")),
         req.fast_w,
-        is_apu.then_some(caps.set_ppt).flatten(),
+        supports_dptc.then_some(caps.set_ppt).flatten(),
         "set_apu_fast_limit",
         codename,
         |v| bounds::validate_apu_fast_watts("apu.fast_w", v, allow_extreme),
@@ -132,7 +132,7 @@ pub fn set_apu(
         &mut exec_ops,
         Some((&mut pm_ops, "apu.slow_w")),
         req.slow_w,
-        is_apu.then_some(caps.set_slow_limit).flatten(),
+        supports_dptc.then_some(caps.set_slow_limit).flatten(),
         "set_slow_limit",
         codename,
         |v| bounds::validate_apu_watts("apu.slow_w", v, allow_extreme),

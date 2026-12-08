@@ -118,7 +118,7 @@ pub(super) fn render_apu_dptc_card(
                 );
 
                 // Fast PPT (W)
-                let fast_supported = hw.codename.is_apu() && caps.set_ppt.is_some();
+                let fast_supported = caps.supports_apu_dptc() && caps.set_ppt.is_some();
                 render_limit_slider_row(
                     ui,
                     LimitSliderRow {

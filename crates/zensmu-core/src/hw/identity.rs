@@ -13,6 +13,8 @@ pub struct CpuidInfo {
     pub family: u32,
     pub model: u32,
     pub stepping: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pkg_type: Option<u32>,
 }
 
 /// Complete verified hardware identity & capabilities for the running system.
@@ -23,6 +25,14 @@ pub struct HardwareContext {
     pub cpuid: Option<CpuidInfo>,
     pub topology: CpuTopology,
     pub capabilities: CpuCapabilities,
+}
+
+impl HardwareContext {
+    /// Returns `true` when this Raphael (`0x19/0x61`) host is a mobile FL1
+    /// Dragon Range chip (`pkg_type == 1` or mobile `0x00540108`/`0x00540208` PM table).
+    pub fn is_dragon_range(&self) -> bool {
+        self.codename == Codename::Raphael && self.capabilities.supports_apu_dptc()
+    }
 }
 
 /// Read x86_64 CPUID family/model/stepping and brand string.
@@ -72,12 +82,15 @@ pub fn read_host_cpuid() -> Option<CpuidInfo> {
             .trim()
             .to_string();
 
+        let pkg_type = read_host_cpuid_pkg_type();
+
         Some(CpuidInfo {
             vendor,
             brand,
             family,
             model,
             stepping,
+            pkg_type,
         })
     }
     #[cfg(not(target_arch = "x86_64"))]
@@ -188,10 +201,26 @@ pub fn detect_hardware(
         None
     };
 
-    let capabilities = capabilities_for(codename).ok_or_else(|| Error::UnsupportedCpu {
-        codename: codename.display_name().to_string(),
-        detail: "no verified safe SMU capability table for this CPU generation".into(),
-    })?;
+    let is_dragon_range = codename == Codename::Raphael
+        && match cpuid.as_ref().and_then(|c| c.pkg_type) {
+            // AMD FL1 mobile chiplet package (`pkg_type == 1`, ZenStates-Core Cpu.cs).
+            Some(pkg) => pkg == 1,
+            // When host CPUID is unavailable (e.g. mock / `--no-cpuid-check`), infer mobile
+            // Dragon Range from its FL1 PM table versions (`0x0054_0108` / `0x0054_0208`).
+            None => matches!(
+                driver.pm_table_version,
+                Some(0x0054_0108 | 0x0054_0208)
+            ),
+        };
+
+    let capabilities = if is_dragon_range {
+        crate::hw::profiles::dragon_range_capabilities()
+    } else {
+        capabilities_for(codename).ok_or_else(|| Error::UnsupportedCpu {
+            codename: codename.display_name().to_string(),
+            detail: "no verified safe SMU capability table for this CPU generation".into(),
+        })?
+    };
 
     let topology = CpuTopology::detect_linux().unwrap_or_else(|_| CpuTopology::fallback(1));
 
@@ -250,6 +279,7 @@ mod tests {
             family: 0x1A,
             model: 0x44,
             stepping: 0,
+            pkg_type: None,
         };
         assert!(verify_codename_against_cpuid(Codename::GraniteRidge, &cpuid).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Vermeer, &cpuid).is_err());
@@ -263,6 +293,7 @@ mod tests {
             family,
             model,
             stepping: 0,
+            pkg_type: None,
         };
         assert!(verify_codename_against_cpuid(Codename::SummitRidge, &mk(0x17, 0x01)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::ThreadRipper, &mk(0x17, 0x01)).is_ok());
@@ -291,6 +322,7 @@ mod tests {
             family,
             model,
             stepping: 0,
+            pkg_type: None,
         };
 
         // Zen 5 Desktop / 9000X3D (Granite Ridge 0x44) & Fire Range (0x44 / 0x47)
@@ -306,6 +338,7 @@ mod tests {
             family: 0x1A,
             model: 0x70,
             stepping: 0,
+            pkg_type: None,
         };
         assert!(verify_codename_against_cpuid(Codename::StrixHalo, &strix_halo_395).is_ok());
         // Zen 5 Shimada Peak (Threadripper 9000 / PRO 9000WX, 0x08)
@@ -350,11 +383,72 @@ mod tests {
             family: 0x19,
             model: 0x61,
             stepping: 0x2,
+            pkg_type: None,
         };
         assert!(verify_codename_against_cpuid(Codename::Raphael, &raphael_7950x3d).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Phoenix, &mk(0x19, 0x74)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::HawkPoint, &mk(0x19, 0x75)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::StormPeak, &mk(0x19, 0x18)).is_ok());
         assert!(verify_codename_against_cpuid(Codename::Raphael, &mk(0x19, 0x21)).is_err());
+    }
+
+    #[test]
+    fn detect_hardware_selects_dragon_range_mp1_dptc_profile_without_cpuid_or_from_pkg1() {
+        use crate::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
+        use crate::types::{Mailbox, SmuArgs};
+
+        struct DummyTransport(Option<u32>);
+        impl SmuTransport for DummyTransport {
+            fn read_info(&self) -> Result<DriverSysfsInfo> {
+                Ok(DriverSysfsInfo {
+                    drv_version: "0.4.1".into(),
+                    smu_version: "84.110.0".into(),
+                    codename_id: 20, // Raphael
+                    mp1_if_version: 2,
+                    has_rsmu: true,
+                    has_pm_table: true,
+                    pm_table_version: self.0,
+                    pm_table_size: Some(0x8D0),
+                })
+            }
+            fn read_pm_table(&self) -> Result<Vec<u8>> {
+                unreachable!()
+            }
+            fn send_command(
+                &self,
+                _: Mailbox,
+                _: u32,
+                _: SmuArgs,
+                _: Option<u32>,
+            ) -> Result<MailboxResponse> {
+                unreachable!()
+            }
+            fn read_smn(&self, _: u32) -> Result<u32> {
+                unreachable!()
+            }
+        }
+
+        let dr = detect_hardware(&DummyTransport(Some(0x0054_0208)), false).unwrap();
+        assert!(dr.is_dragon_range());
+        assert_eq!(
+            dr.capabilities.set_ppt,
+            Some(crate::hw::profiles::DualOpcode::mp1_only(0x3E))
+        );
+        assert_eq!(
+            dr.capabilities.set_stapm_limit,
+            Some(crate::hw::profiles::DualOpcode::mp1_only(0x4F))
+        );
+        assert_eq!(
+            dr.capabilities.set_slow_limit,
+            Some(crate::hw::profiles::DualOpcode::mp1_only(0x5F))
+        );
+
+        let desktop = detect_hardware(&DummyTransport(Some(0x0054_0004)), false).unwrap();
+        assert!(!desktop.is_dragon_range());
+        assert_eq!(
+            desktop.capabilities.set_ppt,
+            Some(crate::hw::profiles::DualOpcode::rsmu_then_mp1(0x56, 0x3E))
+        );
+        assert!(desktop.capabilities.set_stapm_limit.is_none());
     }
 }

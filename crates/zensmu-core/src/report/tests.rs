@@ -50,6 +50,7 @@ fn mock_cpuid_9700x() -> CpuidInfo {
         family: 0x1A,
         model: 0x44,
         stepping: 0,
+        pkg_type: None,
     }
 }
 
@@ -216,6 +217,7 @@ fn collect_report_handles_unsupported_cpu_and_dumps_raw_pm_floats() {
             family: 0x1B,
             model: 0x01,
             stepping: 0,
+            pkg_type: None,
         }),
         Some(CpuTopology::synthetic(1, 8, 2)),
         Vec::new(),

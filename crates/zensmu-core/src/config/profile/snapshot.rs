@@ -2,7 +2,7 @@ use super::{
     ApuProfile, CoProfile, PboProfile, Profile, ProfileTarget, ShaperTierProfile,
     PROFILE_SCHEMA_VERSION,
 };
-use crate::hw::profiles::{capabilities_for, CpuCapabilities};
+use crate::hw::profiles::{capabilities_for, dragon_range_capabilities, CpuCapabilities};
 use crate::safety::bounds::{PBO_SCALAR_MAX, PBO_SCALAR_MIN};
 use crate::safety::snapshot::SmuStateSnapshot;
 use crate::types::{Codename, FreqTier};
@@ -28,7 +28,13 @@ impl Profile {
     /// read-only telemetry/queries such as `fmax_mhz` on Zen 2/3 or Lucienne
     /// never fail validation or apply.
     pub fn from_snapshot(snap: &SmuStateSnapshot) -> Self {
-        let caps = capabilities_for(snap.codename);
+        let is_dragon_range_snap = snap.codename == Codename::Raphael
+            && (snap.stapm_w.is_some() || snap.slow_w.is_some());
+        let caps = if is_dragon_range_snap {
+            Some(dragon_range_capabilities())
+        } else {
+            capabilities_for(snap.codename)
+        };
         let can = |f: fn(&CpuCapabilities) -> bool| caps.as_ref().is_some_and(f);
         let cap_pos = |val: Option<u32>, f: fn(&CpuCapabilities) -> bool| {
             if can(f) {
@@ -118,7 +124,7 @@ impl Profile {
             None
         };
 
-        let apu = if snap.codename.is_apu() {
+        let apu = if snap.codename.is_apu() || is_dragon_range_snap {
             let stapm_w = cap_pos(snap.stapm_w, |c| c.set_stapm_limit.is_some());
             let slow_w = cap_pos(snap.slow_w, |c| c.set_slow_limit.is_some());
             let apu_slow_w = cap_pos(snap.apu_slow_w, |c| c.set_apu_slow_limit.is_some());

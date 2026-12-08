@@ -404,7 +404,7 @@ impl ApuEditorState {
             stapm_w: (self.stapm_enabled && caps.set_stapm_limit.is_some()).then_some(self.stapm_w),
             stapm_time_s: (self.stapm_time_enabled && caps.set_stapm_time.is_some())
                 .then_some(self.stapm_time_s),
-            fast_w: (self.fast_enabled && hw.codename.is_apu() && caps.set_ppt.is_some())
+            fast_w: (self.fast_enabled && caps.supports_apu_dptc() && caps.set_ppt.is_some())
                 .then_some(self.fast_w),
             slow_w: (self.slow_enabled && caps.set_slow_limit.is_some()).then_some(self.slow_w),
             slow_time_s: (self.slow_time_enabled && caps.set_slow_time.is_some())

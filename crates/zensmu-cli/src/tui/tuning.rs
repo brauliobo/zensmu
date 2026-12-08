@@ -132,7 +132,7 @@ impl App {
             (true, TuneParam::ApuStapm),
             (caps.set_stapm_time.is_some(), TuneParam::ApuStapmTime),
             (
-                hw.codename.is_apu() && caps.set_ppt.is_some(),
+                caps.supports_apu_dptc() && caps.set_ppt.is_some(),
                 TuneParam::ApuFast,
             ),
             (caps.set_slow_limit.is_some(), TuneParam::ApuSlow),

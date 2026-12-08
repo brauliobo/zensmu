@@ -152,6 +152,12 @@ impl CpuCapabilities {
         }
     }
 
+    /// Returns `true` when this chip exposes mobile DPTC power-limit controls
+    /// (`STAPM`, `Fast PPT` / `set_ppt`, `Slow PPT`, etc.).
+    pub fn supports_apu_dptc(&self) -> bool {
+        self.set_stapm_limit.is_some()
+    }
+
     /// Summary list of supported high-level features for `zensmu info`.
     pub fn feature_summary(&self) -> Vec<(&'static str, bool)> {
         vec![
@@ -273,6 +279,22 @@ fn zen4_desktop(codename: Codename) -> CpuCapabilities {
         set_max_performance: None,
         set_power_saving: None,
     }
+}
+
+/// Zen 4 Mobile Chiplet (Dragon Range, e.g. Ryzen 9 7945HX / 8940HX, FL1 package).
+///
+/// Shares `Codename::Raphael` (`0x19/0x61`) and chiplet RSMU CO/TDC/EDC/Tctl opcodes,
+/// but (`SMU 84.110.0`, PM table `0x00540208`, GitHub issue #44; `RyzenAdj FAM_DRAGONRANGE`)
+/// `RSMU 0x56` (`set_ppt`) returns `OK` as a no-op without modifying Fast PPT (`0x008`).
+/// Package power limits use MP1 DPTC (`0x3E` Fast PPT, `0x4F`/`0x4E` STAPM, `0x5F`/`0x60` Slow PPT).
+pub fn dragon_range_capabilities() -> CpuCapabilities {
+    let mut caps = zen4_desktop(Codename::Raphael);
+    caps.set_ppt = Some(DualOpcode::mp1_only(0x3E));
+    caps.set_stapm_limit = Some(DualOpcode::mp1_only(0x4F));
+    caps.set_stapm_time = Some(DualOpcode::mp1_only(0x4E));
+    caps.set_slow_limit = Some(DualOpcode::mp1_only(0x5F));
+    caps.set_slow_time = Some(DualOpcode::mp1_only(0x60));
+    caps
 }
 
 /// Zen 5 Desktop / 9000X3D (Granite Ridge, including 9800X3D/9900X3D/9950X3D)

@@ -235,7 +235,7 @@ pub fn apply_snapshot(
         ops.extend(pbo::set_pbo(transport, hw, &pbo_req, true, dry_run)?);
     }
 
-    if hw.codename.is_apu() {
+    if caps.supports_apu_dptc() {
         let apu_desired = ApuProfile {
             fast_w,
             stapm_w: cap_if(caps.set_stapm_limit.is_some(), snap.stapm_w),
@@ -381,7 +381,7 @@ pub fn reset_to_stock(
     });
     let pbo_desired = PboProfile {
         ppt_w: cap_if(
-            caps.set_ppt.is_some() && !hw.codename.is_apu(),
+            caps.set_ppt.is_some() && !caps.supports_apu_dptc(),
             fused.and_then(|f| f.ppt_w),
         ),
         tdc_a: cap_if(caps.set_tdc.is_some(), fused.and_then(|f| f.vdd_tdc_a)),
@@ -431,7 +431,7 @@ pub fn reset_to_stock(
     }
 
     // 4. Mobile APU DPTC → Fused factory defaults
-    if hw.codename.is_apu() {
+    if caps.supports_apu_dptc() {
         let apu_desired = ApuProfile {
             stapm_w: cap_if(
                 caps.set_stapm_limit.is_some(),
@@ -500,7 +500,7 @@ pub fn apply_profile(
     allow_extreme: bool,
     dry_run: bool,
 ) -> Result<Vec<PlannedOp>> {
-    profile.validate_for(hw.codename, hw.topology.physical_cores, allow_extreme)?;
+    profile.validate_for_capabilities(&hw.capabilities, hw.topology.physical_cores, allow_extreme)?;
     // Resolve every partial tier before a write to any section of the profile.
     let mut baseline = None;
     let mut shaper_plan = Vec::new();

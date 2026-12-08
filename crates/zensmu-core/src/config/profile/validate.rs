@@ -1,6 +1,6 @@
 use super::{Profile, PROFILE_SCHEMA_VERSION};
 use crate::error::{Error, Result, NO_VERIFIED_CAPABILITY_PROFILE};
-use crate::hw::profiles::capabilities_for;
+use crate::hw::profiles::{capabilities_for, dragon_range_capabilities, CpuCapabilities};
 use crate::safety::bounds::{
     ppt_limits_for, validate_apu_fast_watts, validate_apu_soc_edc_amps, validate_apu_soc_tdc_amps,
     validate_apu_time_secs, validate_apu_watts, validate_co_margin, validate_edc_amps,
@@ -18,6 +18,25 @@ impl Profile {
         physical_cores: usize,
         allow_extreme: bool,
     ) -> Result<()> {
+        let caps = if codename == Codename::Raphael && self.apu.is_some() {
+            dragon_range_capabilities()
+        } else {
+            capabilities_for(codename).ok_or_else(|| Error::UnsupportedCpu {
+                codename: codename.to_string(),
+                detail: NO_VERIFIED_CAPABILITY_PROFILE.into(),
+            })?
+        };
+        self.validate_for_capabilities(&caps, physical_cores, allow_extreme)
+    }
+
+    /// Validate against resolved runtime [`CpuCapabilities`] (e.g. desktop Raphael vs Dragon Range).
+    pub fn validate_for_capabilities(
+        &self,
+        caps: &CpuCapabilities,
+        physical_cores: usize,
+        allow_extreme: bool,
+    ) -> Result<()> {
+        let codename = caps.codename;
         if self.schema != PROFILE_SCHEMA_VERSION {
             return Err(Error::InvalidInput(format!(
                 "unsupported profile schema version {} (expected {})",
@@ -41,10 +60,7 @@ impl Profile {
             }
         }
 
-        let caps = capabilities_for(codename).ok_or_else(|| Error::UnsupportedCpu {
-            codename: codename.to_string(),
-            detail: NO_VERIFIED_CAPABILITY_PROFILE.into(),
-        })?;
+        let supports_dptc = caps.supports_apu_dptc();
 
         crate::safety::bounds::validate_ppt_aliases(
             codename,
@@ -158,7 +174,7 @@ impl Profile {
             }
             if let Some(w) = apu.fast_w {
                 require_cap(
-                    codename.is_apu() && caps.set_ppt.is_some(),
+                    supports_dptc && caps.set_ppt.is_some(),
                     "apu_fast_limit",
                     codename,
                 )?;
@@ -166,7 +182,7 @@ impl Profile {
             }
             if let Some(w) = apu.slow_w {
                 require_cap(
-                    codename.is_apu() && caps.set_slow_limit.is_some(),
+                    supports_dptc && caps.set_slow_limit.is_some(),
                     "apu_slow_limit",
                     codename,
                 )?;

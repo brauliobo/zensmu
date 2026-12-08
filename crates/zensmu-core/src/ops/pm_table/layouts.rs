@@ -213,10 +213,31 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 0x0054_0208 => (0x0D4, 0x0E8, 0x11C, 0x12C, 0x13C, 0x434),
                 _ => (0x0D0, 0x0E4, 0x118, 0x128, 0x138, 0x430),
             };
+            // Mobile Dragon Range (`0x0054_0108` / `0x0054_0208`, verified on 8940HX #44)
+            // exposes active STAPM (`0x000`/`0x004`), Slow PPT (`0x010`/`0x014`), and
+            // APU Slow (`0x018`/`0x01C`); desktop zero values are filtered to `None`.
+            let (stapm_lim, stapm_val, slow_lim, slow_val, apu_slow_lim, apu_slow_val) =
+                match version {
+                    0x0054_0108 | 0x0054_0208 => (
+                        Some(0x000),
+                        Some(0x004),
+                        Some(0x010),
+                        Some(0x014),
+                        Some(0x018),
+                        Some(0x01C),
+                    ),
+                    _ => (None, None, None, None, None, None),
+                };
             Some(PmTableLayout {
                 min_size,
+                stapm_limit_w: stapm_lim,
+                stapm_value_w: stapm_val,
                 ppt_limit_w: Some(ppt_lim),
                 ppt_value_w: Some(ppt_val),
+                slow_limit_w: slow_lim,
+                slow_value_w: slow_val,
+                apu_slow_limit_w: apu_slow_lim,
+                apu_slow_value_w: apu_slow_val,
                 tdc_limit_a: Some(tdc_lim),
                 tdc_value_a: Some(tdc_val),
                 tctl_limit_c: tctl.map(|(l, _)| l),

@@ -439,7 +439,8 @@ fn decodes_raphael_0x00540004_7950x3d_and_variants() {
     assert_eq!(snap_1ccd.edc_value_a, Some(52.0));
     assert_eq!(snap_1ccd.cldo_vddp_v, Some(1.05));
 
-    // 0x0054_0208 (0x8D0 bytes) shifts SVI3/EDC/clocks/VDDP by +4 bytes (EDC @ 0x0F8/0x0FC)
+    // 0x0054_0208 (0x8D0 bytes) shifts SVI3/EDC/clocks/VDDP by +4 bytes (EDC @ 0x0F8/0x0FC);
+    // zero STAPM/Slow slots on desktop stay None.
     let mut r208 = vec![0u8; 0x8D0];
     write_f32(&mut r208, 0x008, 230.0);
     write_f32(&mut r208, 0x00C, 85.0);
@@ -457,6 +458,9 @@ fn decodes_raphael_0x00540004_7950x3d_and_variants() {
     write_f32(&mut r208, 0x434, 1.00);
     let snap_208 = decode_pm_table(Codename::Raphael, 0x0054_0208, &r208).unwrap();
     assert_eq!(snap_208.ppt_limit_w, Some(230.0));
+    assert_eq!(snap_208.stapm_limit_w, None);
+    assert_eq!(snap_208.slow_limit_w, None);
+    assert_eq!(snap_208.apu_slow_limit_w, None);
     assert_eq!(snap_208.tdc_limit_a, Some(160.0));
     assert_eq!(snap_208.edc_limit_a, Some(225.0));
     assert_eq!(snap_208.edc_value_a, Some(71.0));
@@ -468,6 +472,23 @@ fn decodes_raphael_0x00540004_7950x3d_and_variants() {
     assert_eq!(snap_208.uclk_mhz, Some(3000.0));
     assert_eq!(snap_208.mclk_mhz, Some(3000.0));
     assert_eq!(snap_208.cldo_vddp_v, Some(1.00));
+
+    // Dragon Range FL1 mobile 0x0054_0208 (e.g. Ryzen 9 8940HX #44) populates STAPM, Slow, APU Slow.
+    write_f32(&mut r208, 0x000, 100.0);
+    write_f32(&mut r208, 0x004, 24.5);
+    write_f32(&mut r208, 0x010, 115.0);
+    write_f32(&mut r208, 0x014, 23.0);
+    write_f32(&mut r208, 0x018, 45.0);
+    write_f32(&mut r208, 0x01C, 12.0);
+    let snap_dr = decode_pm_table(Codename::Raphael, 0x0054_0208, &r208).unwrap();
+    assert_eq!(snap_dr.stapm_limit_w, Some(100.0));
+    assert_eq!(snap_dr.stapm_value_w, Some(24.5));
+    assert_eq!(snap_dr.ppt_limit_w, Some(230.0));
+    assert_eq!(snap_dr.slow_limit_w, Some(115.0));
+    assert_eq!(snap_dr.slow_value_w, Some(23.0));
+    assert_eq!(snap_dr.apu_slow_limit_w, Some(45.0));
+    assert_eq!(snap_dr.apu_slow_value_w, Some(12.0));
+    assert!(snap_dr.has_apu_telemetry());
 
     // Early 0x0054_0002 (EDC @ 0x0DC/0x0E0) and 0x0054_0000 (PPT 0x000/0x004, TDC 0x008/0x00C, EDC 0x0A8/0x0AC)
     let mut r002 = vec![0u8; 0x87C];
