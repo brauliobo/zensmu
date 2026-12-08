@@ -64,7 +64,7 @@ pub(super) fn cmd_telemetry(
             let hw = probe_hw(cli, transport)?;
             let is_tty = io::stdout().is_terminal();
 
-            install_sigint_handler()?;
+            install_sigint_handler();
             let mut consecutive_read_errors = 0u32;
             while !INTERRUPTED.load(Ordering::SeqCst) {
                 match pm_table::read_telemetry(transport, &hw) {
@@ -357,7 +357,7 @@ pub(super) fn cmd_record_live(
     };
 
     let mut recorder = TelemetryRecorder::open(config)?;
-    install_stop_signal_handlers()?;
+    install_stop_signal_handlers();
 
     if !cli.json && !cli.quiet {
         let mut details = vec![
@@ -533,7 +533,7 @@ pub(super) fn cmd_export(
                 listen_addr: export.listen.clone(),
                 include_per_core: !export.no_per_core,
             };
-            let sig_bridge = SignalStopBridge::install()?;
+            let sig_bridge = SignalStopBridge::install();
             metrics::serve_metrics(transport, &hw, &cfg, sig_bridge.stop_flag(), |addr| {
                 if !cli.json && !cli.quiet {
                     eprintln!("Listening on http://{addr}/metrics (Ctrl-C to stop)");

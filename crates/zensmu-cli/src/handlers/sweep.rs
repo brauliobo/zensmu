@@ -139,7 +139,7 @@ pub(super) fn cmd_sweep(
         );
     }
 
-    let sig_bridge = SignalStopBridge::install()?;
+    let sig_bridge = SignalStopBridge::install();
     let stop_flag = sig_bridge.stop_flag();
     let mut saw_progress = false;
     let mut last_logged_step: Option<usize> = None;

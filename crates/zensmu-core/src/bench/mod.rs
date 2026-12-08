@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 pub use mce::{diff_mce_lines, extract_mce_lines, read_mce_counters, MceCounters};
-pub use runner::{run_core_cycler, run_core_cycler_with_partial_report, BenchWorkerFailure};
+pub use runner::run_core_cycler;
 
 /// Minimum allowed stress duration per core (seconds).
 pub const MIN_DURATION_PER_CORE_SECS: u64 = 1;
