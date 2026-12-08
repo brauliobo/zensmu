@@ -309,7 +309,7 @@ pub(super) fn wait_for_confirmation_or_rollback(
     action: &str,
     ops: Vec<PlannedOp>,
 ) -> Result<MutationOutput> {
-    install_sigint_handler();
+    install_sigint_handler()?;
     if !cli.quiet && !cli.json {
         let missing: Vec<_> = ops
             .iter()

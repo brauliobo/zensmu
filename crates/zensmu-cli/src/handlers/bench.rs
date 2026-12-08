@@ -101,62 +101,65 @@ pub(super) fn cmd_test(
         );
     }
 
-    let sig_bridge = SignalStopBridge::install();
+    let sig_bridge = SignalStopBridge::install()?;
     let stop_flag = sig_bridge.stop_flag();
     let mut saw_progress = false;
     let mut last_logged_core: Option<(u32, u32)> = None;
 
-    let report = bench::run_core_cycler(transport, &hw, &config, stop_flag, |p| {
-        if INTERRUPTED.load(Ordering::SeqCst) {
-            stop_flag.store(true, Ordering::Release);
-        }
-        if !show_progress {
-            return;
-        }
-        saw_progress = true;
-        let freq = p
-            .latest_freq_mhz
-            .map(|m| format!("{m:.0} MHz"))
-            .unwrap_or_else(|| "n/a".into());
-        let temp = p
-            .latest_temp_c
-            .map(|t| format!("{t:.1}°C"))
-            .unwrap_or_else(|| "n/a".into());
-        if stderr_is_tty {
-            eprint!(
-                "\rPass {}/{} | Core {} ({}/{}) | {:>5.1}/{}s | {} | {}   ",
-                p.pass,
-                p.total_passes,
-                p.core_index,
-                p.core_pos + 1,
-                p.total_cores,
-                p.elapsed_secs,
-                p.target_secs,
-                freq,
-                temp
-            );
-            let _ = io::stderr().flush();
-        } else if last_logged_core != Some((p.pass, p.core_index)) {
-            last_logged_core = Some((p.pass, p.core_index));
-            eprintln!(
-                "Pass {}/{} | Core {} ({}/{}) | target {}s | {} | {}",
-                p.pass,
-                p.total_passes,
-                p.core_index,
-                p.core_pos + 1,
-                p.total_cores,
-                p.target_secs,
-                freq,
-                temp
-            );
-        }
-    })?;
+    let result =
+        bench::run_core_cycler_with_partial_report(transport, &hw, &config, stop_flag, |p| {
+            if INTERRUPTED.load(Ordering::SeqCst) {
+                stop_flag.store(true, Ordering::Release);
+            }
+            if !show_progress {
+                return;
+            }
+            saw_progress = true;
+            let freq = p
+                .latest_freq_mhz
+                .map(|m| format!("{m:.0} MHz"))
+                .unwrap_or_else(|| "n/a".into());
+            let temp = p
+                .latest_temp_c
+                .map(|t| format!("{t:.1}°C"))
+                .unwrap_or_else(|| "n/a".into());
+            if stderr_is_tty {
+                eprint!(
+                    "\rPass {}/{} | Core {} ({}/{}) | {:>5.1}/{}s | {} | {}   ",
+                    p.pass,
+                    p.total_passes,
+                    p.core_index,
+                    p.core_pos + 1,
+                    p.total_cores,
+                    p.elapsed_secs,
+                    p.target_secs,
+                    freq,
+                    temp
+                );
+                let _ = io::stderr().flush();
+            } else if last_logged_core != Some((p.pass, p.core_index)) {
+                last_logged_core = Some((p.pass, p.core_index));
+                eprintln!(
+                    "Pass {}/{} | Core {} ({}/{}) | target {}s | {} | {}",
+                    p.pass,
+                    p.total_passes,
+                    p.core_index,
+                    p.core_pos + 1,
+                    p.total_cores,
+                    p.target_secs,
+                    freq,
+                    temp
+                );
+            }
+        });
 
     drop(sig_bridge);
 
     if show_progress && saw_progress && stderr_is_tty {
         eprintln!();
     }
+
+    let (report, worker_failure) = result?;
 
     let mut rollback_note: Option<String> = None;
     if test.rollback_on_fail && !report.failed_cores.is_empty() {
@@ -219,6 +222,10 @@ pub(super) fn cmd_test(
             println!();
             println!("Rollback : {note}");
         }
+    }
+
+    if let Some(failure) = worker_failure {
+        return Err(failure.error);
     }
 
     if report.passed {

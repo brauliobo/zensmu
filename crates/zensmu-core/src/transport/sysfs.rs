@@ -48,11 +48,11 @@ impl RyzenSmuTransaction {
     }
 
     fn mailbox_response(self) -> MailboxResponse {
+        let status = SmuStatus::from_raw(self.status).ok();
         MailboxResponse {
-            driver_status: SmuStatus::from_raw(self.status).unwrap_or(SmuStatus::Failed),
-            // The ioctl captures this command's status and words atomically. A
-            // later register read could observe a different caller's command.
-            hw_status: None,
+            driver_status: status.unwrap_or(SmuStatus::Failed),
+            // The ioctl captures this command's hardware RSP status and words atomically.
+            hw_status: status,
             args: self.args,
         }
     }
@@ -586,7 +586,7 @@ mod tests {
             .unwrap()
             .is_some());
         let reply = tx.mailbox_response();
-        assert_eq!(reply.hw_status, None);
+        assert_eq!(reply.hw_status, Some(SmuStatus::PciFailed));
         assert_eq!(reply.effective_status(), SmuStatus::PciFailed);
         assert_eq!(reply.args, [6, 5, 4, 3, 2, 1]);
     }
