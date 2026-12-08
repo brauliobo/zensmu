@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           zensmu
-Version:        0.10.7
+Version:        0.11.0
 Release:        1%{?dist}
 Summary:        Rust CLI, live TUI, and unprivileged GUI for AMD Ryzen SMU control and telemetry
 
