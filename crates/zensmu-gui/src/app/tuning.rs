@@ -4,10 +4,9 @@ use crate::elevate::CliAction;
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::hw::profiles::CpuCapabilities;
 use zensmu_core::ops::apu::{
-    ApuSetRequest, APU_FAST_POWER_SOFT_MAX_W, APU_POWER_MAX_W, APU_POWER_MIN_W,
-    APU_POWER_SOFT_MAX_W, APU_SKIN_TEMP_MAX_C, APU_SKIN_TEMP_MIN_C, APU_SKIN_TEMP_SOFT_MAX_C,
-    APU_SOC_EDC_MAX_A, APU_SOC_EDC_MIN_A, APU_SOC_EDC_SOFT_MAX_A, APU_SOC_TDC_MAX_A,
-    APU_SOC_TDC_MIN_A, APU_SOC_TDC_SOFT_MAX_A,
+    ApuSetRequest, APU_POWER_MAX_W, APU_POWER_MIN_W, APU_SKIN_TEMP_MAX_C, APU_SKIN_TEMP_MIN_C,
+    APU_SKIN_TEMP_SOFT_MAX_C, APU_SOC_EDC_MAX_A, APU_SOC_EDC_MIN_A, APU_SOC_EDC_SOFT_MAX_A,
+    APU_SOC_TDC_MAX_A, APU_SOC_TDC_MIN_A, APU_SOC_TDC_SOFT_MAX_A,
 };
 use zensmu_core::ops::pbo::{
     tctl_max_c_for, PboSetRequest, PboStatus, EDC_MAX_A, EDC_MIN_A, EDC_SOFT_MAX_A, FMAX_MAX_MHZ,
@@ -15,7 +14,7 @@ use zensmu_core::ops::pbo::{
     TDC_MIN_A, TDC_SOFT_MAX_A,
 };
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
-use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
+use zensmu_core::safety::bounds::{apu_power_soft_max_for, fmax_soft_max_mhz, ppt_limits_for};
 use zensmu_core::types::{ApuPowerMode, CurveShaperState};
 
 /// Editable Curve Optimizer UI state.
@@ -430,10 +429,12 @@ impl ApuEditorState {
     /// Returns true if any enabled APU field exceeds its conservative soft ceiling.
     pub fn has_any_extreme_for(&self, hw: &HardwareContext) -> bool {
         let req = self.build_request_for(hw);
-        req.stapm_w.is_some_and(|v| v > APU_POWER_SOFT_MAX_W)
-            || req.fast_w.is_some_and(|v| v > APU_FAST_POWER_SOFT_MAX_W)
-            || req.slow_w.is_some_and(|v| v > APU_POWER_SOFT_MAX_W)
-            || req.apu_slow_w.is_some_and(|v| v > APU_POWER_SOFT_MAX_W)
+        let soft_max_w = apu_power_soft_max_for(hw.codename);
+        let fast_soft_max_w = ppt_limits_for(hw.codename).soft_max_w;
+        req.stapm_w.is_some_and(|v| v > soft_max_w)
+            || req.fast_w.is_some_and(|v| v > fast_soft_max_w)
+            || req.slow_w.is_some_and(|v| v > soft_max_w)
+            || req.apu_slow_w.is_some_and(|v| v > soft_max_w)
             || req.tdc_soc_a.is_some_and(|v| v > APU_SOC_TDC_SOFT_MAX_A)
             || req.edc_soc_a.is_some_and(|v| v > APU_SOC_EDC_SOFT_MAX_A)
             || req

@@ -2,9 +2,9 @@ use super::{Profile, PROFILE_SCHEMA_VERSION};
 use crate::error::{Error, Result, NO_VERIFIED_CAPABILITY_PROFILE};
 use crate::hw::profiles::{capabilities_for, dragon_range_capabilities, CpuCapabilities};
 use crate::safety::bounds::{
-    ppt_limits_for, validate_apu_fast_watts, validate_apu_soc_edc_amps, validate_apu_soc_tdc_amps,
-    validate_apu_time_secs, validate_apu_watts, validate_co_margin, validate_edc_amps,
-    validate_fmax_mhz, validate_igpu_co_margin, validate_pbo_scalar_checked,
+    ppt_limits_for, validate_apu_fast_watts_for, validate_apu_soc_edc_amps,
+    validate_apu_soc_tdc_amps, validate_apu_time_secs, validate_apu_watts_for, validate_co_margin,
+    validate_edc_amps, validate_fmax_mhz, validate_igpu_co_margin, validate_pbo_scalar_checked,
     validate_shaper_margin, validate_skin_temp_celsius, validate_tctl_celsius_for,
     validate_tdc_amps,
 };
@@ -170,7 +170,7 @@ impl Profile {
         if let Some(apu) = &self.apu {
             if let Some(w) = apu.stapm_w {
                 require_cap(caps.set_stapm_limit.is_some(), "apu_stapm", codename)?;
-                validate_apu_watts("apu.stapm_w", w, allow_extreme)?;
+                validate_apu_watts_for(codename, "apu.stapm_w", w, allow_extreme)?;
             }
             if let Some(w) = apu.fast_w {
                 require_cap(
@@ -178,7 +178,7 @@ impl Profile {
                     "apu_fast_limit",
                     codename,
                 )?;
-                validate_apu_fast_watts("apu.fast_w", w, allow_extreme)?;
+                validate_apu_fast_watts_for(codename, "apu.fast_w", w, allow_extreme)?;
             }
             if let Some(w) = apu.slow_w {
                 require_cap(
@@ -186,7 +186,7 @@ impl Profile {
                     "apu_slow_limit",
                     codename,
                 )?;
-                validate_apu_watts("apu.slow_w", w, allow_extreme)?;
+                validate_apu_watts_for(codename, "apu.slow_w", w, allow_extreme)?;
             }
             if let Some(w) = apu.apu_slow_w {
                 require_cap(
@@ -194,7 +194,7 @@ impl Profile {
                     "apu_slow_limit",
                     codename,
                 )?;
-                validate_apu_watts("apu.apu_slow_w", w, allow_extreme)?;
+                validate_apu_watts_for(codename, "apu.apu_slow_w", w, allow_extreme)?;
             }
             if let Some(s) = apu.stapm_time_s {
                 require_cap(caps.set_stapm_time.is_some(), "apu_stapm_time", codename)?;

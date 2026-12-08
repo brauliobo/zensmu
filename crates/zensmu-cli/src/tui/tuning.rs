@@ -449,9 +449,9 @@ impl App {
                 v > fmax_soft_max_mhz(self.pbo_state.as_loaded().and_then(|p| p.fmax_mhz)) as i32
             }
             TuneParam::ApuStapm | TuneParam::ApuSlow | TuneParam::ApuApuSlow => {
-                v > apu::APU_POWER_SOFT_MAX_W as i32
+                v > zensmu_core::safety::bounds::apu_power_soft_max_for(hw.codename) as i32
             }
-            TuneParam::ApuFast => v > apu::APU_FAST_POWER_SOFT_MAX_W as i32,
+            TuneParam::ApuFast => v > ppt_limits_for(hw.codename).soft_max_w as i32,
             TuneParam::ApuStapmTime | TuneParam::ApuSlowTime => false,
             TuneParam::ApuTdcSoc => v > apu::APU_SOC_TDC_SOFT_MAX_A as i32,
             TuneParam::ApuEdcSoc => v > apu::APU_SOC_EDC_SOFT_MAX_A as i32,

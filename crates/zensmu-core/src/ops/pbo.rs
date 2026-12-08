@@ -1087,14 +1087,15 @@ mod tests {
             Some(120.0)
         );
 
-        // 2. `apu set --stapm --fast --slow` uses MP1 0x4F / 0x3E / 0x5F and verifies all three.
+        // 2. `apu set --stapm --fast --slow` uses MP1 0x4F / 0x3E / 0x5F and verifies all three
+        // without requiring `--allow-extreme` at stock HX wattages (100W/135W/115W).
         set_apu(
             &transport,
             &hw,
             &ApuSetRequest {
-                stapm_w: Some(90),
-                fast_w: Some(110),
-                slow_w: Some(100),
+                stapm_w: Some(100),
+                fast_w: Some(135),
+                slow_w: Some(115),
                 ..Default::default()
             },
             false,
@@ -1102,18 +1103,18 @@ mod tests {
         )
         .unwrap();
         let telem = pm_table::read_telemetry(&transport, &hw).unwrap();
-        assert_eq!(telem.stapm_limit_w, Some(90.0));
-        assert_eq!(telem.ppt_limit_w, Some(110.0));
-        assert_eq!(telem.slow_limit_w, Some(100.0));
+        assert_eq!(telem.stapm_limit_w, Some(100.0));
+        assert_eq!(telem.ppt_limit_w, Some(135.0));
+        assert_eq!(telem.slow_limit_w, Some(115.0));
 
         // 3. Profile snapshot + validation captures STAPM/Slow on Dragon Range.
         let mut snap = SmuStateSnapshot::new(Codename::Raphael, hw.topology.physical_cores);
-        snap.ppt_w = Some(110);
-        snap.stapm_w = Some(90);
-        snap.slow_w = Some(100);
+        snap.ppt_w = Some(135);
+        snap.stapm_w = Some(100);
+        snap.slow_w = Some(115);
         let prof = Profile::from_snapshot(&snap);
-        assert_eq!(prof.apu.as_ref().and_then(|a| a.stapm_w), Some(90));
-        assert_eq!(prof.apu.as_ref().and_then(|a| a.slow_w), Some(100));
+        assert_eq!(prof.apu.as_ref().and_then(|a| a.stapm_w), Some(100));
+        assert_eq!(prof.apu.as_ref().and_then(|a| a.slow_w), Some(115));
         prof.validate_for_capabilities(&hw.capabilities, hw.topology.physical_cores, false)
             .unwrap();
         prof.validate_for(Codename::Raphael, hw.topology.physical_cores, false)

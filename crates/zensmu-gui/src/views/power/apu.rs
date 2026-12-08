@@ -10,12 +10,12 @@ use crate::views::widgets::{
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::apu::{
-    APU_FAST_POWER_SOFT_MAX_W, APU_POWER_MAX_W, APU_POWER_MIN_W, APU_POWER_SOFT_MAX_W,
-    APU_SKIN_TEMP_MAX_C, APU_SKIN_TEMP_MIN_C, APU_SKIN_TEMP_SOFT_MAX_C, APU_SOC_EDC_MAX_A,
-    APU_SOC_EDC_MIN_A, APU_SOC_EDC_SOFT_MAX_A, APU_SOC_TDC_MAX_A, APU_SOC_TDC_MIN_A,
-    APU_SOC_TDC_SOFT_MAX_A, APU_TIME_MAX_S, APU_TIME_MIN_S,
+    APU_POWER_MAX_W, APU_POWER_MIN_W, APU_SKIN_TEMP_MAX_C, APU_SKIN_TEMP_MIN_C,
+    APU_SKIN_TEMP_SOFT_MAX_C, APU_SOC_EDC_MAX_A, APU_SOC_EDC_MIN_A, APU_SOC_EDC_SOFT_MAX_A,
+    APU_SOC_TDC_MAX_A, APU_SOC_TDC_MIN_A, APU_SOC_TDC_SOFT_MAX_A, APU_TIME_MAX_S, APU_TIME_MIN_S,
 };
 use zensmu_core::ops::pbo::FusedLimits;
+use zensmu_core::safety::bounds::{apu_power_soft_max_for, ppt_limits_for};
 use zensmu_core::types::ApuPowerMode;
 
 fn apu_time_range_note() -> String {
@@ -47,6 +47,9 @@ pub(super) fn render_apu_dptc_card(
     let edc_soc_cap = app.board_caps.get("apu.edc_soc_a").copied();
     let apu_skin_cap = app.board_caps.get("apu.apu_skin_temp_c").copied();
     let dgpu_skin_cap = app.board_caps.get("apu.dgpu_skin_temp_c").copied();
+
+    let apu_soft_max_w = apu_power_soft_max_for(hw.codename);
+    let fast_soft_max_w = ppt_limits_for(hw.codename).soft_max_w;
 
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -108,7 +111,7 @@ pub(super) fn render_apu_dptc_card(
                         live_display: opt_f32(app.apu_editor.live_stapm_w, "W"),
                         live_is_muted: false,
                         note: if stapm_supported {
-                            soft_max_note(APU_POWER_SOFT_MAX_W, "W")
+                            soft_max_note(apu_soft_max_w, "W")
                         } else {
                             capability_disabled_hint(app.apu_editor.live_stapm_w.is_some()).into()
                         },
@@ -136,7 +139,7 @@ pub(super) fn render_apu_dptc_card(
                             fused_soft_note(
                                 fused.and_then(|f| f.fast_w),
                                 "Fused",
-                                APU_FAST_POWER_SOFT_MAX_W,
+                                fast_soft_max_w,
                                 "W",
                             )
                         } else {
@@ -166,7 +169,7 @@ pub(super) fn render_apu_dptc_card(
                             fused_soft_note(
                                 fused.and_then(|f| f.slow_w),
                                 "Fused",
-                                APU_POWER_SOFT_MAX_W,
+                                apu_soft_max_w,
                                 "W",
                             )
                         } else {
@@ -196,7 +199,7 @@ pub(super) fn render_apu_dptc_card(
                             fused_soft_note(
                                 fused.and_then(|f| f.apu_slow_w),
                                 "Fused",
-                                APU_POWER_SOFT_MAX_W,
+                                apu_soft_max_w,
                                 "W",
                             )
                         } else {

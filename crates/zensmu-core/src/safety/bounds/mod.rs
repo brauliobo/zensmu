@@ -57,6 +57,8 @@ pub const APU_POWER_MIN_W: u32 = 5;
 pub const APU_POWER_MAX_W: u32 = 500;
 pub const APU_POWER_SOFT_MAX_W: u32 = 100;
 pub const APU_FAST_POWER_SOFT_MAX_W: u32 = 120;
+/// Conservative soft ceiling for sustained/slow limits (STAPM / Slow PPT) on Dragon Range HX (16-core dual-CCD).
+pub const DRAGON_RANGE_APU_POWER_SOFT_MAX_W: u32 = 150;
 
 /// Fast PPT and PBO PPT address the same register on an APU.
 #[derive(Clone, Copy, Debug)]
@@ -732,6 +734,14 @@ pub fn validate_fmax_hard_mhz(mhz: u32) -> Result<()> {
     validate_u32_hard_range("pbo.fmax_mhz", mhz, FMAX_MIN_MHZ, FMAX_MAX_MHZ, "MHz")
 }
 
+pub fn apu_power_soft_max_for(codename: Codename) -> u32 {
+    if codename == Codename::Raphael {
+        DRAGON_RANGE_APU_POWER_SOFT_MAX_W
+    } else {
+        APU_POWER_SOFT_MAX_W
+    }
+}
+
 /// Validate an APU sustained/slow power limit (STAPM, Slow, APU Slow) in watts.
 pub fn validate_apu_watts(field: &str, watts: u32, allow_extreme: bool) -> Result<()> {
     validate_u32_with_soft_max(
@@ -745,9 +755,45 @@ pub fn validate_apu_watts(field: &str, watts: u32, allow_extreme: bool) -> Resul
     )
 }
 
+/// Codename-aware variant of [`validate_apu_watts`] accounting for high-wattage HX parts (Dragon Range).
+pub fn validate_apu_watts_for(
+    codename: Codename,
+    field: &str,
+    watts: u32,
+    allow_extreme: bool,
+) -> Result<()> {
+    validate_u32_with_soft_max(
+        field,
+        watts,
+        APU_POWER_MIN_W,
+        APU_POWER_MAX_W,
+        apu_power_soft_max_for(codename),
+        "W",
+        allow_extreme,
+    )
+}
+
 /// Validate an APU Fast PPT power limit in watts (soft ceiling `120W`, hard ceiling `500W`).
 pub fn validate_apu_fast_watts(field: &str, watts: u32, allow_extreme: bool) -> Result<()> {
     APU_FAST_PPT.validate(field, watts, allow_extreme)
+}
+
+/// Codename-aware variant of [`validate_apu_fast_watts`] aligning Fast PPT with `ppt_limits_for(codename)`.
+pub fn validate_apu_fast_watts_for(
+    codename: Codename,
+    field: &str,
+    watts: u32,
+    allow_extreme: bool,
+) -> Result<()> {
+    validate_u32_with_soft_max(
+        field,
+        watts,
+        APU_POWER_MIN_W,
+        APU_POWER_MAX_W,
+        ppt_limits_for(codename).soft_max_w,
+        "W",
+        allow_extreme,
+    )
 }
 
 /// Validate an APU STAPM/Slow time constant in seconds (`1..=600s`).

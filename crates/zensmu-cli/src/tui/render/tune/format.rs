@@ -181,7 +181,7 @@ pub(super) fn param_base_bounds_summary(
         TuneParam::ApuStapm | TuneParam::ApuSlow | TuneParam::ApuApuSlow => format_limit_range(
             apu::APU_POWER_MIN_W,
             apu::APU_POWER_MAX_W,
-            apu::APU_POWER_SOFT_MAX_W,
+            zensmu_core::safety::bounds::apu_power_soft_max_for(hw.codename),
             "W",
         ),
         TuneParam::ApuStapmTime | TuneParam::ApuSlowTime => {
@@ -190,7 +190,7 @@ pub(super) fn param_base_bounds_summary(
         TuneParam::ApuFast => format_limit_range(
             apu::APU_POWER_MIN_W,
             apu::APU_POWER_MAX_W,
-            apu::APU_FAST_POWER_SOFT_MAX_W,
+            ppt_limits_for(hw.codename).soft_max_w,
             "W",
         ),
         TuneParam::ApuTdcSoc => format_limit_range(

@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.10.7] - 2026-12-08
+- Adjusted conservative APU soft power ceilings for **Dragon Range** (`Codename::Raphael`, #44) so stock HX wattages (e.g. `100 W` STAPM / `135 W` Fast PPT / `115 W` Slow PPT) work cleanly without requiring `--allow-extreme`:
+  - `apu.fast_w` now shares `ppt_limits_for(codename).soft_max_w` (`230 W` on Dragon Range, `120 W` on standard mobile APUs).
+  - `apu.stapm_w` / `apu.slow_w` / `apu.apu_slow_w` use `apu_power_soft_max_for(codename)` (`150 W` on Dragon Range, `100 W` on standard mobile APUs) across `apu set`, profile validation, TUI, and GUI.
+
 ## [v0.10.6] - 2026-12-08
 - Fixed **Dragon Range** (`Ryzen 7045HX` / `8040HX`, e.g. `Ryzen 9 8940HX`, CPUID `0x19/0x61` FL1 `pkg_type == 1` / PM table `0x00540108`, `0x00540208`) power-limit controls and telemetry (#44):
   - Detected mobile Dragon Range separately from desktop Raphael (preserving chiplet Curve Optimizer `RSMU 0xD5`/`0x06`/`0x07` while switching package power limits from no-op `RSMU 0x56` to verified **`MP1 0x3E`** Fast PPT, **`MP1 0x4F`/`0x4E`** STAPM, and **`MP1 0x5F`/`0x60`** Slow PPT).
