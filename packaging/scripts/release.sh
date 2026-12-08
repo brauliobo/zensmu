@@ -176,6 +176,23 @@ watch_workflow_for_sha() {
     gh run watch "$run_id" -R "$GH_REPO" --exit-status
 }
 
+publish_pages_repos() {
+    local tag="$1"
+    local before_id run_id=""
+    log "Publishing APT & RPM repositories to GitHub Pages for ${tag}..."
+    before_id="$(gh run list -R "$GH_REPO" --workflow publish-repos.yml --limit 1 \
+        --json databaseId --jq '.[0].databaseId // 0' || echo 0)"
+    gh workflow run publish-repos.yml -R "$GH_REPO" --ref main -f "tag=${tag}"
+    for _ in $(seq 1 24); do
+        run_id="$(gh run list -R "$GH_REPO" --workflow publish-repos.yml --limit 5 \
+            --json databaseId --jq ".[] | select(.databaseId > ${before_id}) | .databaseId" | head -n 1 || true)"
+        [[ -n "$run_id" ]] && break
+        sleep 3
+    done
+    [[ -n "$run_id" ]] || die "failed to locate 'Publish APT & RPM Repositories' workflow run"
+    gh run watch "$run_id" -R "$GH_REPO" --exit-status
+}
+
 update_arch_files_in_repo() {
     local repo="$1" ver="$2" tag="$3"
     local git_ver tar_sha changed=0
@@ -315,6 +332,7 @@ if [[ "$MODE" == "sync" ]]; then
         git -C "$REPO_ROOT" push origin main
     fi
 
+    publish_pages_repos "$TAG"
     run_aur_updates "$REPO_ROOT" "$VERSION"
     run_post_hook "$VERSION" "$TAG"
     exit 0
@@ -375,7 +393,7 @@ log "Pushing main and tag ${TAG}..."
 git -C "$REPO_ROOT" push origin main "$TAG"
 
 watch_workflow_for_sha "Release" "$TAG_SHA"
-watch_workflow_for_sha "Publish APT & RPM Repositories" "$TAG_SHA"
+publish_pages_repos "$TAG"
 
 log "Pulling automated Homebrew & Arch manifest sync..."
 git -C "$REPO_ROOT" pull --rebase origin main
