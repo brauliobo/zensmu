@@ -1,8 +1,9 @@
 //! Terminal print routines for CLI subcommands.
 
 use super::format::{
-    format_bench_report, format_cpu_list, format_driver_status, format_pbo_status,
-    format_signed_i16, format_signed_i8, format_telemetry, RULE_EQ_42, RULE_EQ_60,
+    format_bench_report, format_cpu_list, format_driver_status, format_memory_snapshot,
+    format_memory_spd, format_pbo_status, format_signed_i16, format_signed_i8, format_telemetry,
+    RULE_EQ_42, RULE_EQ_60,
 };
 use super::types::{
     ActivePboLimits, CoGetOutput, ExporterServiceActionOutput, InfoOutput, MutationOutput,
@@ -249,6 +250,33 @@ pub fn print_shaper_matrix(shaper: &CurveShaperState, codename: Codename) {
 
 pub fn print_pbo_status(out: &PboGetOutput) {
     print!("{}", format_pbo_status(out));
+}
+
+pub fn print_memory_snapshot(
+    snap: &zensmu_core::ops::memory::MemorySnapshot,
+    all_channels: bool,
+    show_aod_params: bool,
+) {
+    print!(
+        "{}",
+        format_memory_snapshot(snap, all_channels, show_aod_params)
+    );
+}
+
+pub fn print_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) {
+    let body = format_memory_spd(snap);
+    if body.is_empty() {
+        println!("SMBIOS / SPD Memory Information");
+        println!("{RULE_EQ_42}");
+        for note in &snap.notes {
+            println!("Note: {note}");
+        }
+    } else {
+        print!("{body}");
+        for note in &snap.notes {
+            println!("Note: {note}");
+        }
+    }
 }
 
 pub fn print_report_footer(out: &ReportOutput, saved_path: Option<&std::path::Path>) {

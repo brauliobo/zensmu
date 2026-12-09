@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use zensmu_core::bench::BenchWorkload;
 use zensmu_core::driver::DriverInstallMethod;
 use zensmu_core::ops::apu::ApuSetRequest;
+use zensmu_core::ops::memory::MemorySetRequest;
 use zensmu_core::ops::pbo::PboSetRequest;
 use zensmu_core::types::{ApuPowerMode, CurveShaperState, FreqTier, ShaperTierMargins};
 
@@ -26,6 +27,8 @@ pub enum CliAction {
     ShaperGet,
     /// `zensmu pbo get --json`
     PboGet,
+    /// `zensmu memory get --json`
+    MemoryGet,
     /// `zensmu co set --all=<margin>`
     CoSetAll {
         margin: i32,
@@ -73,6 +76,12 @@ pub enum CliAction {
     ApuSet {
         req: ApuSetRequest,
         allow_extreme: bool,
+        dry_run: bool,
+    },
+    /// `zensmu memory set ...` (supports AOD, Direct SMN, or both as batches)
+    MemorySet {
+        aod: Option<MemorySetRequest>,
+        smn: Option<MemorySetRequest>,
         dry_run: bool,
     },
     /// `zensmu profile apply <path>`
@@ -133,6 +142,7 @@ impl CliAction {
             Self::CoGet => "Read Curve Optimizer".into(),
             Self::ShaperGet => "Read Curve Shaper".into(),
             Self::PboGet => "Read PBO Status".into(),
+            Self::MemoryGet => "Read Memory Timings & SPD".into(),
             Self::CoSetAll {
                 margin, dry_run, ..
             } => {
@@ -207,6 +217,15 @@ impl CliAction {
                     "Preview APU DPTC Limits".into()
                 } else {
                     "Apply APU DPTC Limits".into()
+                }
+            }
+            Self::MemorySet { aod, smn, dry_run } => {
+                let count = aod.as_ref().map(|r| r.updates.len()).unwrap_or(0)
+                    + smn.as_ref().map(|r| r.updates.len()).unwrap_or(0);
+                if *dry_run {
+                    format!("Preview Memory Change ({count} param(s))")
+                } else {
+                    format!("Apply Memory Change ({count} param(s))")
                 }
             }
             Self::ProfileApply { path, dry_run, .. } => {
@@ -285,6 +304,7 @@ impl CliAction {
                 | Self::ShaperSetAll { dry_run: false, .. }
                 | Self::PboSet { dry_run: false, .. }
                 | Self::ApuSet { dry_run: false, .. }
+                | Self::MemorySet { dry_run: false, .. }
                 | Self::ProfileApply { dry_run: false, .. }
                 | Self::Sweep { dry_run: false, .. }
                 | Self::PersistSave { .. }
@@ -359,6 +379,11 @@ impl CliAction {
                 allow_extreme,
                 dry_run: false,
             },
+            Self::MemorySet { aod, smn, .. } => Self::MemorySet {
+                aod,
+                smn,
+                dry_run: false,
+            },
             Self::ProfileApply {
                 path,
                 allow_extreme,
@@ -408,6 +433,7 @@ impl CliAction {
                 | Self::PboSet { dry_run: true, .. }
                 | Self::PboReset { dry_run: true }
                 | Self::ApuSet { dry_run: true, .. }
+                | Self::MemorySet { dry_run: true, .. }
                 | Self::ProfileApply { dry_run: true, .. }
                 | Self::Rollback { dry_run: true }
                 | Self::Reset { dry_run: true }
@@ -424,7 +450,7 @@ impl CliAction {
     /// the CLI reports permission denied on older drivers).
     pub fn requires_privilege(&self) -> bool {
         match self {
-            Self::Status | Self::CoGet | Self::ShaperGet | Self::PboGet => false,
+            Self::Status | Self::CoGet | Self::ShaperGet | Self::PboGet | Self::MemoryGet => false,
             Self::ProfileExport { .. }
             | Self::Rollback { .. }
             | Self::Reset { .. }
@@ -449,6 +475,7 @@ impl CliAction {
             Self::CoGet => vec![vec!["co".into(), "get".into(), "--json".into()]],
             Self::ShaperGet => vec![vec!["shaper".into(), "get".into(), "--json".into()]],
             Self::PboGet => vec![vec!["pbo".into(), "get".into(), "--json".into()]],
+            Self::MemoryGet => vec![vec!["memory".into(), "get".into(), "--json".into()]],
             Self::CoSetAll {
                 margin,
                 allow_extreme,
@@ -616,6 +643,38 @@ impl CliAction {
                 args.push("--json".into());
                 vec![args]
             }
+            Self::MemorySet { aod, smn, dry_run } => {
+                let mut batches = Vec::new();
+                for req in [aod.as_ref(), smn.as_ref()].into_iter().flatten() {
+                    if req.updates.is_empty() {
+                        continue;
+                    }
+                    let mut args = vec!["memory".into(), "set".into()];
+                    for (key, val) in &req.updates {
+                        args.push("--param".into());
+                        args.push(format!("{key}={val}"));
+                    }
+                    if req.direct_smn {
+                        args.push("--direct-smn".into());
+                    }
+                    if let Some(ch) = req.channel {
+                        args.push("--channel".into());
+                        args.push(ch.to_string());
+                    }
+                    if let Some(cs) = req.cs {
+                        args.push("--cs".into());
+                        args.push(cs.to_string());
+                    }
+                    if let Some(ps) = req.pstate {
+                        args.push("--pstate".into());
+                        args.push(ps.to_string());
+                    }
+                    append_write_flags(&mut args, false, *dry_run);
+                    args.push("--json".into());
+                    batches.push(args);
+                }
+                batches
+            }
             Self::ProfileApply {
                 path,
                 allow_extreme,
@@ -740,14 +799,8 @@ impl CliAction {
                     args.push("--cmd".into());
                     args.push(cmd.to_string());
                 } else {
-                    let wl = match workload {
-                        BenchWorkload::Mixed => "mixed",
-                        BenchWorkload::Integer => "integer",
-                        BenchWorkload::FloatingPoint => "fp",
-                        BenchWorkload::Cache => "cache",
-                    };
                     args.push("--workload".into());
-                    args.push(wl.into());
+                    args.push(workload.cli_flag().into());
                     args.push("--duration".into());
                     args.push(format!("{duration_secs}s"));
                 }

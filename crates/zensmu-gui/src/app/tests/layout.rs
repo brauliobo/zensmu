@@ -112,6 +112,144 @@ fn hw_phoenix_apu() -> HardwareContext {
     }
 }
 
+fn sample_memory_snapshot() -> zensmu_core::ops::memory::MemorySnapshot {
+    use zensmu_core::ops::memory::*;
+    MemorySnapshot {
+        total_installed_gb: 64,
+        dram_type: Some("DDR5".into()),
+        clocks: MemoryClocksSnapshot {
+            mclk_mhz: Some(3000.0),
+            uclk_mhz: Some(3000.0),
+            fclk_mhz: Some(2000.0),
+            mem_uclk_ratio: Some("1:1".into()),
+            vddcr_soc_v: Some(1.24),
+            vddcr_misc_v: Some(1.10),
+            cldo_vddp_v: Some(0.95),
+            cldo_vddg_iod_v: None,
+            cldo_vddg_ccd_v: None,
+        },
+        smbios_slots: vec![SmbiosMemorySlot {
+            handle: 1,
+            device_locator: "DIMM_A2".into(),
+            bank_locator: "BANK 0".into(),
+            size_mb: 32768,
+            memory_type: "DDR5".into(),
+            type_detail: vec!["Synchronous".into(), "Unbuffered".into()],
+            total_width_bits: Some(64),
+            data_width_bits: Some(64),
+            speed_mts: Some(6000),
+            configured_speed_mts: Some(6000),
+            manufacturer: "Corsair".into(),
+            part_number: "CMK64GX5M2B6000Z30".into(),
+            form_factor: "DIMM".into(),
+            rank: Some(2),
+            configured_voltage_mv: Some(1350),
+            min_voltage_mv: None,
+            max_voltage_mv: None,
+        }],
+        spd_modules: Vec::new(),
+        umc_channels: vec![UmcChannelTimings {
+            channel: 0,
+            base_addr: 0x50000,
+            pstate: 0,
+            dram_type: DramType::Ddr5,
+            ecc_enabled: false,
+            mclk_mhz: 3000.0,
+            data_rate_mts: 6000,
+            uclk_gt_fclk: Some(true),
+            cmd_2t: false,
+            gear_down_mode: false,
+            power_down_en: Some(false),
+            power_down_mode: None,
+            refresh_mode: Some("Normal (1x)".into()),
+            bank_group_swap: Some(false),
+            bank_group_swap_alt: Some(true),
+            tcl: 30,
+            trcd_rd: 36,
+            trcd_wr: 36,
+            trp: 36,
+            trp_pb: None,
+            tras: 76,
+            trc: 112,
+            trc_pb: None,
+            trrds: 8,
+            trrdl: 12,
+            tfaw: 32,
+            twtrs: 6,
+            twtrl: 24,
+            twr: 48,
+            trtp: 18,
+            tcwl: 28,
+            trefi: 65535,
+            trefi_ns: Some(21845),
+            trfc1: 500,
+            trfc2: Some(400),
+            trfcsb_or_4: Some(320),
+            trfc1_ns: Some(166.7),
+            trefsbrd: Some(40),
+            cs_timings: vec![],
+            trdrdscl: 4,
+            trdrdsc: 1,
+            trdrdsd: 9,
+            trdrddd: 10,
+            rdrd_ban: Some(0),
+            twrwrscl: 8,
+            twrwrsc: 1,
+            twrwrsd: 8,
+            twrwrdd: 9,
+            wrwr_ban: Some(0),
+            twrrd: 4,
+            trdwr: 16,
+            tcke: 8,
+            txp: Some(16),
+            tcacsh: None,
+            tcpded: None,
+            tmod: Some(32),
+            tmrd: Some(24),
+            tmrd_pda: None,
+            tmod_pda: None,
+            tstag: None,
+            tstagsb: None,
+            tppd: None,
+            trcpage: Some(0),
+            rddata_en: None,
+            tphywrl: None,
+            tphyrdl: None,
+            tphywrd: None,
+            trdpre: None,
+            twrpre: None,
+            trdpost: None,
+            twrpost: None,
+            nitro_ctrl_line: Some(1),
+            nitro_tx_data: Some(2),
+            nitro_rx_data: Some(1),
+            pstates: vec![],
+        }],
+        aod: Some(AodSnapshot {
+            available: true,
+            version: Some(1),
+            command_buffer_supported: true,
+            parameters: vec![AodParameter {
+                id: 0x20002,
+                name: "Set Tcl".into(),
+                current: 30,
+                bounds: AodBounds::Range {
+                    min: 22,
+                    max: 62,
+                    step: 2,
+                },
+            }],
+        }),
+        aod_summary: AodSummary {
+            mem_vddio_mv: Some(1350),
+            mem_vddq_mv: Some(1350),
+            mem_vpp_mv: Some(1800),
+            ..Default::default()
+        },
+        notes: vec!["SMBus SPD note example.".into()],
+    }
+}
+
 fn telemetry_phoenix_apu() -> TelemetrySnapshot {
     TelemetrySnapshot {
         codename: Codename::Phoenix,
@@ -283,7 +421,7 @@ fn issue7_sidebar_system_card_order_and_no_overlap_9950x3d() {
     assert_no_text_overlaps(&texts, "issue7 1410x907 100%");
 
     let nav = find_text(&texts, "NAVIGATION");
-    let profiles_tab = find_text(&texts, "Profiles & Safety");
+    let profiles_tab = find_text(&texts, "System");
     let sys_header = find_text(&texts, "SYSTEM");
     let sys_y = sys_header.rect.top();
     let codename_k = find_text_below(&texts, "Codename", sys_y);
@@ -438,11 +576,11 @@ fn sidebar_scales_cleanly_across_window_resize_transitions() {
 #[test]
 fn all_tabs_have_zero_text_overlap_for_desktop_apu_and_no_hw() {
     let tabs = [
-        ("Dashboard", Tab::Dashboard),
-        ("CurveOptimizer", Tab::CurveOptimizer),
-        ("CurveShaper", Tab::CurveShaper),
-        ("PboLimits", Tab::PboLimits),
-        ("ProfilesSafety", Tab::ProfilesSafety),
+        ("Monitor", Tab::Monitor),
+        ("Cpu", Tab::Cpu),
+        ("Memory", Tab::Memory),
+        ("Test", Tab::Test),
+        ("System", Tab::System),
     ];
 
     let configs: Vec<(&str, Vec2, f32)> = vec![
@@ -459,6 +597,7 @@ fn all_tabs_have_zero_text_overlap_for_desktop_apu_and_no_hw() {
                 let mut app =
                     ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
                 app.active_tab = tab;
+                app.memory_snapshot = Some(sample_memory_snapshot());
                 let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
                 assert_no_text_overlaps(&texts, &format!("9950X3D {tab_name} {cfg_name}"));
             }
@@ -669,17 +808,35 @@ fn all_rendered_glyphs_exist_in_bundled_fonts_no_tofu_boxes() {
     };
 
     let tabs = [
-        ("Dashboard", Tab::Dashboard),
-        ("CurveOptimizer", Tab::CurveOptimizer),
-        ("CurveShaper", Tab::CurveShaper),
-        ("PboLimits", Tab::PboLimits),
-        ("ProfilesSafety", Tab::ProfilesSafety),
+        ("Monitor", Tab::Monitor),
+        ("Cpu", Tab::Cpu),
+        ("Memory", Tab::Memory),
+        ("Test", Tab::Test),
+        ("System", Tab::System),
     ];
 
     for (tab_name, tab) in tabs {
         let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
         app.active_tab = tab;
         app.sweep.last_report = Some(sample_sweep_report.clone());
+        app.memtest.last_report = Some(zensmu_core::bench::MemoryTestReport {
+            codename: "granite-ridge".into(),
+            status: zensmu_core::bench::CoreBenchStatus::Passed,
+            passed: true,
+            cancelled: false,
+            duration_secs: 30.0,
+            threads: 32,
+            total_buffer_mb: 1024,
+            iterations: 90,
+            bytes_verified_gb: 288.0,
+            throughput_gb_s: 9.60,
+            peak_temp_c: Some(68.0),
+            peak_power_w: Some(125.0),
+            mce_delta_corrected: 0,
+            mce_delta_uncorrected: 0,
+            new_mce_lines: Vec::new(),
+            error: None,
+        });
 
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1410.0, 907.0))),
@@ -719,17 +876,17 @@ fn keyboard_shortcuts_switch_tabs_and_toggle_pause() {
         let _ = ctx.run(raw, |ctx| app.render_ui(ctx));
     };
 
-    assert_eq!(app.active_tab, Tab::Dashboard);
+    assert_eq!(app.active_tab, Tab::Monitor);
     send_ctrl_key(&mut app, egui::Key::Num2);
-    assert_eq!(app.active_tab, Tab::CurveOptimizer);
+    assert_eq!(app.active_tab, Tab::Cpu);
     send_ctrl_key(&mut app, egui::Key::Num3);
-    assert_eq!(app.active_tab, Tab::CurveShaper);
+    assert_eq!(app.active_tab, Tab::Memory);
     send_ctrl_key(&mut app, egui::Key::Num4);
-    assert_eq!(app.active_tab, Tab::PboLimits);
+    assert_eq!(app.active_tab, Tab::Test);
     send_ctrl_key(&mut app, egui::Key::Num5);
-    assert_eq!(app.active_tab, Tab::ProfilesSafety);
+    assert_eq!(app.active_tab, Tab::System);
     send_ctrl_key(&mut app, egui::Key::Num1);
-    assert_eq!(app.active_tab, Tab::Dashboard);
+    assert_eq!(app.active_tab, Tab::Monitor);
 
     assert!(!app.telemetry_paused);
     send_ctrl_key(&mut app, egui::Key::P);
@@ -752,14 +909,14 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
     ];
 
     let tabs = [
-        ("Dashboard", Tab::Dashboard),
-        ("CurveOptimizer", Tab::CurveOptimizer),
-        ("CurveShaper", Tab::CurveShaper),
-        ("PboLimits", Tab::PboLimits),
-        ("ProfilesSafety", Tab::ProfilesSafety),
+        ("Monitor", Tab::Monitor),
+        ("Cpu", Tab::Cpu),
+        ("Memory", Tab::Memory),
+        ("Test", Tab::Test),
+        ("System", Tab::System),
     ];
 
-    // 1. All 5 tabs on both Desktop & APU across narrow tiled, zoomed, and ultrawide viewports.
+    // 1. All 6 tabs on both Desktop & APU across narrow tiled, zoomed, and ultrawide viewports.
     for (vp_name, vp, zoom) in viewports {
         for (tab_name, tab) in tabs {
             for (kind, hw, telem) in [

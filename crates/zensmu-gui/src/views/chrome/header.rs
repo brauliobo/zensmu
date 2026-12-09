@@ -217,7 +217,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                         .on_hover_text(stock_hover)
                         .clicked()
                     {
-                        app.select_tab(Tab::PboLimits);
+                        app.select_tab(Tab::Cpu);
                     }
                 }
 
@@ -229,9 +229,9 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                         tinted_bg(ACCENT_EMERALD, PILL_ALPHA_EMERALD),
                         ACCENT_EMERALD.linear_multiply(0.55),
                         if app.persist_status.active_profile_exists {
-                            "Boot service enabled. Click to inspect the active profile in Profiles & Safety."
+                            "Boot service enabled. Click to inspect the active profile in System."
                         } else {
-                            "Boot service enabled, but there is no active profile to apply. Click to manage in Profiles & Safety."
+                            "Boot service enabled, but there is no active profile to apply. Click to manage in System."
                         },
                     )
                 } else {
@@ -240,7 +240,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                         TEXT_MUTED,
                         BG_ELEVATED,
                         BORDER_CONTROL,
-                        "Boot service disabled. Click to configure in Profiles & Safety.",
+                        "Boot service disabled. Click to configure in System.",
                     )
                 };
                 if ui
@@ -253,7 +253,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     .on_hover_text(boot_hover)
                     .clicked()
                 {
-                    app.select_tab(Tab::ProfilesSafety);
+                    app.select_tab(Tab::System);
                 }
 
                 let (guard_text, guard_fg, guard_bg, guard_stroke, guard_hover) =
@@ -263,7 +263,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                             ACCENT_CRIMSON,
                             tinted_bg(ACCENT_CRIMSON, PILL_ALPHA_CRIMSON),
                             ACCENT_CRIMSON.linear_multiply(0.60),
-                            "Boot-loop crash guard tripped — auto-apply halted. Click to inspect or clear in Profiles & Safety.",
+                            "Boot-loop crash guard tripped — auto-apply halted. Click to inspect or clear in System.",
                         )
                     } else {
                         (
@@ -286,7 +286,7 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     .on_hover_text(guard_hover)
                     .clicked()
                 {
-                    app.select_tab(Tab::ProfilesSafety);
+                    app.select_tab(Tab::System);
                 }
 
                 if app.recorder.is_recording() {

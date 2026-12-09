@@ -482,6 +482,19 @@ fn bench_ui_state_defaults_match_spec() {
 }
 
 #[test]
+fn memtest_ui_state_defaults_match_spec() {
+    let state = MemTestUiState::default();
+    assert!(!state.running);
+    assert_eq!(state.duration_secs, 30);
+    assert_eq!(state.threads, None);
+    assert!(state.progress.is_none());
+    assert!(state.last_report.is_none());
+    assert!(state.error.is_none());
+    assert!(!state.stop_flag.load(Ordering::Relaxed));
+    assert!(state.rx.is_none());
+}
+
+#[test]
 fn sweep_ui_state_defaults_match_spec() {
     let state = SweepUiState::default();
     assert_eq!(state.steps_input, "0,-10,-15,-20,-25,-30");
@@ -506,7 +519,7 @@ fn gui_prefs_roundtrip_sanitization_and_corrupt_fallback() {
         ui_zoom: 1.25,
         poll_interval_ms: 1000,
         sidebar_width: Some(296.0),
-        active_tab: Tab::CurveOptimizer,
+        active_tab: Tab::Cpu,
     };
     saved.save_to(&path).unwrap();
     let loaded = GuiPrefs::load_from(&path);
@@ -517,13 +530,13 @@ fn gui_prefs_roundtrip_sanitization_and_corrupt_fallback() {
         ui_zoom: f32::NAN,
         poll_interval_ms: 999_999,
         sidebar_width: Some(9999.0),
-        active_tab: Tab::PboLimits,
+        active_tab: Tab::System,
     }
     .sanitized();
     assert_eq!(dirty.ui_zoom, UI_ZOOM_DEFAULT);
     assert_eq!(dirty.poll_interval_ms, 500);
     assert_eq!(dirty.sidebar_width, Some(340.0));
-    assert_eq!(dirty.active_tab, Tab::PboLimits);
+    assert_eq!(dirty.active_tab, Tab::System);
 
     // Corrupt TOML falls back cleanly to defaults without panicking.
     fs::write(&path, "not valid toml = [[[").unwrap();

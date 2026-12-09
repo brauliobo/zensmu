@@ -69,3 +69,18 @@ pub fn format_clock_ratio(uclk: Option<f32>, mclk: Option<f32>) -> Option<&'stat
         None
     }
 }
+
+/// Compact UCLK:MCLK badge label (`"UCLK:MCLK 1:1"`, `"UCLK:MCLK 1:2"`, or `"Async"`).
+pub fn format_uclk_mclk_badge(uclk: Option<f32>, mclk: Option<f32>) -> Option<&'static str> {
+    let (u, m) = (uclk?, mclk?);
+    if !u.is_finite() || !m.is_finite() || u <= 0.0 || m <= 0.0 {
+        return None;
+    }
+    Some(if (u - m).abs() < 25.0 {
+        "UCLK:MCLK 1:1"
+    } else if (u * 2.0 - m).abs() < 50.0 {
+        "UCLK:MCLK 1:2"
+    } else {
+        "Async"
+    })
+}

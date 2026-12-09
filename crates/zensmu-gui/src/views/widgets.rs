@@ -4,6 +4,7 @@ use super::theme::*;
 use crate::app::{ToastLevel, ZensmuApp};
 use eframe::egui::{self, Color32, RichText, Stroke, Ui};
 use std::collections::BTreeMap;
+use zensmu_core::bench::BenchWorkload;
 use zensmu_core::recorder::RecordFormat;
 
 pub(in crate::views) const REPORT_GITHUB_TOOLTIP: &str =
@@ -35,6 +36,41 @@ pub(in crate::views) fn cta_button(
     fill: Color32,
 ) -> egui::Button<'static> {
     egui::Button::new(RichText::new(label.into()).strong().color(TEXT_ON_CTA)).fill(fill)
+}
+
+/// Shared collapsible card section wrapper with consistent card styling across tabs.
+pub(in crate::views) fn collapsible_card(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    title: impl Into<String>,
+    default_open: bool,
+    body: impl FnOnce(&mut Ui),
+) {
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::CollapsingHeader::new(RichText::new(title.into()).strong())
+            .id_salt(id_salt)
+            .default_open(default_open)
+            .show(ui, body);
+    });
+}
+
+/// Shared deterministic workload picker combo box using `BenchWorkload::ALL`.
+pub(in crate::views) fn render_workload_combo(
+    ui: &mut Ui,
+    id_salt: &str,
+    width: f32,
+    workload: &mut BenchWorkload,
+) {
+    ui.label(RichText::new("Workload:").small().color(TEXT_MUTED));
+    egui::ComboBox::from_id_salt(id_salt)
+        .width(width)
+        .selected_text(workload.short_label())
+        .show_ui(ui, |ui| {
+            for opt in BenchWorkload::ALL {
+                ui.selectable_value(workload, opt, opt.short_label());
+            }
+        });
 }
 
 #[derive(Clone, Copy, Debug)]

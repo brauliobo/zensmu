@@ -58,9 +58,10 @@ pub fn run_tui(
     );
     let transport = runtime_transport.as_ref();
 
-    // Initial unprivileged PM table read + best-effort mailbox & persistence readback.
+    // Initial unprivileged PM table read + best-effort mailbox, memory & persistence readback.
     app.poll_telemetry(transport, hw);
     app.refresh_mailbox(transport, hw);
+    app.refresh_memory(transport, hw);
     app.refresh_persist_status(hw);
 
     let terminal_result = run_event_loop(&mut guard, &mut app, transport, hw);
@@ -86,10 +87,10 @@ fn run_event_loop(
             .min(Duration::from_millis(100));
 
         if event::poll(timeout)? {
-            if let Event::Key(key) = event::read()? {
-                if app.handle_key(key, transport, hw) {
-                    break;
-                }
+            match event::read()? {
+                Event::Key(key) if app.handle_key(key, transport, hw) => break,
+                Event::Mouse(mouse) if app.handle_mouse(mouse, transport, hw) => break,
+                _ => {}
             }
         }
 

@@ -4,6 +4,7 @@ use super::protocol::{CliError, PersistActionOutput, ReportPayload, StatusPayloa
 use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::{CoSnapshot, CoreCoMargin};
+use zensmu_core::ops::memory::MemorySnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::DebugReport;
@@ -245,6 +246,17 @@ pub fn parse_driver_action_output(json: &str) -> Result<DriverActionOutput, Stri
         return Err(err);
     }
     serde_json::from_value(val).map_err(|e| format!("Failed to decode driver action output: {e}"))
+}
+
+/// Parse a `MemorySnapshot` from `zensmu memory get --json`.
+pub fn parse_memory_snapshot(json: &str) -> Result<MemorySnapshot, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json.trim()).map_err(|e| format!("Invalid memory JSON: {e}"))?;
+    if let Some(err) = extract_error_field(&val) {
+        return Err(err);
+    }
+    serde_json::from_value(val)
+        .map_err(|e| format!("Failed to parse memory snapshot from zensmu JSON output: {e}"))
 }
 
 /// Parse a `PboStatus` from `zensmu pbo get --json`.

@@ -28,10 +28,11 @@ Uses the maintained [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_s
 
 ## Highlights
 
-- **CLI, TUI, and GUI in one workspace:** scriptable `zensmu` (with `--json`), `btop`-style `zensmu top`, and unprivileged `zensmu-gui` (elevates narrowly via `pkexec` only on demand).
+- **CLI, TUI, and GUI in one workspace:** scriptable `zensmu` (with `--json`), mouse-interactive 5-tab `zensmu top`, and unprivileged desktop `zensmu-gui` (`Monitor`, `CPU`, `Memory`, `Test`, `System`).
 - **Defensive SMU transport & write guardrails:** defeats `ryzen_smu 0.1.7`'s `smu.c:213` false-OK bug via read-only SMN RSP + read-after-write verification, serializes mailbox calls with `flock`, cross-checks `CPUID`, discovers harvested cores automatically, and guards writes with `--dry-run`, `--confirm-within`, snapshots/rollback, and a boot-loop crash guard.
 - **Full Desktop & Mobile APU tuning:** Curve Optimizer (per-core, all-core, iGPU), Zen 5 15-point Curve Shaper, PBO (`PPT`, `TDC`, `EDC`, `Tctl`, `Scalar`, `Fmax`), APU DPTC limits, and `systemd` boot/resume persistence.
-- **Built-in testing & telemetry:** per-core CO stability tester (`zensmu test`), CSV/JSONL/Phoronix Test Suite recording (`zensmu record`), and unprivileged Prometheus exporter (`zensmu export`).
+- **Memory timings, SPD & ACPI AOD (`[3:Memory]`):** active UMC channel timings (`tCL`/`tRCD`/`tRP`/`tRAS`/`tREFI`/`tRFC`/turnarounds/Nitro), clocks/voltages (`FCLK`/`UCLK`/`MCLK`, `VDDIO`/`VDDQ`/`VPP`), SMBIOS/SPD profiles, BIOS AOD parameters (`ryzen_smu >= 0.4.2`), and ABL write-lock detection.
+- **Built-in CPU & DRAM stress testing + telemetry:** per-core Core-Cycler (`zensmu test`), L3-bypassing DRAM/UMC/FCLK Memory Stress (`zensmu memory test`), automated fail-fast Undervolt Sweep (`zensmu sweep`), CSV/JSONL/Phoronix Test Suite recording (`zensmu record`), and unprivileged Prometheus exporter (`zensmu export`).
 
 ---
 
@@ -95,12 +96,12 @@ sudo ./target/release/zensmu driver install   # installs headers/dkms if needed,
 ### Live TUI & Desktop GUI
 
 ```bash
-zensmu top                # Unprivileged live telemetry
-sudo zensmu top           # Full monitor + interactive [4:Tune] & [P] persistence
-zensmu-gui                # Unprivileged desktop GUI
+zensmu top                # Unprivileged live telemetry + CPU/Memory/Test tabs
+sudo zensmu top           # Full monitor + interactive [2:CPU], [3:Memory], [4:Test] & [5:System]
+zensmu-gui                # Unprivileged desktop GUI (5 flat tabs, pkexec on write only)
 ```
 
-In `zensmu top`: `1`–`5` switch tabs (including `[5:Test & Sweep]` for Core-Cycler & Undervolt Sweep), `←/→` adjust limits, `a`/`Enter` previews & applies, `w`/`W` records telemetry (`CSV`/`JSONL`/`PTS`), `P` persists to boot/resume, `R` rolls back, `?` shows help. In `zensmu-gui`: `Ctrl+1`–`5` switch tabs, `Ctrl+P` pauses telemetry, `Ctrl +/-/0` adjusts UI zoom.
+In `zensmu top`: `1`–`5` or mouse clicks switch tabs (`[1:Monitor]`, `[2:CPU]`, `[3:Memory]`, `[4:Test]`, `[5:System]`), `←/→` adjust limits or collapse/expand sections, `a`/`Enter` previews & applies, `w`/`W` records telemetry (`CSV`/`JSONL`/`PTS`), `P` persists to boot/resume, `R` rolls back, `?` shows help. In `zensmu-gui`: `Ctrl+1`–`5` switch tabs, `Ctrl+P` pauses telemetry, `Ctrl +/-/0` adjusts UI zoom.
 
 ### CLI Essentials
 
@@ -121,6 +122,11 @@ sudo zensmu shaper set --freq high --temp med=-15
 # Desktop PBO & Mobile APU limits
 sudo zensmu pbo set --ppt 105W --tdc 80A --edc 150A --tctl 85C --scalar 1 --fmax 5550
 sudo zensmu apu set --stapm 25W --fast 35W --slow 28W --tdc-soc 15A --apu-skin 70C --mode max-performance
+
+# Memory timings, SPD/AOD inspection & L3-bypassing DRAM stress test
+zensmu memory --all-channels --aod-params
+zensmu memory spd
+zensmu memory test --duration 30s              # unprivileged DRAM/UMC/FCLK verify
 
 # Per-core stability test, automated undervolt sweep, recording & Prometheus exporter
 sudo zensmu test --duration 30s --workload mixed --rollback-on-fail

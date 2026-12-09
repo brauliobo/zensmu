@@ -19,7 +19,12 @@ use zensmu_core::safety::disclaimer::{
 // First-Write Risk Disclaimer Modal Overlay
 // ---------------------------------------------------------------------------
 
-pub(super) fn draw_disclaimer_modal(frame: &mut Frame, root: Rect, pending: &ConfirmModal) {
+pub(super) fn draw_disclaimer_modal(
+    frame: &mut Frame,
+    root: Rect,
+    app: &App,
+    pending: &ConfirmModal,
+) {
     let pct_x = if root.width < 92 { 92 } else { 72 };
     let max_h = root.height.saturating_sub(2).max(9);
     let desired_h = if root.width < 92 { 17 } else { 15 };
@@ -39,6 +44,24 @@ pub(super) fn draw_disclaimer_modal(frame: &mut Frame, root: Rect, pending: &Con
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(2)])
         .split(inner);
+
+    {
+        let mut hb = app.hitboxes.borrow_mut();
+        hb.modal_area = popup;
+        let half = chunks[1].width / 2;
+        hb.modal_confirm_btn = Rect {
+            x: chunks[1].x,
+            y: chunks[1].y.saturating_add(1),
+            width: half,
+            height: 1,
+        };
+        hb.modal_cancel_btn = Rect {
+            x: chunks[1].x.saturating_add(half),
+            y: chunks[1].y.saturating_add(1),
+            width: chunks[1].width.saturating_sub(half),
+            height: 1,
+        };
+    }
 
     let body = vec![
         Line::from(Span::styled(
@@ -157,6 +180,37 @@ pub(super) fn draw_confirm_modal(frame: &mut Frame, root: Rect, app: &App, modal
         draw_confirm_modal_steps(frame, chunks[1], modal, start, visible_items);
     } else {
         draw_confirm_modal_ops_table(frame, chunks[1], modal, start, visible_items);
+    }
+
+    {
+        let mut hb = app.hitboxes.borrow_mut();
+        hb.modal_area = popup;
+        let half = chunks[2].width / 2;
+        hb.modal_confirm_btn = if app.can_write() {
+            Rect {
+                x: chunks[2].x,
+                y: chunks[2].y.saturating_add(1),
+                width: half,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
+        hb.modal_cancel_btn = if app.can_write() {
+            Rect {
+                x: chunks[2].x.saturating_add(half),
+                y: chunks[2].y.saturating_add(1),
+                width: chunks[2].width.saturating_sub(half),
+                height: 1,
+            }
+        } else {
+            Rect {
+                x: chunks[2].x,
+                y: chunks[2].y.saturating_add(1),
+                width: chunks[2].width,
+                height: 1,
+            }
+        };
     }
 
     draw_confirm_modal_footer(frame, chunks[2], app, start, visible_items, total_items);
@@ -381,37 +435,60 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
                 .fg(palette::TEAL)
                 .add_modifier(Modifier::BOLD),
         )),
-        help_entry("1..5 / Tab", "Switch tabs (Overview, Clocks, CO/Shp, Tune, Test)"),
-        help_entry("t", "Jump straight to [4:Tune] from any tab"),
+        help_entry("1..5 / Tab", "Switch tabs (Monitor, CPU, Memory, Test, System)"),
+        help_entry("t / M", "Jump straight to [2:CPU] or [3:Memory]"),
+        help_entry("Mouse", "Click tabs/rows/buttons · Scroll lists & modals"),
         help_entry("p / Space", "Pause or resume live PM table polling"),
         help_entry("w / W", "Start/stop recording · Cycle CSV / JSONL / PTS"),
-        help_entry("r", "Force refresh PM telemetry & SMU mailbox"),
+        help_entry("r", "Force refresh PM telemetry, memory & SMU mailbox"),
         help_entry("+ / -", "Adjust polling interval (100ms..10000ms)"),
         help_entry("? / Esc / q", "Toggle/close help · Quit cleanly"),
         Line::from(""),
         Line::from(Span::styled(
-            "Interactive Tuning ([4:Tune])",
+            "Tuning ([2:CPU] & [3:Memory])",
             Style::default()
                 .fg(palette::TEAL)
                 .add_modifier(Modifier::BOLD),
         )),
-        help_entry("↑↓ / j / k", "Select parameter · [ / ] jump section"),
-        help_entry("←→ / h / l", "Fine step · Shift/H/L/PgUp/Dn coarse step"),
-        help_entry("0 / Backspace", "Stage stock default · Revert param to live"),
-        help_entry("u / x", "Undo all staged · Toggle Allow Extreme"),
+        help_entry(
+            "↑↓ / PgUp/Dn",
+            "Select parameter · Page/Home/End scroll · [ / ] section",
+        ),
+        help_entry("←→ / h / l", "Fine step · Shift or H/L coarse step"),
+        help_entry(
+            "v (Memory)",
+            "Toggle Extra PHY / PDA / P-States timing view",
+        ),
+        help_entry(
+            "0 / Backspace",
+            "Stage stock default · Revert param to live",
+        ),
+        help_entry("u / x", "Undo staged · Toggle Allow Extreme ([2:CPU])"),
         help_entry("a / Enter", "Dry-run preview & Confirmation Modal"),
-        help_entry("R / B / Z / D", "Rollback · Baseline · CO=0 · Revert to Stock"),
-        help_entry("s / P / E / C", "Save TOML · Persist+Enable · Svc · Clear Guard"),
         Line::from(""),
         Line::from(Span::styled(
-            "Stability Testing & Sweep ([5:Test])",
+            "Testing ([4:Test]) & System ([5:System])",
             Style::default()
                 .fg(palette::TEAL)
                 .add_modifier(Modifier::BOLD),
         )),
-        help_entry("m / g / s", "Switch mode · Start run · Stop (or Esc)"),
-        help_entry("c / d / n / v", "Cycle workload, duration, passes/cool, preset"),
-        help_entry("k / e", "Keep deepest CO · Export sweep Markdown"),
+        help_entry(
+            "m / [] / g",
+            "Test: switch Core/Memory/Sweep · Start run · s/Esc to stop",
+        ),
+        help_entry(
+            "c / d / n / v",
+            "Test: cycle workload/threads, duration, passes/cool, preset",
+        ),
+        help_entry("k / e", "Test: keep deepest CO · Export sweep Markdown"),
+        help_entry(
+            "P / E / s / C",
+            "System: Persist+Enable · Toggle Svc · Save TOML · Clear Guard",
+        ),
+        help_entry(
+            "R / B / Z / D",
+            "System: Rollback · Baseline · CO=0 · Revert to Stock",
+        ),
         Line::from(""),
         Line::from(Span::styled(
             "Safety & Privileges",

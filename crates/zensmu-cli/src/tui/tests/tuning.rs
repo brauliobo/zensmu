@@ -34,7 +34,7 @@ fn tune_stage_dry_run_apply_and_rollback_co_and_pbo() {
 
     // Jump straight to Tune tab via 't'
     assert!(!app.handle_key(press(KeyCode::Char('t')), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::Tune);
+    assert_eq!(app.active_tab, ViewTab::Cpu);
     assert_eq!(app.selected_tune_param(&hw), Some(TuneParam::CoAll));
 
     // Stage CO All-Core = -20 via 4 coarse decrements ('H' = -5 each)
@@ -134,7 +134,7 @@ fn retrying_a_partial_tui_rollback_uses_the_original_snapshot() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(500);
     app.test_allow_writes = true;
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     app.snapshot_store = SnapshotStore::new(tmp.path().into());
     let original = capture_snapshot(&mock, &hw).unwrap();
     app.snapshot_store.save_last_state(&original).unwrap();
@@ -195,7 +195,7 @@ fn tune_restores_changed_limits_after_a_partial_apply_failure() {
     let hw = detect_hardware(&transport, false).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(500);
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     app.test_allow_writes = true;
     app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
     app.poll_telemetry(&transport, &hw);
@@ -233,7 +233,7 @@ fn tune_does_not_attempt_limit_rollback_before_the_limit_phase() {
 
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(500);
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     app.test_allow_writes = true;
     app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
     app.poll_telemetry(&transport, &hw);
@@ -335,7 +335,7 @@ fn renders_tune_tab_and_confirm_modal_without_tty() {
     app.refresh_mailbox(&transport, &hw);
 
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    app.handle_key(press(KeyCode::Char('4')), &transport, &hw);
+    app.handle_key(press(KeyCode::Char('2')), &transport, &hw);
     app.handle_key(press(KeyCode::Char('H')), &transport, &hw);
     app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
     app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
@@ -345,11 +345,11 @@ fn renders_tune_tab_and_confirm_modal_without_tty() {
         let backend = TestBackend::new(w, h);
         let mut terminal = Terminal::new(backend).unwrap();
 
-        // Render Tab 4 (Tune) with staged changes
+        // Render Tab 2 (CPU) with staged changes
         app.confirm_modal = None;
         terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("4:Tune"), "expected 4:Tune tab at {w}x{h}");
+        assert!(text.contains("2:CPU"), "expected 2:CPU tab at {w}x{h}");
         assert!(text.contains("*2"), "expected *2 staged badge at {w}x{h}");
         assert!(
             text.contains("Live Telemetry"),
@@ -385,7 +385,7 @@ fn tune_hides_curve_shaper_when_firmware_unsupported() {
     app.poll_telemetry(&transport, &hw);
     app.refresh_mailbox(&transport, &hw);
     app.shaper_state = MailboxState::FirmwareUnsupported("0xFE".to_string());
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
 
     // No Shaper params should be exposed as interactive controls
     let params = app.tune_params(&hw);
@@ -427,7 +427,7 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
         };
 
         let mut app = App::new(500);
-        app.active_tab = ViewTab::Tune;
+        app.active_tab = ViewTab::Cpu;
         let params = app.tune_params(&hw);
         for expected in [
             TuneParam::ApuStapm,
@@ -587,7 +587,7 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
         assert_eq!(modal.ops[8].current.as_deref(), Some("45 C"));
         assert_eq!(modal.ops[9].current.as_deref(), Some("55 C"));
 
-        // Render Overview, ClocksVolts, and Tune tabs with APU telemetry at both sizes
+        // Render Monitor Overview, ClocksRails, and Tune tabs with APU telemetry at both sizes
         app.confirm_modal = None;
         app.tune_selected = params
             .iter()
@@ -597,26 +597,23 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
             let backend = TestBackend::new(w, h);
             let mut terminal = Terminal::new(backend).unwrap();
 
-            app.active_tab = ViewTab::Overview;
+            app.active_tab = ViewTab::Monitor;
             terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
             let overview_text = buffer_text(&terminal);
             assert!(
                 overview_text.contains("STAPM"),
-                "Overview should show STAPM on {codename:?} at {w}x{h}"
+                "Monitor should show STAPM on {codename:?} at {w}x{h}"
             );
             assert!(
                 overview_text.contains("SoCTD"),
-                "Overview should show SoC TDC on {codename:?} at {w}x{h}"
+                "Monitor should show SoC TDC on {codename:?} at {w}x{h}"
             );
             assert!(
                 overview_text.contains("ASkin"),
-                "Overview should show APU Skin on {codename:?} at {w}x{h}"
+                "Monitor should show APU Skin on {codename:?} at {w}x{h}"
             );
 
-            app.active_tab = ViewTab::ClocksVolts;
-            terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
-
-            app.active_tab = ViewTab::Tune;
+            app.active_tab = ViewTab::Cpu;
             terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
             let tune_text = buffer_text(&terminal);
             assert!(
@@ -633,7 +630,7 @@ fn tune_reports_accepted_limit_without_pm_readback() {
     hw.driver.has_pm_table = false;
     let tmp = tempfile::tempdir().unwrap();
     let mut app = App::new(500);
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     app.test_allow_writes = true;
     app.snapshot_store = SnapshotStore::new(tmp.path().join("state"));
     app.refresh_mailbox(&transport, &hw);
@@ -657,7 +654,7 @@ fn tune_first_write_shows_disclaimer_and_persists_ack() {
     let tmp = tempfile::tempdir().unwrap();
     let ack_path = tmp.path().join("disclaimer.ack");
     let mut app = App::new(500);
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     app.test_allow_writes = true;
     app.disclaimer_accepted = false;
     app.disclaimer_ack_path_override = Some(ack_path.clone());
@@ -1028,22 +1025,10 @@ fn tune_hides_single_ccd_clutter_shows_stock_defaults_and_reverts_to_stock() {
 
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
-    // Tab 2 (Clocks): omit "1 CCD"
-    app.active_tab = ViewTab::ClocksVolts;
+    // Tab 2 (CPU): omit "(CCD0" labels, show Stock column + [TUNED:...] badge
+    app.active_tab = ViewTab::Cpu;
     let backend = TestBackend::new(120, 36);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
-    let clocks_text = buffer_text(&terminal);
-    assert!(!clocks_text.contains("1 CCD"), "{clocks_text}");
-
-    // Tab 3 (CO/Shaper): omit redundant CCD / InCCD columns on 1-CCD CPU
-    app.active_tab = ViewTab::CoShaper;
-    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
-    let co_text = buffer_text(&terminal);
-    assert!(!co_text.contains("InCCD"), "{co_text}");
-
-    // Tab 4 (Tune): omit "(CCD0" labels, show Stock column + [TUNED:...] badge
-    app.active_tab = ViewTab::Tune;
     terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
     let tune_text = buffer_text(&terminal);
     assert!(tune_text.contains("CO Core 0"), "{tune_text}");
@@ -1096,7 +1081,7 @@ fn responsive_header_menu_tab5_and_scrollable_help_never_clip() {
     // Menu bar must keep all 5 tabs + help key visible across narrow, medium, and wide sizes
     for (w, h) in [(60u16, 20u16), (78, 28), (88, 30), (128, 36)] {
         app.show_help = false;
-        app.active_tab = ViewTab::TestSweep;
+        app.active_tab = ViewTab::Test;
         let backend = TestBackend::new(w, h);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();

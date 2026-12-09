@@ -1,7 +1,7 @@
 //! Unprivileged telemetry poller, recorder controls, user daemons, and Core-Cycler runner.
 
 use super::state::{
-    BenchUiMsg, TelemetryMsg, TelemetrySample, ToastLevel, TELEMETRY_RING_CAPACITY,
+    BenchUiMsg, MemTestUiMsg, TelemetryMsg, TelemetrySample, ToastLevel, TELEMETRY_RING_CAPACITY,
 };
 use super::ZensmuApp;
 use eframe::egui;
@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use zensmu_core::bench::{run_core_cycler, BenchConfig};
+use zensmu_core::bench::{run_core_cycler, run_memory_stress, BenchConfig, MemoryTestConfig};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::metrics::{
     read_exporter_service_status, set_exporter_service_enabled, USER_EXPORTER_SERVICE_NAME,
@@ -291,6 +291,159 @@ impl ZensmuApp {
             self.bench.rx = None;
             let msg = "Core-Cycler worker exited unexpectedly.".to_string();
             self.bench.error = Some(msg.clone());
+            self.set_toast(ToastLevel::Error, msg);
+        }
+    }
+
+    /// Start the unprivileged multi-threaded L3-bypassing DRAM / UMC / FCLK stability test.
+    pub fn start_memtest(&mut self, ctx: &egui::Context) {
+        if self.memtest.running || self.bench.running {
+            return;
+        }
+        let Some(hw) = self.hw.clone() else {
+            let msg =
+                "Cannot start Memory Stress test: no Ryzen SMU hardware detected.".to_string();
+            self.memtest.error = Some(msg.clone());
+            self.set_toast(ToastLevel::Warning, msg);
+            return;
+        };
+
+        let cfg = MemoryTestConfig {
+            duration_secs: self.memtest.duration_secs,
+            threads: self.memtest.threads,
+            sample_interval_ms: 500,
+        };
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let stop_bg = Arc::clone(&stop_flag);
+        let ctx_bg = ctx.clone();
+
+        let spawn_res = thread::Builder::new()
+            .name("zensmu-gui-memtest".into())
+            .spawn(move || {
+                let transport = SysfsTransport::default();
+                let tx_prog = tx.clone();
+                let ctx_prog = ctx_bg.clone();
+                let res = run_memory_stress(&transport, &hw, &cfg, &stop_bg, |progress| {
+                    let _ = tx_prog.send(MemTestUiMsg::Progress(progress.clone()));
+                    ctx_prog.request_repaint();
+                })
+                .map_err(|e| e.to_string());
+                let _ = tx.send(MemTestUiMsg::Finished(res));
+                ctx_bg.request_repaint();
+            });
+
+        match spawn_res {
+            Ok(_) => {
+                self.memtest.running = true;
+                self.memtest.progress = None;
+                self.memtest.last_report = None;
+                self.memtest.error = None;
+                self.memtest.stop_flag = stop_flag;
+                self.memtest.rx = Some(rx);
+                let thr_label = self
+                    .memtest
+                    .threads
+                    .map(|n| format!("{n} thread(s)"))
+                    .unwrap_or_else(|| "all threads".into());
+                self.set_toast(
+                    ToastLevel::Info,
+                    format!(
+                        "Started unprivileged Memory Stress test ({thr_label}, {}s).",
+                        self.memtest.duration_secs
+                    ),
+                );
+            }
+            Err(err) => {
+                let msg = format!("Failed to start Memory Stress thread: {err}");
+                self.memtest.running = false;
+                self.memtest.rx = None;
+                self.memtest.error = Some(msg.clone());
+                self.set_toast(ToastLevel::Error, msg);
+            }
+        }
+    }
+
+    /// Signal the running Memory Stress background thread to stop cleanly.
+    pub fn stop_memtest(&mut self) {
+        if self.memtest.running {
+            self.memtest.stop_flag.store(true, Ordering::Relaxed);
+            self.set_toast(ToastLevel::Info, "Stopping Memory Stress test…");
+        }
+    }
+
+    /// Drain progress and completion messages from the Memory Stress background thread.
+    pub fn drain_memtest(&mut self) {
+        let mut drained = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = &self.memtest.rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(msg) => drained.push(msg),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        for msg in drained {
+            match msg {
+                MemTestUiMsg::Progress(progress) => {
+                    self.memtest.progress = Some(progress);
+                }
+                MemTestUiMsg::Finished(Ok(report)) => {
+                    self.memtest.running = false;
+                    self.memtest.progress = None;
+                    self.memtest.rx = None;
+                    self.memtest.error = None;
+                    let (level, toast) = if report.cancelled {
+                        (
+                            ToastLevel::Warning,
+                            format!(
+                                "Memory Stress stopped ({:.2} GiB verified in {:.1}s).",
+                                report.bytes_verified_gb, report.duration_secs
+                            ),
+                        )
+                    } else if report.passed {
+                        (
+                            ToastLevel::Success,
+                            format!(
+                                "Memory Stress PASSED ({:.2} GiB @ {:.2} GB/s).",
+                                report.bytes_verified_gb, report.throughput_gb_s
+                            ),
+                        )
+                    } else {
+                        (
+                            ToastLevel::Error,
+                            report
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "Memory Stress FAILED.".into()),
+                        )
+                    };
+                    self.memtest.last_report = Some(report);
+                    self.set_toast(level, toast);
+                }
+                MemTestUiMsg::Finished(Err(err)) => {
+                    self.memtest.running = false;
+                    self.memtest.progress = None;
+                    self.memtest.rx = None;
+                    self.memtest.error = Some(err.clone());
+                    self.set_toast(ToastLevel::Error, format!("Memory Stress error: {err}"));
+                }
+            }
+        }
+
+        if disconnected && self.memtest.running {
+            self.memtest.running = false;
+            self.memtest.progress = None;
+            self.memtest.rx = None;
+            let msg = "Memory Stress worker exited unexpectedly.".to_string();
+            self.memtest.error = Some(msg.clone());
             self.set_toast(ToastLevel::Error, msg);
         }
     }

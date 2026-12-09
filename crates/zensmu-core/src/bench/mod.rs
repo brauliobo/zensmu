@@ -8,6 +8,7 @@
 //! Exceptions caused by unstable Curve Optimizer undervolts.
 
 mod mce;
+mod memtest;
 mod runner;
 pub mod sweep;
 mod system;
@@ -22,6 +23,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 pub use mce::{diff_mce_lines, extract_mce_lines, read_mce_counters, MceCounters};
+pub use memtest::{run_memory_stress, MemoryTestConfig, MemoryTestProgress, MemoryTestReport};
 pub use runner::{run_core_cycler, run_core_cycler_with_partial_report, BenchWorkerFailure};
 
 /// Minimum allowed stress duration per core (seconds).
@@ -35,7 +37,7 @@ pub const MAX_PASSES: u32 = 100;
 /// Minimum allowed telemetry/progress sampling interval (milliseconds).
 pub const MIN_SAMPLE_INTERVAL_MS: u64 = 100;
 
-/// Deterministic CPU stress workload profile for the core-cycler.
+/// Deterministic CPU and memory stress workload profile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BenchWorkload {
@@ -48,9 +50,42 @@ pub enum BenchWorkload {
     FloatingPoint,
     /// Prime-strided 64-byte cache-line L1/L2 read-modify-write stress.
     Cache,
+    /// Large-working-set DRAM / IMC / FCLK stress exceeding CPU L3 cache with bit-exact verification.
+    Memory,
 }
 
 impl BenchWorkload {
+    /// Ordered list of all built-in deterministic stress workloads.
+    pub const ALL: [Self; 5] = [
+        Self::Mixed,
+        Self::Integer,
+        Self::FloatingPoint,
+        Self::Cache,
+        Self::Memory,
+    ];
+
+    /// Cycle to the next built-in workload in [`Self::ALL`].
+    pub fn next(self) -> Self {
+        match self {
+            Self::Mixed => Self::Integer,
+            Self::Integer => Self::FloatingPoint,
+            Self::FloatingPoint => Self::Cache,
+            Self::Cache => Self::Memory,
+            Self::Memory => Self::Mixed,
+        }
+    }
+
+    /// Canonical CLI `--workload` flag value accepted by `zensmu test` and `zensmu sweep`.
+    pub fn cli_flag(self) -> &'static str {
+        match self {
+            Self::Mixed => "mixed",
+            Self::Integer => "integer",
+            Self::FloatingPoint => "fp",
+            Self::Cache => "cache",
+            Self::Memory => "memory",
+        }
+    }
+
     /// Canonical lowercase kebab-case identifier.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,6 +93,7 @@ impl BenchWorkload {
             Self::Integer => "integer",
             Self::FloatingPoint => "floating-point",
             Self::Cache => "cache",
+            Self::Memory => "memory",
         }
     }
 
@@ -68,17 +104,19 @@ impl BenchWorkload {
             Self::Integer => "Integer",
             Self::FloatingPoint => "FP",
             Self::Cache => "Cache",
+            Self::Memory => "Memory (DRAM)",
         }
     }
 
     /// Parse a workload name case-insensitively (`mixed`, `integer`/`int`,
-    /// `floating-point`/`fp`/`float`, `cache`).
+    /// `floating-point`/`fp`/`float`, `cache`, `memory`/`mem`/`dram`).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "mixed" => Some(Self::Mixed),
             "integer" | "int" => Some(Self::Integer),
             "floating-point" | "floating_point" | "fp" | "float" => Some(Self::FloatingPoint),
             "cache" => Some(Self::Cache),
+            "memory" | "mem" | "dram" => Some(Self::Memory),
             _ => None,
         }
     }

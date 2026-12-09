@@ -276,6 +276,25 @@ fn parses_test_and_bench_alias_subcommands() {
         }
         other => panic!("unexpected command: {other:?}"),
     }
+
+    for alias in ["memory", "mem", "dram"] {
+        let mem_wl = Cli::try_parse_from(["zensmu", "test", "-w", alias]).unwrap();
+        match mem_wl.command {
+            Command::Test(t) => {
+                assert_eq!(t.workload, BenchWorkloadArg::Memory);
+                assert_eq!(BenchWorkload::from(t.workload), BenchWorkload::Memory);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let sweep_mem = Cli::try_parse_from(["zensmu", "sweep", "-w", alias]).unwrap();
+        match sweep_mem.command {
+            Command::Sweep(s) => {
+                assert_eq!(s.workload, BenchWorkloadArg::Memory);
+                assert_eq!(BenchWorkload::from(s.workload), BenchWorkload::Memory);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
 }
 
 #[test]

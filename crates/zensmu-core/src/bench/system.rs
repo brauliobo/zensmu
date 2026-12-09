@@ -1,6 +1,42 @@
 use crate::error::{Error, Result};
+use crate::hw::identity::HardwareContext;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Order logical CPUs with primary SMT threads first so partial thread counts
+/// distribute across distinct physical cores before hitting secondary siblings.
+pub(super) fn resolve_worker_cpus(
+    hw: &HardwareContext,
+    requested_threads: Option<usize>,
+) -> Vec<u32> {
+    let mut all_cpus: Vec<u32> = Vec::new();
+    let max_siblings = hw
+        .topology
+        .cores
+        .iter()
+        .map(|c| c.linux_cpus.len())
+        .max()
+        .unwrap_or(0);
+    for sib in 0..max_siblings {
+        for core in &hw.topology.cores {
+            if let Some(&cpu) = core.linux_cpus.get(sib) {
+                all_cpus.push(cpu);
+            }
+        }
+    }
+
+    if all_cpus.is_empty() {
+        let n = requested_threads.unwrap_or(1).max(1);
+        return (0..n as u32).collect();
+    }
+
+    match requested_threads {
+        None => all_cpus,
+        Some(n) => (0..n.max(1))
+            .map(|i| all_cpus[i % all_cpus.len()])
+            .collect(),
+    }
+}
 
 fn affinity_io_error(logical_cpu: u32, source: std::io::Error) -> Error {
     Error::Io {

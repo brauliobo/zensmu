@@ -215,4 +215,138 @@ fn parses_apu_set_all_flags() {
         }
         other => panic!("unexpected command: {other:?}"),
     }
+
+    let test_cmd = Cli::try_parse_from([
+        "zensmu", "memory", "test", "-d", "60s", "-t", "4", "-i", "250ms",
+    ])
+    .unwrap();
+    match test_cmd.command {
+        Command::Memory {
+            action:
+                Some(MemoryAction::Test {
+                    duration,
+                    threads,
+                    interval,
+                }),
+            ..
+        } => {
+            assert_eq!(duration, "60s");
+            assert_eq!(threads, Some(4));
+            assert_eq!(interval, "250ms");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[test]
+fn parses_memory_subcommands_get_spd_and_set() {
+    let bare = Cli::try_parse_from(["zensmu", "memory"]).unwrap();
+    assert!(matches!(
+        bare.command,
+        Command::Memory {
+            all_channels: false,
+            aod_params: false,
+            action: None
+        }
+    ));
+
+    let direct_flags = Cli::try_parse_from(["zensmu", "memory", "--all-channels"]).unwrap();
+    assert!(matches!(
+        direct_flags.command,
+        Command::Memory {
+            all_channels: true,
+            aod_params: false,
+            action: None
+        }
+    ));
+
+    let get =
+        Cli::try_parse_from(["zensmu", "mem", "get", "--all-channels", "--aod-params"]).unwrap();
+    assert!(matches!(
+        get.command,
+        Command::Memory {
+            action: Some(MemoryAction::Get {
+                all_channels: true,
+                aod_params: true,
+            }),
+            ..
+        }
+    ));
+
+    let spd = Cli::try_parse_from(["zensmu", "memory", "spd"]).unwrap();
+    assert!(matches!(
+        spd.command,
+        Command::Memory {
+            action: Some(MemoryAction::Spd),
+            ..
+        }
+    ));
+
+    let set = Cli::try_parse_from([
+        "zensmu",
+        "memory",
+        "set",
+        "--tcl",
+        "34",
+        "--vddio",
+        "1250",
+        "--param",
+        "trefi=65535",
+        "--direct-smn",
+        "--channel",
+        "1",
+        "--cs",
+        "2",
+        "--pstate",
+        "0",
+        "--dry-run",
+    ])
+    .unwrap();
+    assert!(set.dry_run);
+    match set.command {
+        Command::Memory {
+            action:
+                Some(MemoryAction::Set {
+                    params,
+                    tcl,
+                    vddio,
+                    direct_smn,
+                    channel,
+                    cs,
+                    pstate,
+                    ..
+                }),
+            ..
+        } => {
+            assert_eq!(params, vec!["trefi=65535".to_string()]);
+            assert_eq!(tcl, Some(34));
+            assert_eq!(vddio, Some(1250));
+            assert!(direct_smn);
+            assert_eq!(channel, Some(1));
+            assert_eq!(cs, Some(2));
+            assert_eq!(pstate, Some(0));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let test_cmd = Cli::try_parse_from([
+        "zensmu", "memory", "test", "-d", "60s", "-t", "4", "-i", "250ms",
+    ])
+    .unwrap();
+    match test_cmd.command {
+        Command::Memory {
+            action:
+                Some(MemoryAction::Test {
+                    duration,
+                    threads,
+                    interval,
+                }),
+            ..
+        } => {
+            assert_eq!(duration, "60s");
+            assert_eq!(threads, Some(4));
+            assert_eq!(interval, "250ms");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
 }

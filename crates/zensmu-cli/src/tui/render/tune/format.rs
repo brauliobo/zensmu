@@ -321,13 +321,21 @@ pub(super) fn format_staged_cell(
 
 pub(super) fn locate_selected_row_and_scroll(
     tune_rows: &[TuneRow],
+    selected_section: Option<&str>,
     clamped_sel: usize,
     visible_rows: usize,
 ) -> usize {
     let mut selected_row_idx = 0usize;
     let mut seen_params = 0usize;
     for (row_idx, row) in tune_rows.iter().enumerate() {
-        if matches!(row, TuneRow::Param(_)) {
+        if let Some(target_sec) = selected_section {
+            if let TuneRow::SectionHeader { section_id, .. } = row {
+                if section_id == target_sec {
+                    selected_row_idx = row_idx;
+                    break;
+                }
+            }
+        } else if matches!(row, TuneRow::Param(_)) {
             if seen_params == clamped_sel {
                 selected_row_idx = row_idx;
                 break;

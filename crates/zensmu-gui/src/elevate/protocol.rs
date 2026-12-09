@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::CoSnapshot;
+use zensmu_core::ops::memory::MemorySnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::DebugReport;
@@ -184,6 +185,7 @@ pub enum ElevatedResult {
     Co(CoSnapshot),
     Shaper(CurveShaperState),
     Pbo(PboStatus),
+    Memory(Box<MemorySnapshot>),
     Report(Box<ReportPayload>),
     DryRunPlan {
         title: String,

@@ -422,6 +422,15 @@ impl ZensmuApp {
                         "Read current PBO status & fused limits.",
                     );
                 }
+                ElevatedResult::Memory(mem) => {
+                    self.memory_editor.drafts.clear();
+                    self.memory_snapshot = Some(*mem);
+                    if self.suppress_next_status_toast {
+                        self.suppress_next_status_toast = false;
+                    } else {
+                        self.set_toast(ToastLevel::Success, "Refreshed memory timings & SPD info.");
+                    }
+                }
                 ElevatedResult::Report(payload) => {
                     self.report_modal.payload = Some(*payload);
                     self.report_modal.status_note = Some((
@@ -459,14 +468,28 @@ impl ZensmuApp {
                         .collect();
                     let level = if missing.is_empty() {
                         ToastLevel::Success
+                    } else if title.contains("Memory") {
+                        message.push_str(
+                            " Unchanged on live readback (AOD writes stage for next reboot or firmware/SMN is locked): ",
+                        );
+                        message.push_str(&missing.join(", "));
+                        ToastLevel::Warning
                     } else {
                         message.push_str(" Readback unavailable: ");
                         message.push_str(&missing.join(", "));
                         ToastLevel::Warning
                     };
                     self.set_toast(level, message);
-                    // Refresh live SMU state after a successful mutation so sliders stay in sync.
-                    self.dispatch_cli(CliAction::Status, ctx);
+                    // Refresh live hardware state after a successful mutation so sliders stay in sync.
+                    self.suppress_next_status_toast = true;
+                    if title.contains("Memory") {
+                        self.memory_editor.aod_staged.clear();
+                        self.memory_editor.smn_staged.clear();
+                        self.memory_editor.drafts.clear();
+                        self.dispatch_cli(CliAction::MemoryGet, ctx);
+                    } else {
+                        self.dispatch_cli(CliAction::Status, ctx);
+                    }
                 }
                 ElevatedResult::ProfileExported { path, toml } => {
                     self.profile_editor.toml_text = toml;

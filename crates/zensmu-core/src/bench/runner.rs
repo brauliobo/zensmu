@@ -3,7 +3,7 @@ use super::system::{
     find_hwmon_vcore_path, pin_current_thread_to_cpu, read_cpu_freq_mhz, read_hwmon_voltage_v,
     update_max, update_min,
 };
-use super::workload::{run_workload_batch, CACHE_BUFFER_WORDS};
+use super::workload::{buffer_words_for, run_workload_batch};
 use super::{
     validate_bench_config, BenchConfig, BenchProgress, BenchReport, BenchWorkload, CoreBenchResult,
     CoreBenchStatus,
@@ -179,11 +179,11 @@ where
                         return WorkerOutcome::PinError(err);
                     }
 
-                    let mut cache_buf = match workload {
-                        BenchWorkload::Cache | BenchWorkload::Mixed => {
-                            vec![0u64; CACHE_BUFFER_WORDS]
-                        }
-                        BenchWorkload::Integer | BenchWorkload::FloatingPoint => Vec::new(),
+                    let words = buffer_words_for(workload, 1);
+                    let mut cache_buf = if words > 0 {
+                        vec![0u64; words]
+                    } else {
+                        Vec::new()
                     };
 
                     w_ready.store(true, Ordering::Release);

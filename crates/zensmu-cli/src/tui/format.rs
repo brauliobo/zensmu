@@ -3,11 +3,9 @@
 use super::palette;
 use super::types::MailboxState;
 use super::{MAX_INTERVAL_MS, MIN_INTERVAL_MS};
-use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
-use ratatui::Frame;
+use ratatui::widgets::{Block, BorderType, Borders, Padding};
 use std::borrow::Cow;
 use zensmu_core::hw::identity::HardwareContext;
 
@@ -132,56 +130,6 @@ pub(crate) fn format_gauge_readout(value: Option<f32>, limit: Option<f32>, unit:
 
 pub(crate) fn format_clock_ratio(uclk: Option<f32>, mclk: Option<f32>) -> Option<&'static str> {
     zensmu_core::fmt::format_clock_ratio(uclk, mclk)
-}
-
-pub(crate) fn format_linux_cpus(cpus: &[u32]) -> String {
-    if cpus.is_empty() {
-        return "—".to_string();
-    }
-    zensmu_core::fmt::format_cpu_list(cpus)
-}
-
-/// Render a centered bidirectional ASCII/Unicode bar for Curve Optimizer margin.
-pub(crate) fn format_co_bar(margin: i16, max_abs: i32, half_width: usize) -> String {
-    let half = half_width.max(1);
-    let bound = max_abs.max(1) as f64;
-    let filled = ((f64::from(margin.abs()) / bound) * half as f64)
-        .round()
-        .clamp(0.0, half as f64) as usize;
-
-    let mut left = String::with_capacity(half * 3);
-    let mut right = String::with_capacity(half * 3);
-
-    if margin < 0 {
-        let empty = half.saturating_sub(filled);
-        for _ in 0..empty {
-            left.push(' ');
-        }
-        for _ in 0..filled {
-            left.push('█');
-        }
-        for _ in 0..half {
-            right.push(' ');
-        }
-    } else if margin > 0 {
-        for _ in 0..half {
-            left.push(' ');
-        }
-        for _ in 0..filled {
-            right.push('█');
-        }
-        let empty = half.saturating_sub(filled);
-        for _ in 0..empty {
-            right.push(' ');
-        }
-    } else {
-        for _ in 0..half {
-            left.push(' ');
-            right.push(' ');
-        }
-    }
-
-    format!("[{left}│{right}]")
 }
 
 pub(super) fn cpu_display_title(hw: &HardwareContext) -> String {
@@ -352,23 +300,6 @@ pub(super) fn badge_span<'a>(label: impl Into<Cow<'a, str>>, bg: Color) -> Span<
             .bg(bg)
             .add_modifier(Modifier::BOLD),
     )
-}
-
-pub(super) fn render_mailbox_placeholder(
-    frame: &mut Frame,
-    area: Rect,
-    block: Block<'_>,
-    text: String,
-    color: Color,
-    wrap: bool,
-) {
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let mut para = Paragraph::new(Line::from(Span::styled(text, Style::default().fg(color))));
-    if wrap {
-        para = para.wrap(Wrap { trim: true });
-    }
-    frame.render_widget(para, inner);
 }
 
 pub(super) fn mailbox_status_label<T>(state: &MailboxState<T>, smu_ver: &str) -> String {

@@ -1,11 +1,10 @@
 //! Curve Optimizer tab (all-core, per-core grouped by CCD, and iGPU CO).
 
-use super::bench::render_core_cycler_card;
-use super::sweep::render_undervolt_sweep_card;
 use super::theme::*;
 use super::widgets::{
-    card_frame, cta_button, render_extreme_warning, render_no_hardware_placeholder,
-    render_tab_header, render_unsupported_feature_card, split_or_wrap_row, tinted_pill,
+    card_frame, collapsible_card, cta_button, render_extreme_warning,
+    render_no_hardware_placeholder, render_unsupported_feature_card, split_or_wrap_row,
+    tinted_pill,
 };
 use crate::app::{ToastLevel, ZensmuApp};
 use crate::elevate::CliAction;
@@ -15,14 +14,12 @@ use zensmu_core::error::{OVERCLOCKING_LOCKED_HINT, OVERCLOCKING_LOCKED_TITLE};
 use zensmu_core::ops::co::{IGPU_CO_MAX, IGPU_CO_MIN, IGPU_CO_SOFT_MIN};
 use zensmu_core::types::CoreInfo;
 
-/// Tab 2: Curve Optimizer (All-Core, Per-Core grouped by CCD, and iGPU CO).
-pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
-    render_tab_header(
-        ui,
-        "Curve Optimizer",
-        "Adjust voltage-frequency curve margins safely. Every write runs --dry-run first and verifies readback.",
-    );
-
+/// Curve Optimizer tuning cards (All-Core, Per-Core grouped by CCD, and iGPU CO).
+pub(super) fn render_curve_optimizer_section(
+    app: &mut ZensmuApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+) {
     let Some(hw) = app.hw.clone() else {
         render_no_hardware_placeholder(app, ui);
         return;
@@ -79,106 +76,110 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
     });
 
     // Safety bar + All-core card
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        split_or_wrap_row(
-            ui,
-            "co_all_core_header",
-            |ui| {
-                ui.label(RichText::new("All-Core Curve Optimizer").strong());
-                tinted_pill(
-                    ui,
-                    &format!(
-                        "Bounds {}..=+{} · Soft floor {}",
-                        bounds.min, bounds.max, bounds.soft_min
-                    ),
-                    ACCENT_CYAN,
-                    PILL_ALPHA_CYAN,
+    collapsible_card(
+        ui,
+        "co_all_core_card",
+        "All-Core Curve Optimizer",
+        true,
+        |ui| {
+            split_or_wrap_row(
+                ui,
+                "co_all_core_header",
+                |ui| {
+                    tinted_pill(
+                        ui,
+                        &format!(
+                            "Bounds {}..=+{} · Soft floor {}",
+                            bounds.min, bounds.max, bounds.soft_min
+                        ),
+                        ACCENT_CYAN,
+                        PILL_ALPHA_CYAN,
+                    );
+                    if let Some((ref label, accent, alpha)) = co_live_pill {
+                        tinted_pill(ui, label, accent, alpha);
+                    }
+                },
+                |ui| {
+                    if hw.capabilities.get_co_per_core.is_some()
+                        && ui
+                            .add_enabled(!busy, egui::Button::new("Read Current CO"))
+                            .clicked()
+                    {
+                        app.dispatch_cli(CliAction::CoGet, ctx);
+                    }
+                },
+            );
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("All-Core Margin:");
+                ui.add(
+                    egui::Slider::new(&mut app.co_editor.all_core, bounds.min..=bounds.max)
+                        .show_value(true),
                 );
-                if let Some((ref label, accent, alpha)) = co_live_pill {
-                    tinted_pill(ui, label, accent, alpha);
+
+                if ui.button("Copy to All Per-Core Sliders").clicked() {
+                    app.co_editor.per_core.fill(app.co_editor.all_core);
                 }
-            },
-            |ui| {
-                if hw.capabilities.get_co_per_core.is_some()
-                    && ui
-                        .add_enabled(!busy, egui::Button::new("Read Current CO"))
-                        .clicked()
-                {
-                    app.dispatch_cli(CliAction::CoGet, ctx);
-                }
-            },
-        );
+            });
 
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("All-Core Margin:");
-            ui.add(
-                egui::Slider::new(&mut app.co_editor.all_core, bounds.min..=bounds.max)
-                    .show_value(true),
-            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut app.co_editor.allow_extreme,
+                    format!(
+                        "Allow Extreme (< {} soft floor — requires stress testing)",
+                        bounds.soft_min
+                    ),
+                );
+            });
 
-            if ui.button("Copy to All Per-Core Sliders").clicked() {
-                app.co_editor.per_core.fill(app.co_editor.all_core);
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(
-                &mut app.co_editor.allow_extreme,
-                format!(
-                    "Allow Extreme (< {} soft floor — requires stress testing)",
-                    bounds.soft_min
-                ),
-            );
-        });
-
-        if app.co_editor.all_core < bounds.soft_min && !app.co_editor.allow_extreme {
-            render_extreme_warning(
+            if app.co_editor.all_core < bounds.soft_min && !app.co_editor.allow_extreme {
+                render_extreme_warning(
                 ui,
                 &format!(
                     "Value {} is below conservative soft floor ({}); enable 'Allow Extreme' to proceed.",
                     app.co_editor.all_core, bounds.soft_min
                 ),
             );
-        }
-
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            let can_all = hw.capabilities.set_co_all_cores.is_some()
-                && !busy
-                && (app.co_editor.all_core >= bounds.soft_min || app.co_editor.allow_extreme);
-            if ui
-                .add_enabled(
-                    can_all,
-                    cta_button("Preview (Dry-Run) & Apply All-Core", CTA_CRIMSON),
-                )
-                .clicked()
-            {
-                app.dispatch_cli(
-                    CliAction::CoSetAll {
-                        margin: app.co_editor.all_core,
-                        allow_extreme: app.co_editor.allow_extreme,
-                        dry_run: true,
-                    },
-                    ctx,
-                );
             }
 
-            if ui
-                .add_enabled(
-                    (hw.capabilities.set_co_all_cores.is_some()
-                        || hw.capabilities.set_co_per_core.is_some())
-                        && !busy,
-                    egui::Button::new("Reset CO to 0"),
-                )
-                .clicked()
-            {
-                app.dispatch_cli(CliAction::CoReset { dry_run: true }, ctx);
-            }
-        });
-    });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let can_all = hw.capabilities.set_co_all_cores.is_some()
+                    && !busy
+                    && (app.co_editor.all_core >= bounds.soft_min || app.co_editor.allow_extreme);
+                if ui
+                    .add_enabled(
+                        can_all,
+                        cta_button("Preview (Dry-Run) & Apply All-Core", CTA_CRIMSON),
+                    )
+                    .clicked()
+                {
+                    app.dispatch_cli(
+                        CliAction::CoSetAll {
+                            margin: app.co_editor.all_core,
+                            allow_extreme: app.co_editor.allow_extreme,
+                            dry_run: true,
+                        },
+                        ctx,
+                    );
+                }
+
+                if ui
+                    .add_enabled(
+                        (hw.capabilities.set_co_all_cores.is_some()
+                            || hw.capabilities.set_co_per_core.is_some())
+                            && !busy,
+                        egui::Button::new("Reset CO to 0"),
+                    )
+                    .clicked()
+                {
+                    app.dispatch_cli(CliAction::CoReset { dry_run: true }, ctx);
+                }
+            });
+        },
+    );
 
     ui.add_space(12.0);
 
@@ -194,18 +195,21 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
         }
 
         let multi_ccd = by_ccd.len() > 1;
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        let heading = if multi_ccd {
+            "Per-Core Curve Optimizer (by CCD)"
+        } else {
+            "Per-Core Curve Optimizer"
+        };
+        collapsible_card(ui, "co_per_core_card", heading, true, |ui| {
             split_or_wrap_row(
                 ui,
                 "co_per_core_header",
                 |ui| {
-                    let heading = if multi_ccd {
-                        "Per-Core Curve Optimizer (by CCD)"
-                    } else {
-                        "Per-Core Curve Optimizer"
-                    };
-                    ui.label(RichText::new(heading).strong());
+                    ui.label(
+                        RichText::new("Fine-tune individual core offsets")
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
                 },
                 |ui| {
                     let any_below_soft =
@@ -354,20 +358,16 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
     // iGPU CO Card
     if hw.capabilities.set_igpu_co.is_some() {
         ui.add_space(12.0);
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("iGPU Curve Optimizer").strong());
-                if let Some(cur) = app.co_snapshot.as_ref().and_then(|s| s.igpu) {
-                    tinted_pill(
-                        ui,
-                        &format!("Current: {cur:+}"),
-                        ACCENT_EMERALD,
-                        PILL_ALPHA_EMERALD,
-                    );
-                }
-            });
-            ui.add_space(6.0);
+        collapsible_card(ui, "co_igpu_card", "iGPU Curve Optimizer", true, |ui| {
+            if let Some(cur) = app.co_snapshot.as_ref().and_then(|s| s.igpu) {
+                tinted_pill(
+                    ui,
+                    &format!("Current: {cur:+}"),
+                    ACCENT_EMERALD,
+                    PILL_ALPHA_EMERALD,
+                );
+                ui.add_space(6.0);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("iGPU Margin:");
                 ui.add(egui::Slider::new(
@@ -392,12 +392,4 @@ pub fn render_curve_optimizer(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Cont
             });
         });
     }
-
-    // Core-Cycler Stability Tester Card (unprivileged)
-    ui.add_space(12.0);
-    render_core_cycler_card(app, ui, ctx);
-
-    // Automated Undervolt Sweep Card (dry-run preview + pkexec fail-fast sweep)
-    ui.add_space(12.0);
-    render_undervolt_sweep_card(app, &hw, ui, ctx);
 }

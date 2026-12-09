@@ -128,13 +128,14 @@ fn mce_sysfs_reader_sums_machinecheck_error_counts_and_edac() {
 }
 
 #[test]
-fn all_four_workloads_pass_deterministic_self_check() {
+fn all_five_workloads_pass_deterministic_self_check() {
     let mut cache_buf = vec![0u64; CACHE_BUFFER_WORDS];
     for workload in [
         BenchWorkload::Mixed,
         BenchWorkload::Integer,
         BenchWorkload::FloatingPoint,
         BenchWorkload::Cache,
+        BenchWorkload::Memory,
     ] {
         for batch in 0..3u64 {
             let res = run_workload_batch(workload, &mut cache_buf, batch);
@@ -226,6 +227,7 @@ fn workload_and_status_display_parse_and_serde_roundtrip() {
     assert_eq!(BenchWorkload::Integer.to_string(), "integer");
     assert_eq!(BenchWorkload::FloatingPoint.to_string(), "floating-point");
     assert_eq!(BenchWorkload::Cache.to_string(), "cache");
+    assert_eq!(BenchWorkload::Memory.to_string(), "memory");
 
     assert_eq!(
         BenchWorkload::parse("FP"),
@@ -233,6 +235,8 @@ fn workload_and_status_display_parse_and_serde_roundtrip() {
     );
     assert_eq!(BenchWorkload::parse("int"), Some(BenchWorkload::Integer));
     assert_eq!(BenchWorkload::parse("cache"), Some(BenchWorkload::Cache));
+    assert_eq!(BenchWorkload::parse("mem"), Some(BenchWorkload::Memory));
+    assert_eq!(BenchWorkload::parse("dram"), Some(BenchWorkload::Memory));
     assert_eq!(BenchWorkload::parse("unknown"), None);
 
     let cfg = BenchConfig::default();
@@ -389,4 +393,65 @@ fn run_core_cycler_separates_worker_panic_and_pin_failures_with_partial_report()
     assert!(!report.passed);
     assert_eq!(report.results.len(), 1);
     assert!(failure.is_some_and(|f| f.core_index == 1 && f.error.to_string().contains("pin")));
+}
+
+#[test]
+fn run_memory_stress_validates_bounds_and_passes_one_second_mock_run() {
+    let transport = MockTransport::granite_ridge_9700x();
+    let cpu = first_allowed_logical_cpu();
+    let hw = mock_hw_9700x(&transport, cpu);
+
+    for bad in [
+        MemoryTestConfig {
+            duration_secs: 0,
+            ..Default::default()
+        },
+        MemoryTestConfig {
+            duration_secs: MAX_DURATION_PER_CORE_SECS + 1,
+            ..Default::default()
+        },
+        MemoryTestConfig {
+            threads: Some(0),
+            ..Default::default()
+        },
+        MemoryTestConfig {
+            threads: Some(513),
+            ..Default::default()
+        },
+        MemoryTestConfig {
+            sample_interval_ms: 50,
+            ..Default::default()
+        },
+    ] {
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(matches!(
+            run_memory_stress(&transport, &hw, &bad, &stop, |_| {}),
+            Err(Error::OutOfBounds { .. })
+        ));
+    }
+
+    let cfg = MemoryTestConfig {
+        duration_secs: 1,
+        threads: Some(2),
+        sample_interval_ms: 200,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut progress_seen = 0usize;
+    let report = run_memory_stress(&transport, &hw, &cfg, &stop, |p| {
+        progress_seen += 1;
+        assert_eq!(p.threads, 2);
+        assert!(p.total_buffer_mb >= 64);
+    })
+    .unwrap();
+
+    assert!(progress_seen > 0);
+    assert_eq!(report.threads, 2);
+    assert!(report.total_buffer_mb >= 64);
+    assert!(report.iterations > 0);
+    assert!(report.bytes_verified_gb > 0.0);
+    assert!(report.throughput_gb_s > 0.0);
+    if report.status == CoreBenchStatus::Passed {
+        assert!(report.passed);
+        assert!(!report.cancelled);
+    }
 }

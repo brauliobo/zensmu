@@ -3,6 +3,7 @@
 mod bench;
 mod debug;
 mod info;
+mod memory;
 mod monitoring;
 mod mutation;
 mod persist;
@@ -105,6 +106,11 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         Command::Shaper { action } => tuning::cmd_shaper(cli, &transport, action),
         Command::Pbo { action } => tuning::cmd_pbo(cli, &transport, action),
         Command::Apu { action } => tuning::cmd_apu(cli, &transport, action),
+        Command::Memory {
+            all_channels,
+            aod_params,
+            action,
+        } => memory::cmd_memory(cli, &transport, *all_channels, *aod_params, action.as_ref()),
         Command::Telemetry { action } => {
             monitoring::cmd_telemetry(cli, &transport, action.as_ref())
         }

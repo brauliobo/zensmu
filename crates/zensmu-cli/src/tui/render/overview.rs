@@ -33,7 +33,7 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
     let gauge_height = if has_apu_telemetry(snap) {
         if area.height >= 28 {
             9
-        } else if area.height >= 20 {
+        } else if area.height >= 19 {
             7
         } else {
             6
@@ -92,13 +92,35 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
         thermal_color(tctl_cur, tctl_lim),
     );
 
-    if rows[2].width >= 74 {
+    if rows[2].width >= 106 {
+        let bottom_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(34),
+                Constraint::Percentage(33),
+                Constraint::Percentage(33),
+            ])
+            .split(rows[2]);
+
+        draw_clocks_voltages_summary(frame, bottom_cols[0], app);
+        draw_memory_summary_card(frame, bottom_cols[1], app);
+        draw_co_pbo_summary(frame, bottom_cols[2], app, hw);
+    } else if rows[2].width >= 74 {
         let bottom_cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
             .split(rows[2]);
 
-        draw_clocks_voltages_summary(frame, bottom_cols[0], app);
+        if bottom_cols[0].height >= 9 && app.memory.is_some() {
+            let left_rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(7), Constraint::Min(3)])
+                .split(bottom_cols[0]);
+            draw_clocks_voltages_summary(frame, left_rows[0], app);
+            draw_memory_summary_card(frame, left_rows[1], app);
+        } else {
+            draw_clocks_voltages_summary(frame, bottom_cols[0], app);
+        }
         draw_co_pbo_summary(frame, bottom_cols[1], app, hw);
     } else {
         let bottom_rows = Layout::default()
@@ -109,6 +131,103 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
         draw_clocks_voltages_summary(frame, bottom_rows[0], app);
         draw_co_pbo_summary(frame, bottom_rows[1], app, hw);
     }
+}
+
+pub(super) fn draw_memory_summary_card(frame: &mut Frame, area: Rect, app: &App) {
+    let block = styled_block(" Memory (UMC & AOD) ", palette::CYAN).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let Some(mem) = app.memory.as_ref() else {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Press '3' (Memory) or 'r' to read UMC timings.",
+                Style::default().fg(palette::DIM),
+            )))
+            .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    };
+
+    let dtype = mem.dram_type.as_deref().unwrap_or("DRAM");
+    let rate = mem
+        .umc_channels
+        .first()
+        .map(|u| format!("{} MT/s", u.data_rate_mts))
+        .unwrap_or_else(|| "—".into());
+    let cap = if mem.total_installed_gb > 0 {
+        format!(" · {} GiB", mem.total_installed_gb)
+    } else {
+        String::new()
+    };
+    let ratio = mem
+        .clocks
+        .mem_uclk_ratio
+        .as_deref()
+        .map(|r| format!(" · {r}"))
+        .unwrap_or_default();
+
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            format!("{dtype}{cap}"),
+            Style::default()
+                .fg(palette::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" · {rate}{ratio}"),
+            Style::default().fg(palette::GREEN),
+        ),
+    ])];
+
+    let a = &mem.aod_summary;
+    let mut vparts = Vec::new();
+    if let Some(v) = a.mem_vddio_mv {
+        vparts.push(format!("VDDIO {:.3}V", v as f32 / 1000.0));
+    }
+    if let Some(v) = a.mem_vddq_mv {
+        vparts.push(format!("VDDQ {:.3}V", v as f32 / 1000.0));
+    }
+    if let Some(v) = a.mem_vpp_mv {
+        vparts.push(format!("VPP {:.3}V", v as f32 / 1000.0));
+    }
+    if !vparts.is_empty() {
+        lines.push(Line::from(Span::styled(
+            vparts.join(" · "),
+            Style::default().fg(palette::TEAL),
+        )));
+    }
+
+    for ch in mem.umc_channels.iter().take(2) {
+        let ch_letter = (b'A' + ch.channel as u8) as char;
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("Ch {ch_letter} (UMC{}): ", ch.channel),
+                Style::default().fg(palette::MUTED),
+            ),
+            Span::styled(
+                format!(
+                    "{}-{}-{}-{}-{} · tREFI {}",
+                    ch.tcl, ch.trcd_rd, ch.trp, ch.tras, ch.trc, ch.trefi
+                ),
+                Style::default().fg(palette::FG),
+            ),
+        ]));
+    }
+    if let Some(ch0) = mem.umc_channels.first() {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "Cmd {} · GDM {} · ECC {}",
+                if ch0.cmd_2t { "2T" } else { "1T" },
+                if ch0.gear_down_mode { "On" } else { "Off" },
+                if ch0.ecc_enabled { "On" } else { "Off" }
+            ),
+            Style::default().fg(palette::DIM),
+        )));
+    }
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 pub(super) struct GaugeSpec<'a> {

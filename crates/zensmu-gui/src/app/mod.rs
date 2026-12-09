@@ -16,12 +16,14 @@ pub use helpers::{
 };
 pub use prefs::GuiPrefs;
 pub use state::{
-    BenchUiState, DryRunModal, PersistConfirmModal, PersistConfirmTarget, ProfileEditorState,
-    RecorderUiState, ReportModalState, StatusToast, SweepUiState, Tab, TelemetrySample, ToastLevel,
-    POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN,
-    UI_ZOOM_STEP,
+    BenchUiState, DryRunModal, MemTestUiState, PersistConfirmModal, PersistConfirmTarget,
+    ProfileEditorState, RecorderUiState, ReportModalState, StatusToast, SweepUiState, Tab,
+    TelemetrySample, ToastLevel, POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY,
+    UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN, UI_ZOOM_STEP,
 };
-pub use tuning::{ApuEditorState, CoEditorState, PboEditorState, ShaperEditorState};
+pub use tuning::{
+    ApuEditorState, CoEditorState, MemoryEditorState, PboEditorState, ShaperEditorState,
+};
 
 use crate::elevate::{is_running_as_root, CommandRunner};
 use crate::views;
@@ -38,6 +40,7 @@ use zensmu_core::driver::{inspect_driver_status, DriverStatus};
 use zensmu_core::hw::identity::{detect_hardware, HardwareContext};
 use zensmu_core::metrics::{read_exporter_service_status, ExporterServiceStatus};
 use zensmu_core::ops::co::CoSnapshot;
+use zensmu_core::ops::memory::MemorySnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::SystemBoardInfo;
@@ -83,18 +86,21 @@ pub struct ZensmuApp {
     pub co_snapshot: Option<CoSnapshot>,
     pub shaper_state: Option<CurveShaperState>,
     pub pbo_status: Option<PboStatus>,
+    pub memory_snapshot: Option<MemorySnapshot>,
 
     // Per-tab editor buffers
     pub co_editor: CoEditorState,
     pub shaper_editor: ShaperEditorState,
     pub pbo_editor: PboEditorState,
     pub apu_editor: ApuEditorState,
+    pub memory_editor: MemoryEditorState,
     pub profile_editor: ProfileEditorState,
 
-    // Unprivileged telemetry recording, Prometheus exporter, Core-Cycler & Undervolt Sweep
+    // Unprivileged telemetry recording, Prometheus exporter, Core-Cycler, Memory Stress & Sweep
     pub recorder: RecorderUiState,
     pub exporter_status: ExporterServiceStatus,
     pub bench: BenchUiState,
+    pub memtest: MemTestUiState,
     pub sweep: SweepUiState,
 
     // Unprivileged boot/resume persistence status & confirmation modal
@@ -152,14 +158,17 @@ impl ZensmuApp {
             co_snapshot: None,
             shaper_state: None,
             pbo_status: None,
+            memory_snapshot: None,
             co_editor: CoEditorState::default(),
             shaper_editor: ShaperEditorState::default(),
             pbo_editor: PboEditorState::default(),
             apu_editor: ApuEditorState::default(),
+            memory_editor: MemoryEditorState::default(),
             profile_editor: ProfileEditorState::default(),
             recorder: RecorderUiState::with_detected_daemon_status(),
             exporter_status: read_exporter_service_status(),
             bench: BenchUiState::default(),
+            memtest: MemTestUiState::default(),
             sweep: SweepUiState::default(),
             persist_status: read_persist_status(&PersistPaths::default(), None, None),
             persist_confirm: None,
@@ -255,10 +264,10 @@ impl ZensmuApp {
         }
     }
 
-    /// Switch active navigation tab, refreshing safety/daemon state for Profiles & Safety.
+    /// Switch active navigation tab, refreshing safety/daemon state for System.
     pub fn select_tab(&mut self, tab: Tab) {
         self.active_tab = tab;
-        if tab == Tab::ProfilesSafety {
+        if tab == Tab::System {
             self.refresh_safety_files();
             self.refresh_persist_status();
             self.refresh_record_daemon_status();
@@ -319,15 +328,15 @@ impl ZensmuApp {
 
             if allow_nav_shortcuts {
                 if i.consume_key(cmd, egui::Key::Num1) {
-                    target_tab = Some(Tab::Dashboard);
+                    target_tab = Some(Tab::Monitor);
                 } else if i.consume_key(cmd, egui::Key::Num2) {
-                    target_tab = Some(Tab::CurveOptimizer);
+                    target_tab = Some(Tab::Cpu);
                 } else if i.consume_key(cmd, egui::Key::Num3) {
-                    target_tab = Some(Tab::CurveShaper);
+                    target_tab = Some(Tab::Memory);
                 } else if i.consume_key(cmd, egui::Key::Num4) {
-                    target_tab = Some(Tab::PboLimits);
+                    target_tab = Some(Tab::Test);
                 } else if i.consume_key(cmd, egui::Key::Num5) {
-                    target_tab = Some(Tab::ProfilesSafety);
+                    target_tab = Some(Tab::System);
                 }
                 if i.consume_key(cmd, egui::Key::P) {
                     toggle_pause = true;
@@ -426,12 +435,13 @@ impl ZensmuApp {
         self.handle_keyboard_shortcuts(ctx);
         self.drain_telemetry();
         self.drain_bench();
+        self.drain_memtest();
         self.drain_cli_results(ctx);
 
         if self.recorder.is_recording() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        if self.bench.running {
+        if self.bench.running || self.memtest.running {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
@@ -451,11 +461,11 @@ impl ZensmuApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.active_tab {
-                        Tab::Dashboard => views::render_dashboard(self, ui),
-                        Tab::CurveOptimizer => views::render_curve_optimizer(self, ui, ctx),
-                        Tab::CurveShaper => views::render_curve_shaper(self, ui, ctx),
-                        Tab::PboLimits => views::render_pbo_limits(self, ui, ctx),
-                        Tab::ProfilesSafety => views::render_profiles_and_safety(self, ui, ctx),
+                        Tab::Monitor => views::render_monitor(self, ui, ctx),
+                        Tab::Cpu => views::render_cpu(self, ui, ctx),
+                        Tab::Memory => views::render_memory_page(self, ui, ctx),
+                        Tab::Test => views::render_test(self, ui, ctx),
+                        Tab::System => views::render_system(self, ui, ctx),
                     });
             });
 
@@ -517,7 +527,7 @@ impl ZensmuApp {
             board_caps: BTreeMap::new(),
             clamp_warning: None,
             suppress_next_status_toast: false,
-            active_tab: Tab::Dashboard,
+            active_tab: Tab::Monitor,
             ui_zoom: UI_ZOOM_DEFAULT,
             sidebar_width: None,
             persist_prefs: false,
@@ -536,10 +546,12 @@ impl ZensmuApp {
             co_snapshot: None,
             shaper_state: None,
             pbo_status: None,
+            memory_snapshot: None,
             co_editor,
             shaper_editor: ShaperEditorState::default(),
             pbo_editor: PboEditorState::default(),
             apu_editor: ApuEditorState::default(),
+            memory_editor: MemoryEditorState::default(),
             profile_editor: ProfileEditorState::default(),
             recorder: RecorderUiState::default(),
             exporter_status: ExporterServiceStatus {
@@ -554,6 +566,7 @@ impl ZensmuApp {
                 ),
             },
             bench: BenchUiState::default(),
+            memtest: MemTestUiState::default(),
             sweep: SweepUiState::default(),
             persist_status: PersistStatus {
                 active_profile_path: zensmu_core::safety::persist::DEFAULT_ACTIVE_PROFILE_PATH
@@ -589,6 +602,7 @@ impl Drop for ZensmuApp {
         let _ = self.recorder.stop();
         self.telemetry_stop.store(true, Ordering::Relaxed);
         self.bench.stop_flag.store(true, Ordering::Relaxed);
+        self.memtest.stop_flag.store(true, Ordering::Relaxed);
         self.cleanup_staging_persist();
         self.cleanup_staging_profile();
     }

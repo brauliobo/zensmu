@@ -643,3 +643,659 @@ pub(super) fn fmt_ratio(val: Option<f32>, limit: Option<f32>, unit: &str) -> Str
         (None, None) => "n/a".into(),
     }
 }
+
+pub fn format_memory_snapshot(
+    snap: &zensmu_core::ops::memory::MemorySnapshot,
+    all_channels: bool,
+    show_aod_params: bool,
+) -> String {
+    use std::fmt::Write as _;
+    use zensmu_core::ops::memory::AodBounds;
+
+    let mut out = String::new();
+    let dtype = snap.dram_type.as_deref().unwrap_or("Unknown");
+    let cap_part = if snap.total_installed_gb > 0 {
+        format!(" ({} GiB)", snap.total_installed_gb)
+    } else {
+        String::new()
+    };
+    let _ = writeln!(out, "Memory Timings & Configuration — {dtype}{cap_part}");
+    let _ = writeln!(out, "{RULE_EQ_60}");
+
+    // Clocks & Voltages
+    let c = &snap.clocks;
+    let data_rate = snap
+        .umc_channels
+        .first()
+        .map(|u| format!("{} MT/s", u.data_rate_mts))
+        .unwrap_or_else(|| "n/a".into());
+    let _ = writeln!(
+        out,
+        "Clocks        : Data Rate {data_rate} · MCLK {} · UCLK {} · FCLK {}{}",
+        fmt_opt_f32(c.mclk_mhz, 1, "MHz"),
+        fmt_opt_f32(c.uclk_mhz, 1, "MHz"),
+        fmt_opt_f32(c.fclk_mhz, 1, "MHz"),
+        c.mem_uclk_ratio
+            .as_deref()
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default()
+    );
+
+    let a = &snap.aod_summary;
+    let mut volts = Vec::new();
+    if let Some(v) = a.mem_vddio_mv {
+        volts.push(format!("VDDIO {:.3}V", v as f32 / 1000.0));
+    }
+    if let Some(v) = a.mem_vddq_mv {
+        volts.push(format!("VDDQ {:.3}V", v as f32 / 1000.0));
+    }
+    if let Some(v) = a.mem_vpp_mv {
+        volts.push(format!("VPP {:.3}V", v as f32 / 1000.0));
+    }
+    if let Some(v) = c.vddcr_soc_v {
+        volts.push(format!("VDDCR_SOC {v:.3}V"));
+    }
+    if let Some(v) = c.cldo_vddp_v {
+        volts.push(format!("VDDP {v:.3}V"));
+    } else if let Some(v) = a.vddp_mv {
+        volts.push(format!("VDDP {:.3}V", v as f32 / 1000.0));
+    }
+    if !volts.is_empty() {
+        let _ = writeln!(out, "Voltages      : {}", volts.join(" · "));
+    }
+
+    if let Some(ch0) = snap.umc_channels.first() {
+        let _ = writeln!(
+            out,
+            "Controller    : P{} · CmdRate {} · GDM {} · PowerDown {} · Refresh {} · ECC {}",
+            ch0.pstate,
+            if ch0.cmd_2t { "2T" } else { "1T" },
+            if ch0.gear_down_mode {
+                "Enabled"
+            } else {
+                "Disabled"
+            },
+            match (ch0.power_down_en, &ch0.power_down_mode) {
+                (Some(true), Some(m)) => format!("Enabled ({m})"),
+                (Some(true), None) => "Enabled".into(),
+                (Some(false), _) => "Disabled".into(),
+                (None, _) => "n/a".into(),
+            },
+            ch0.refresh_mode.as_deref().unwrap_or("n/a"),
+            if ch0.ecc_enabled {
+                "Enabled"
+            } else {
+                "Disabled"
+            },
+        );
+        if let (Some(bgs), Some(bgs_alt)) = (ch0.bank_group_swap, ch0.bank_group_swap_alt) {
+            let _ = writeln!(
+                out,
+                "Topology Mode : Bank Swap (BGS) {} · BGS Alt {} · Active Channels (UMC): {}",
+                if bgs { "On" } else { "Off" },
+                if bgs_alt { "On" } else { "Off" },
+                snap.umc_channels.len()
+            );
+        }
+
+        let channels: &[zensmu_core::ops::memory::UmcChannelTimings] = &snap.umc_channels;
+        let _ = all_channels;
+        let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Active Memory Timings (UMC · {} channel(s)):",
+            channels.len()
+        );
+
+        let rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
+            (
+                "MCLK / Rate",
+                channels
+                    .iter()
+                    .map(|u| format!("{:.0} ({})", u.mclk_mhz, u.data_rate_mts))
+                    .collect(),
+                jedec_stock.map(|p| format!("{:.0} ({})", p.mclk_mhz, p.data_rate_mts)),
+            ),
+            (
+                "tCL",
+                channels.iter().map(|u| u.tcl.to_string()).collect(),
+                jedec_stock.map(|p| p.tcl.to_string()),
+            ),
+            (
+                "tRCDRD / tRCDWR",
+                channels
+                    .iter()
+                    .map(|u| format!("{} / {}", u.trcd_rd, u.trcd_wr))
+                    .collect(),
+                jedec_stock.map(|p| p.trcd.to_string()),
+            ),
+            (
+                "tRP / tRPpb",
+                channels
+                    .iter()
+                    .map(|u| match u.trp_pb {
+                        Some(pb) => format!("{} / {pb}", u.trp),
+                        None => u.trp.to_string(),
+                    })
+                    .collect(),
+                jedec_stock.map(|p| p.trp.to_string()),
+            ),
+            (
+                "tRAS",
+                channels.iter().map(|u| u.tras.to_string()).collect(),
+                jedec_stock.map(|p| p.tras.to_string()),
+            ),
+            (
+                "tRC / tRCpb",
+                channels
+                    .iter()
+                    .map(|u| match u.trc_pb {
+                        Some(pb) => format!("{} / {pb}", u.trc),
+                        None => u.trc.to_string(),
+                    })
+                    .collect(),
+                jedec_stock.and_then(|p| p.trc.map(|v| v.to_string())),
+            ),
+            (
+                "tRRDS / tRRDL",
+                channels
+                    .iter()
+                    .map(|u| format!("{} / {}", u.trrds, u.trrdl))
+                    .collect(),
+                None,
+            ),
+            (
+                "tFAW",
+                channels.iter().map(|u| u.tfaw.to_string()).collect(),
+                None,
+            ),
+            (
+                "tWTRS / tWTRL",
+                channels
+                    .iter()
+                    .map(|u| format!("{} / {}", u.twtrs, u.twtrl))
+                    .collect(),
+                None,
+            ),
+            (
+                "tWR",
+                channels.iter().map(|u| u.twr.to_string()).collect(),
+                jedec_stock.and_then(|p| p.twr.map(|v| v.to_string())),
+            ),
+            (
+                "tRTP",
+                channels.iter().map(|u| u.trtp.to_string()).collect(),
+                None,
+            ),
+            (
+                "tCWL",
+                channels.iter().map(|u| u.tcwl.to_string()).collect(),
+                None,
+            ),
+            (
+                "tREFI",
+                channels
+                    .iter()
+                    .map(|u| match u.trefi_ns {
+                        Some(ns) => format!("{} ({:.2} µs)", u.trefi, ns as f32 / 1000.0),
+                        None => u.trefi.to_string(),
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "tRFC1",
+                channels
+                    .iter()
+                    .map(|u| match u.trfc1_ns {
+                        Some(ns) => format!("{} ({ns:.0} ns)", u.trfc1),
+                        None => u.trfc1.to_string(),
+                    })
+                    .collect(),
+                jedec_stock.and_then(|p| p.trfc1.map(|v| v.to_string())),
+            ),
+            (
+                "tRFC2 / tRFCsb",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{} / {}",
+                            u.trfc2
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "n/a".into()),
+                            u.trfcsb_or_4
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "n/a".into()),
+                        )
+                    })
+                    .collect(),
+                jedec_stock.map(|p| {
+                    format!(
+                        "{} / {}",
+                        p.trfc2.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        p.trfc_sb_or_4
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "-".into()),
+                    )
+                }),
+            ),
+            (
+                "tRDRD SCL/SC/SD/DD",
+                channels
+                    .iter()
+                    .map(|u| format!("{}/{}/{}/{}", u.trdrdscl, u.trdrdsc, u.trdrdsd, u.trdrddd))
+                    .collect(),
+                None,
+            ),
+            (
+                "tWRWR SCL/SC/SD/DD",
+                channels
+                    .iter()
+                    .map(|u| format!("{}/{}/{}/{}", u.twrwrscl, u.twrwrsc, u.twrwrsd, u.twrwrdd))
+                    .collect(),
+                None,
+            ),
+            (
+                "tWRRD / tRDWR",
+                channels
+                    .iter()
+                    .map(|u| format!("{} / {}", u.twrrd, u.trdwr))
+                    .collect(),
+                None,
+            ),
+            (
+                "tCKE / tXP / tMOD",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{} / {} / {}",
+                            u.tcke,
+                            u.txp.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            u.tmod.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "tMRD / tMRDPDA / MODPDA",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{} / {} / {}",
+                            u.tmrd.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            u.tmrd_pda
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.tmod_pda
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "tSTAG / sb / tCACSH",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{} / {} / {}",
+                            u.tstag.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            u.tstagsb
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.tcacsh
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "tCPDED / tPPD / tRCPAGE",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{} / {} / {}",
+                            u.tcpded
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.tppd.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            u.trcpage
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "RDDATA / WRL / RDL / WRD",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{}/{}/{}/{}",
+                            u.rddata_en
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.tphywrl
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.tphyrdl
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.tphywrd
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "RDPRE/POST WRPRE/POST",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{}/{}/{}/{}",
+                            u.trdpre
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.trdpost
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.twrpre
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.twrpost
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+            (
+                "Nitro (Ctrl/Tx/Rx)",
+                channels
+                    .iter()
+                    .map(|u| {
+                        format!(
+                            "{}/{}/{}",
+                            u.nitro_ctrl_line
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.nitro_tx_data
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                            u.nitro_rx_data
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        )
+                    })
+                    .collect(),
+                None,
+            ),
+        ];
+
+        let _ = write!(out, "  {:<20}", "TIMING");
+        for u in channels {
+            let _ = write!(
+                out,
+                " {:>16}",
+                format!("Ch {} (UMC{})", (b'A' + u.channel as u8) as char, u.channel)
+            );
+        }
+        if jedec_stock.is_some() {
+            let _ = write!(out, " {:>14}", "Stock (JEDEC)");
+        }
+        let _ = writeln!(out);
+        let _ = write!(out, "  {:-<20}", "");
+        for _ in channels {
+            let _ = write!(out, " {:-<16}", "");
+        }
+        if jedec_stock.is_some() {
+            let _ = write!(out, " {:-<14}", "");
+        }
+        let _ = writeln!(out);
+        for (name, vals, stock) in rows {
+            let _ = write!(out, "  {name:<20}");
+            for v in vals {
+                let _ = write!(out, " {v:>16}");
+            }
+            if jedec_stock.is_some() {
+                let _ = write!(out, " {:>14}", stock.as_deref().unwrap_or("—"));
+            }
+            let _ = writeln!(out);
+        }
+
+        if let Some(ch0) = channels.first() {
+            if channels.iter().any(|c| c.cs_timings.len() > 1) {
+                let _ = writeln!(out);
+                let _ = writeln!(out, "Per-Rank Refresh Timings (Chip Select):");
+                for ch in channels {
+                    let parts: Vec<String> = ch
+                        .cs_timings
+                        .iter()
+                        .map(|cs| {
+                            format!(
+                                "DIMM {} Rank {} (CS{})={}/{}/{}",
+                                cs.dimm,
+                                cs.cs,
+                                cs.cs,
+                                cs.trfc1,
+                                cs.trfc2
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "-".into()),
+                                cs.trfcsb_or_4
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "-".into()),
+                            )
+                        })
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "  Ch {} (UMC{}) : {}",
+                        (b'A' + ch.channel as u8) as char,
+                        ch.channel,
+                        parts.join(" · ")
+                    );
+                }
+            }
+            if ch0.pstates.len() > 1 {
+                let ps_str: Vec<String> = ch0
+                    .pstates
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "P{} {:.0}MHz ({}-{}-{}-{})",
+                            p.pstate, p.mclk_mhz, p.tcl, p.trcd_rd, p.trp, p.tras
+                        )
+                    })
+                    .collect();
+                let _ = writeln!(out, "Power States (MemPstate): {}", ps_str.join(" · "));
+            }
+        }
+    } else {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Active Memory Timings (UMC): unavailable (load ryzen_smu >= 0.4.2 or check permissions)"
+        );
+    }
+
+    // SMBIOS + SPD summary
+    let _ = writeln!(out);
+    out.push_str(&format_memory_spd(snap));
+
+    if let Some(ref aod) = snap.aod {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "BIOS Tuning (ACPI AOD WMI): {} tunable parameters (cmd buffer: {})",
+            aod.parameters.len(),
+            if aod.command_buffer_supported {
+                "yes"
+            } else {
+                "no"
+            }
+        );
+        if show_aod_params {
+            let _ = writeln!(
+                out,
+                "  {:<30} {:<10} {:>8}  BOUNDS / OPTIONS",
+                "PARAMETER", "ID", "CURRENT"
+            );
+            for p in &aod.parameters {
+                let b_str = match &p.bounds {
+                    AodBounds::Range { min, max, step } => format!("{min}..={max} (step {step})"),
+                    AodBounds::Discrete { options } => {
+                        let shown = options
+                            .iter()
+                            .take(6)
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if options.len() > 6 {
+                            format!("[{shown}, ...] ({} opts)", options.len())
+                        } else {
+                            format!("[{shown}]")
+                        }
+                    }
+                };
+                let _ = writeln!(
+                    out,
+                    "  {:<30} 0x{:08X} {:>8}  {b_str}",
+                    p.name, p.id, p.current
+                );
+            }
+        }
+    }
+
+    if !snap.notes.is_empty() {
+        let _ = writeln!(out);
+        for note in &snap.notes {
+            let _ = writeln!(out, "Note: {note}");
+        }
+    }
+
+    out
+}
+
+pub fn format_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+
+    if !snap.smbios_slots.is_empty() {
+        let _ = writeln!(out, "Memory Slots (SMBIOS Type 17):");
+        for slot in &snap.smbios_slots {
+            let slot_label = if !slot.bank_locator.is_empty()
+                && !slot.bank_locator.eq_ignore_ascii_case(&slot.device_locator)
+            {
+                format!("{} / {}", slot.bank_locator, slot.device_locator)
+            } else {
+                slot.device_locator.clone()
+            };
+            if slot.is_populated() {
+                let speed = slot
+                    .configured_speed_mts
+                    .or(slot.speed_mts)
+                    .map(|m| format!("{m} MT/s"))
+                    .unwrap_or_else(|| "n/a".into());
+                let rated = slot
+                    .speed_mts
+                    .map(|r| format!(" (JEDEC/stock {r} MT/s)"))
+                    .unwrap_or_default();
+                let rank = slot
+                    .rank
+                    .map(|r| format!("{r}R"))
+                    .unwrap_or_else(|| "?R".into());
+                let mfg = if slot.manufacturer.is_empty() {
+                    "Unknown"
+                } else {
+                    &slot.manufacturer
+                };
+                let pn = if slot.part_number.is_empty() {
+                    "n/a"
+                } else {
+                    &slot.part_number
+                };
+                let volt = slot
+                    .configured_voltage_mv
+                    .map(|v| format!(" · {:.2}V", v as f32 / 1000.0))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "  {slot_label:<22} : {} MiB ({} GiB) {} {} · {} {}{rated}{volt} · {mfg} {pn}",
+                    slot.size_mb,
+                    slot.size_mb / 1024,
+                    slot.memory_type,
+                    rank,
+                    speed,
+                    slot.form_factor,
+                );
+            } else {
+                let _ = writeln!(out, "  {slot_label:<22} : [Empty]");
+            }
+        }
+    }
+
+    if !snap.spd_modules.is_empty() {
+        if !out.is_empty() {
+            let _ = writeln!(out);
+        }
+        let _ = writeln!(out, "Factory Profiles (SPD EEPROM):");
+        for m in &snap.spd_modules {
+            let cap = m
+                .capacity_gb
+                .map(|g| format!("{g} GiB"))
+                .unwrap_or_else(|| "? GiB".into());
+            let ranks = m.ranks.map(|r| format!("{r}R")).unwrap_or_default();
+            let temp = m
+                .temp_c
+                .map(|t| format!(" · Temp {t:.1}°C"))
+                .unwrap_or_default();
+            let crc = match m.crc_valid {
+                Some(true) => "CRC OK",
+                Some(false) => "CRC FAIL",
+                None => "",
+            };
+            let _ = writeln!(
+                out,
+                "  [{} {}] {} {} {cap} {ranks} · {} {} ({crc}){temp}",
+                m.source,
+                m.slot,
+                m.dram_type,
+                m.module_type,
+                m.vendor.as_deref().unwrap_or("Unknown"),
+                m.part_number
+            );
+            for p in &m.profiles {
+                let volts = match (p.vdd_v, p.vddq_v, p.vpp_v) {
+                    (Some(v), Some(q), Some(pp)) => format!(" @ {v:.2}/{q:.2}/{pp:.2}V"),
+                    (Some(v), _, _) => format!(" @ {v:.2}V"),
+                    _ => String::new(),
+                };
+                let trfc = p.trfc1.map(|v| format!(" · tRFC1 {v}")).unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "    - {:<30} {}-{}-{}-{}{}{volts}",
+                    p.name, p.tcl, p.trcd, p.trp, p.tras, trfc
+                );
+            }
+        }
+    }
+
+    out
+}

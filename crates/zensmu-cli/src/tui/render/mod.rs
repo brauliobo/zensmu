@@ -1,10 +1,10 @@
 //! Top-level TUI rendering, header/footer bars, and shared widget helpers.
 
 mod bench;
-mod clocks;
-mod curve;
+mod memory;
 mod modal;
 mod overview;
+mod system;
 mod tune;
 
 pub(super) use tune::format_margin_bounds;
@@ -15,12 +15,12 @@ use super::app::App;
 use super::format::{badge_span, compact_cpu_title, format_opt_f32, styled_block};
 use super::history::HistoryBuffer;
 use super::palette;
-use super::types::{FlashKind, ViewTab};
+use super::types::{ClickAction, FlashKind, ViewTab};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Sparkline};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph, Sparkline};
 use ratatui::Frame;
 use zensmu_core::hw::identity::HardwareContext;
 
@@ -29,6 +29,7 @@ use zensmu_core::hw::identity::HardwareContext;
 // ---------------------------------------------------------------------------
 
 pub(super) fn draw_ui(frame: &mut Frame, app: &App, hw: &HardwareContext) {
+    *app.hitboxes.borrow_mut() = Default::default();
     let root = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -42,27 +43,23 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &App, hw: &HardwareContext) {
     draw_header(frame, chunks[0], app, hw);
 
     match app.active_tab {
-        ViewTab::Overview => overview::draw_overview_tab(frame, chunks[1], app, hw),
-        ViewTab::ClocksVolts => clocks::draw_clocks_volts_tab(frame, chunks[1], app, hw),
-        ViewTab::CoShaper => curve::draw_co_shaper_tab(frame, chunks[1], app, hw),
-        ViewTab::Tune => tune::draw_tune_tab(frame, chunks[1], app, hw),
-        ViewTab::TestSweep => bench::draw_test_sweep_tab(frame, chunks[1], app, hw),
+        ViewTab::Monitor => overview::draw_overview_tab(frame, chunks[1], app, hw),
+        ViewTab::Cpu => tune::draw_tune_tab(frame, chunks[1], app, hw),
+        ViewTab::Memory => memory::draw_memory_tab(frame, chunks[1], app),
+        ViewTab::Test => bench::draw_test_sweep_tab(frame, chunks[1], app, hw),
+        ViewTab::System => system::draw_system_tab(frame, chunks[1], app, hw),
     }
 
     draw_footer(frame, chunks[2], app);
 
     if let Some(ref modal) = app.disclaimer_modal {
-        modal::draw_disclaimer_modal(frame, root, modal);
+        modal::draw_disclaimer_modal(frame, root, app, modal);
     } else if let Some(ref modal) = app.confirm_modal {
         modal::draw_confirm_modal(frame, root, app, modal);
     } else if app.show_help {
         modal::draw_help_popup(frame, root, app.help_scroll);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Header & Footer
-// ---------------------------------------------------------------------------
 
 pub(super) fn draw_header(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
     let header_block = Block::default()
@@ -180,7 +177,9 @@ pub(super) fn draw_header_top_row(frame: &mut Frame, area: Rect, app: &App, hw: 
     );
 }
 
-fn build_tabs_spans(app: &App, tier: u8) -> (Vec<Span<'static>>, u16) {
+type TabsBuild = (Vec<Span<'static>>, u16, Vec<(u16, u16, Option<ViewTab>)>);
+
+fn build_tabs_spans(app: &App, tier: u8) -> TabsBuild {
     let tab_span = |label: &'static str, active: bool| -> Span<'static> {
         let padded = if tier >= 3 {
             label.to_string()
@@ -196,58 +195,81 @@ fn build_tabs_spans(app: &App, tier: u8) -> (Vec<Span<'static>>, u16) {
 
     let (l1, l2, l3, l4, l5, lh, sep) = match tier {
         0 => (
-            "[1:Overview]",
-            "[2:Clocks & Volts]",
-            "[3:CO & Shaper]",
-            "[4:Tune]",
-            "[5:Test & Sweep]",
+            "[1:Monitor]",
+            "[2:CPU]",
+            "[3:Memory]",
+            "[4:Test]",
+            "[5:System]",
             "[?:Help]",
             " ",
         ),
         1 => (
-            "[1:Over]",
-            "[2:Clocks]",
-            "[3:CO/Shp]",
-            "[4:Tune]",
-            "[5:Test]",
-            "[?:Help]",
-            " ",
+            "[1:Mon]", "[2:CPU]", "[3:Mem]", "[4:Test]", "[5:Sys]", "[?:Help]", " ",
         ),
         2 => (
-            "[1:Ovr]", "[2:Clk]", "[3:CO]", "[4:Tune]", "[5:Test]", "[?]", "",
+            "[1:Mon]", "[2:CPU]", "[3:Mem]", "[4:Test]", "[5:Sys]", "[?]", "",
         ),
-        _ => ("1:Ovr", "2:Clk", "3:CO", "4:Tune", "5:Tst", "?", " "),
+        _ => ("1:Mon", "2:CPU", "3:Mem", "4:Tst", "5:Sys", "?", " "),
     };
 
-    let staged_n = app.staged_count();
-    let mut spans = vec![
-        tab_span(l1, app.active_tab == ViewTab::Overview),
-        Span::raw(sep),
-        tab_span(l2, app.active_tab == ViewTab::ClocksVolts),
-        Span::raw(sep),
-        tab_span(l3, app.active_tab == ViewTab::CoShaper),
-        Span::raw(sep),
-        tab_span(l4, app.active_tab == ViewTab::Tune),
-    ];
+    let mut spans = Vec::new();
+    let mut tab_ranges = Vec::new();
+    let mut cur_x = 0u16;
 
-    if staged_n > 0 {
-        spans.push(badge_span(format!(" *{staged_n} "), palette::ORANGE));
+    let mut push = |sp: Span<'static>, hit: Option<Option<ViewTab>>| {
+        let w = sp.width() as u16;
+        if let Some(target) = hit {
+            tab_ranges.push((cur_x, w, target));
+        }
+        cur_x = cur_x.saturating_add(w);
+        spans.push(sp);
+    };
+
+    push(
+        tab_span(l1, app.active_tab == ViewTab::Monitor),
+        Some(Some(ViewTab::Monitor)),
+    );
+    push(Span::raw(sep), None);
+    push(
+        tab_span(l2, app.active_tab == ViewTab::Cpu),
+        Some(Some(ViewTab::Cpu)),
+    );
+    if !app.staged.is_empty() {
+        push(
+            badge_span(format!(" *{} ", app.staged.len()), palette::ORANGE),
+            None,
+        );
     }
 
-    spans.push(Span::raw(sep));
-    spans.push(tab_span(l5, app.active_tab == ViewTab::TestSweep));
+    push(Span::raw(sep), None);
+    push(
+        tab_span(l3, app.active_tab == ViewTab::Memory),
+        Some(Some(ViewTab::Memory)),
+    );
+    let mem_n = app.mem_staged.len() + app.mem_smn_staged.len();
+    if mem_n > 0 {
+        push(badge_span(format!(" *{mem_n} "), palette::ORANGE), None);
+    }
+
+    push(Span::raw(sep), None);
+    push(
+        tab_span(l4, app.active_tab == ViewTab::Test),
+        Some(Some(ViewTab::Test)),
+    );
     if app.bench.running {
-        spans.push(badge_span(" RUN ", palette::CYAN));
+        push(badge_span(" RUN ", palette::CYAN), None);
     }
 
-    spans.push(Span::raw(sep));
-    spans.push(tab_span(lh, app.show_help));
+    push(Span::raw(sep), None);
+    push(
+        tab_span(l5, app.active_tab == ViewTab::System),
+        Some(Some(ViewTab::System)),
+    );
 
-    let width = spans
-        .iter()
-        .map(|s| s.width() as u16)
-        .fold(0u16, u16::saturating_add);
-    (spans, width)
+    push(Span::raw(sep), None);
+    push(tab_span(lh, app.show_help), Some(None));
+
+    (spans, cur_x, tab_ranges)
 }
 
 pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
@@ -294,28 +316,28 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
     let short_rw = row2_right_short.width() as u16;
 
     let mut chosen_tabs = None;
+    let mut chosen_ranges = Vec::new();
     let mut chosen_right: Option<(Line<'_>, u16)> = None;
 
     for tier in 0u8..=3 {
-        let (spans, tw) = build_tabs_spans(app, tier);
+        let (spans, tw, ranges) = build_tabs_spans(app, tier);
         if tw + 2 + full_rw <= area.width {
             chosen_tabs = Some(spans);
+            chosen_ranges = ranges;
             chosen_right = Some((row2_right_full, full_rw));
             break;
         }
         if tw + 2 + short_rw <= area.width {
             chosen_tabs = Some(spans);
+            chosen_ranges = ranges;
             chosen_right = Some((row2_right_short, short_rw));
             break;
         }
-        if tw <= area.width {
+        if tw <= area.width || tier == 3 {
             chosen_tabs = Some(spans);
+            chosen_ranges = ranges;
             chosen_right = None;
             break;
-        }
-        if tier == 3 {
-            chosen_tabs = Some(spans);
-            chosen_right = None;
         }
     }
 
@@ -328,6 +350,24 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
             Constraint::Length(row2_right_w),
         ])
         .split(area);
+
+    {
+        let mut hb = app.hitboxes.borrow_mut();
+        hb.tabs = chosen_ranges
+            .into_iter()
+            .map(|(rx, rw, target)| {
+                (
+                    Rect {
+                        x: row2_split[0].x.saturating_add(rx),
+                        y: row2_split[0].y,
+                        width: rw,
+                        height: 1,
+                    },
+                    target,
+                )
+            })
+            .collect();
+    }
 
     frame.render_widget(
         Paragraph::new(Line::from(tabs_spans)).style(Style::default().bg(palette::BAR_BG)),
@@ -344,91 +384,126 @@ pub(super) fn draw_header_tabs_row(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let keycap = |k: &'static str, desc: &'static str| -> Vec<Span<'static>> {
-        vec![
-            Span::styled(
-                k,
-                Style::default()
-                    .fg(palette::CYAN)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(":{desc} "), Style::default().fg(palette::MUTED)),
-        ]
-    };
-
     let compact_footer = area.width < 96;
     let mut left = vec![Span::raw(" ")];
+    let mut left_cur_x = 1u16;
+    let mut footer_clicks: Vec<(u16, u16, ClickAction)> = Vec::new();
+    let mut push_cap = |action: Option<ClickAction>, k: &'static str, desc: &'static str| {
+        let s1 = Span::styled(
+            k,
+            Style::default()
+                .fg(palette::CYAN)
+                .add_modifier(Modifier::BOLD),
+        );
+        let s2 = Span::styled(format!(":{desc} "), Style::default().fg(palette::MUTED));
+        let w = (s1.width() + s2.width()) as u16;
+        if let Some(act) = action {
+            footer_clicks.push((left_cur_x, w, act));
+        }
+        left_cur_x = left_cur_x.saturating_add(w);
+        left.push(s1);
+        left.push(s2);
+    };
+
     if app.confirm_modal.is_some() {
         if app.can_write() {
-            left.extend(keycap("y/Enter", "Confirm & Apply"));
-            left.extend(keycap("n/Esc", "Cancel"));
+            push_cap(None, "y/Enter", "Confirm & Apply");
+            push_cap(None, "n/Esc", "Cancel");
         } else {
-            left.extend(keycap("n/Esc", "Close Preview"));
-            left.extend(keycap("sudo", "Relaunch to Apply"));
+            push_cap(None, "n/Esc", "Close Preview");
+            push_cap(None, "sudo", "Relaunch to Apply");
         }
-        left.extend(keycap("↑↓", "Scroll"));
-    } else if app.active_tab == ViewTab::Tune {
-        left.extend(keycap("↑↓", "Sel"));
-        left.extend(keycap("←→", "Step"));
-        left.extend(keycap(
+        push_cap(None, "↑↓", "Scroll");
+    } else if app.active_tab == ViewTab::Cpu {
+        push_cap(None, "↑↓", "Sel");
+        push_cap(None, "←→", "Step");
+        push_cap(
+            Some(ClickAction::ApplyOrPreview),
             "a/Ent",
             if app.can_write() { "Apply" } else { "Preview" },
-        ));
-        left.extend(keycap("u", "Undo"));
-        left.extend(keycap("x", "Ext"));
-        left.extend(keycap("R/B/Z/D", "Reset"));
-        left.extend(keycap(
+        );
+        push_cap(Some(ClickAction::UndoStaged), "u", "Undo");
+        push_cap(None, "x", "Ext");
+        push_cap(None, "[]", "Sec");
+        push_cap(
+            None,
             "P",
             if compact_footer {
                 "Persist"
             } else {
                 "Persist+Enable"
             },
-        ));
-        left.extend(keycap(
+        );
+        push_cap(
+            None,
             "E",
             if compact_footer {
                 "Svc"
             } else {
                 "Toggle Service"
             },
-        ));
-        left.extend(keycap("w", "Rec"));
-    } else if app.active_tab == ViewTab::TestSweep {
+        );
+        push_cap(Some(ClickAction::ToggleRecord), "w", "Rec");
+    } else if app.active_tab == ViewTab::Memory {
+        push_cap(None, "↑↓←→", "Edit");
+        push_cap(None, "[]", "Sec");
+        push_cap(
+            Some(ClickAction::ApplyOrPreview),
+            "Ent",
+            if app.can_write() { "Apply" } else { "Preview" },
+        );
+        push_cap(Some(ClickAction::ToggleMemView), "v", "View");
+        push_cap(Some(ClickAction::UndoStaged), "u", "Undo");
+        push_cap(Some(ClickAction::Refresh), "r", "Ref");
+    } else if app.active_tab == ViewTab::Test {
         if app.bench.running {
-            left.extend(keycap("s/Esc", "Stop"));
-            left.extend(keycap("Tab/1-5", "Views"));
-            left.extend(keycap("w", "Rec"));
-            left.extend(keycap("q", "Quit"));
+            push_cap(None, "s/Esc", "Stop");
+            push_cap(None, "Tab/1-5", "Views");
+            push_cap(Some(ClickAction::ToggleRecord), "w", "Rec");
+            push_cap(Some(ClickAction::Quit), "q", "Quit");
         } else {
-            left.extend(keycap("m", "Mode"));
-            left.extend(keycap("g/Ent", "Run"));
-            left.extend(keycap("c", "Work"));
-            left.extend(keycap("d", "Dur"));
-            left.extend(keycap(
-                "n",
-                if compact_footer { "Pass" } else { "Pass/Cool" },
-            ));
-            left.extend(keycap(
+            push_cap(None, "m/[]", "Mode");
+            push_cap(None, "g/Ent", "Run");
+            push_cap(
+                None,
+                "c",
+                if app.bench.mode == super::bench::TuiTestMode::MemoryStress {
+                    "Thr"
+                } else {
+                    "Work"
+                },
+            );
+            push_cap(None, "d", "Dur");
+            push_cap(None, "n", if compact_footer { "Pass" } else { "Pass/Cool" });
+            push_cap(
+                None,
                 "v",
                 if compact_footer {
                     "Preset"
                 } else {
                     "Preset/StopErr"
                 },
-            ));
-            left.extend(keycap("k", "Keep"));
-            left.extend(keycap("e", if compact_footer { "MD" } else { "Export MD" }));
+            );
+            push_cap(None, "k", "Keep");
+            push_cap(None, "e", if compact_footer { "MD" } else { "Export MD" });
         }
+    } else if app.active_tab == ViewTab::System {
+        push_cap(None, "P", "Persist+Svc");
+        push_cap(None, "E", "Toggle Svc");
+        push_cap(None, "s", "Save TOML");
+        push_cap(None, "R/B/Z/D", "Reset");
+        push_cap(Some(ClickAction::ToggleRecord), "w/W", "Rec/Fmt");
+        push_cap(None, "Tab/1-5", "Views");
+        push_cap(Some(ClickAction::ToggleHelp), "?", "Help");
     } else {
-        left.extend(keycap("q", "Quit"));
-        left.extend(keycap("Tab/1-5", "Views"));
-        left.extend(keycap("t", "Tune"));
-        left.extend(keycap("p", "Pause"));
-        left.extend(keycap("w", "Rec"));
-        left.extend(keycap("r", "Refresh"));
-        left.extend(keycap("+/-", "Int"));
-        left.extend(keycap("?", "Help"));
+        push_cap(Some(ClickAction::Quit), "q", "Quit");
+        push_cap(None, "Tab/1-5", "Views");
+        push_cap(Some(ClickAction::SwitchTab(ViewTab::Cpu)), "t", "CPU");
+        push_cap(Some(ClickAction::SwitchTab(ViewTab::Memory)), "M", "Mem");
+        push_cap(Some(ClickAction::TogglePause), "p", "Pause");
+        push_cap(Some(ClickAction::ToggleRecord), "w", "Rec");
+        push_cap(Some(ClickAction::Refresh), "r", "Refresh");
+        push_cap(Some(ClickAction::ToggleHelp), "?", "Help");
     }
 
     let right_text = if let Some((flash, kind)) = app.active_flash() {
@@ -445,7 +520,7 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ),
             Span::raw(" "),
         ])
-    } else if app.active_tab == ViewTab::Tune {
+    } else if matches!(app.active_tab, ViewTab::Cpu | ViewTab::Memory) {
         let staged_n = app.staged_count();
         if staged_n > 0 {
             Line::from(vec![Span::styled(
@@ -478,7 +553,7 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
                 (30u16, needed.clamp(16, (area.width / 2).clamp(24, 58)))
             }
         }
-    } else if app.active_tab == ViewTab::Tune && app.staged_count() > 0 {
+    } else if matches!(app.active_tab, ViewTab::Cpu | ViewTab::Memory) && app.staged_count() > 0 {
         (30u16, 28)
     } else {
         (30u16, 16)
@@ -487,6 +562,21 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(left_min), Constraint::Length(right_w)])
         .split(area);
+
+    app.hitboxes.borrow_mut().footer_actions = footer_clicks
+        .into_iter()
+        .map(|(fx, fw, act)| {
+            (
+                Rect {
+                    x: cols[0].x.saturating_add(fx),
+                    y: cols[0].y,
+                    width: fw,
+                    height: 1,
+                },
+                act,
+            )
+        })
+        .collect();
 
     frame.render_widget(
         Paragraph::new(Line::from(left)).style(Style::default().bg(palette::BAR_BG)),
@@ -589,11 +679,4 @@ fn draw_metric_sparkline(
         .bar_set(symbols::bar::NINE_LEVELS)
         .style(Style::default().fg(color));
     frame.render_widget(sparkline, chunks[1]);
-}
-
-pub(super) fn kv_row<'a>(k: &'a str, v: String, val_color: Color) -> Row<'a> {
-    Row::new(vec![
-        Cell::from(k).style(Style::default().fg(palette::MUTED)),
-        Cell::from(v).style(Style::default().fg(val_color)),
-    ])
 }

@@ -2,21 +2,12 @@
 
 use super::theme::*;
 use super::widgets::{
-    card_frame, cta_button, grid_header_row, split_or_wrap_row, tinted_pill,
+    card_frame, cta_button, grid_header_row, render_workload_combo, split_or_wrap_row, tinted_pill,
     UNPRIVILEGED_NO_PKEXEC_LABEL,
 };
 use crate::app::ZensmuApp;
 use eframe::egui::{self, RichText, Ui};
-use zensmu_core::bench::{BenchWorkload, CoreBenchStatus};
-
-fn format_bench_workload_label(workload: BenchWorkload) -> &'static str {
-    match workload {
-        BenchWorkload::Mixed => "Mixed",
-        BenchWorkload::Integer => "Integer",
-        BenchWorkload::FloatingPoint => "FP",
-        BenchWorkload::Cache => "Cache",
-    }
-}
+use zensmu_core::bench::CoreBenchStatus;
 
 pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
     let running = app.bench.running;
@@ -60,7 +51,7 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                     }
                 } else if ui
                     .add_enabled(
-                        app.hw.is_some(),
+                        app.hw.is_some() && !app.memtest.running && !app.runner.is_busy(),
                         cta_button("Run Core-Cycler", CTA_EMERALD),
                     )
                     .on_hover_text(
@@ -85,24 +76,7 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
         ui.add_space(8.0);
         ui.add_enabled_ui(!running, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Workload:").small().color(TEXT_MUTED));
-                egui::ComboBox::from_id_salt("co_bench_workload_combo")
-                    .width(96.0)
-                    .selected_text(format_bench_workload_label(app.bench.workload))
-                    .show_ui(ui, |ui| {
-                        for workload in [
-                            BenchWorkload::Mixed,
-                            BenchWorkload::Integer,
-                            BenchWorkload::FloatingPoint,
-                            BenchWorkload::Cache,
-                        ] {
-                            ui.selectable_value(
-                                &mut app.bench.workload,
-                                workload,
-                                format_bench_workload_label(workload),
-                            );
-                        }
-                    });
+                render_workload_combo(ui, "co_bench_workload_combo", 126.0, &mut app.bench.workload);
 
                 ui.label(RichText::new("Per-Core:").small().color(TEXT_MUTED));
                 egui::ComboBox::from_id_salt("co_bench_duration_combo")
@@ -227,7 +201,7 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                 ui.label(
                     RichText::new(format!(
                         "Last Run · {} · {} pass(es) · {:.1}s total · {} core result(s)",
-                        format_bench_workload_label(report.workload),
+                        report.workload.short_label(),
                         report.passes_completed,
                         report.total_duration_secs,
                         report.results.len()

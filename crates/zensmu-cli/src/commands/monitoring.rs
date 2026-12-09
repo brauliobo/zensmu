@@ -142,6 +142,9 @@ pub enum BenchWorkloadArg {
     Fp,
     /// Prime-strided 64-byte cache-line L1/L2 read-modify-write stress
     Cache,
+    /// Large-working-set DRAM / UMC / FCLK stress exceeding L3 cache
+    #[value(name = "memory", aliases = ["mem", "dram"])]
+    Memory,
 }
 
 impl From<BenchWorkloadArg> for BenchWorkload {
@@ -151,6 +154,7 @@ impl From<BenchWorkloadArg> for BenchWorkload {
             BenchWorkloadArg::Integer => BenchWorkload::Integer,
             BenchWorkloadArg::Fp => BenchWorkload::FloatingPoint,
             BenchWorkloadArg::Cache => BenchWorkload::Cache,
+            BenchWorkloadArg::Memory => BenchWorkload::Memory,
         }
     }
 }
@@ -169,7 +173,7 @@ pub struct TestCommand {
     #[arg(short = 'p', long, default_value_t = 1, value_name = "N")]
     pub passes: u32,
 
-    /// Deterministic self-verifying stress workload (mixed, integer, fp, cache)
+    /// Deterministic self-verifying stress workload (mixed, integer, fp, cache, memory)
     #[arg(short = 'w', long, value_enum, default_value_t = BenchWorkloadArg::Mixed)]
     pub workload: BenchWorkloadArg,
 
@@ -214,7 +218,7 @@ pub struct SweepCommand {
     #[arg(short = 'd', long, default_value = "30s", value_name = "DURATION")]
     pub duration: String,
 
-    /// Built-in deterministic all-core stress workload (mixed, integer, fp, cache)
+    /// Built-in deterministic all-core stress workload (mixed, integer, fp, cache, memory)
     #[arg(short = 'w', long, value_enum, default_value_t = BenchWorkloadArg::Mixed)]
     pub workload: BenchWorkloadArg,
 

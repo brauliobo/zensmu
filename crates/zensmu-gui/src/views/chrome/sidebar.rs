@@ -62,35 +62,24 @@ pub fn render_sidebar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     );
                     ui.add_space(6.0);
 
-                    let pbo_subtitle = if app.hw.as_ref().is_some_and(|h| {
-                        h.codename.is_apu() || h.capabilities.set_stapm_limit.is_some()
-                    }) {
-                        "PPT / TDC / EDC / APU DPTC"
-                    } else {
-                        "PPT / TDC / EDC / Fmax"
-                    };
                     let tabs = [
-                        (Tab::Dashboard, "Dashboard", "Live telemetry", "Ctrl+1"),
                         (
-                            Tab::CurveOptimizer,
-                            "Curve Optimizer",
-                            "All-core, per-core & sweep",
-                            "Ctrl+2",
+                            Tab::Monitor,
+                            "Monitor",
+                            "Telemetry, clocks & memory",
+                            "Ctrl+1",
                         ),
+                        (Tab::Cpu, "CPU", "Curve Optimizer, Shaper & PBO", "Ctrl+2"),
+                        (Tab::Memory, "Memory", "Timings, SPD & BIOS/SMN", "Ctrl+3"),
+                        (Tab::Test, "Test", "Core-Cycler & undervolt sweep", "Ctrl+4"),
                         (
-                            Tab::CurveShaper,
-                            "Curve Shaper",
-                            "Zen 5 5×3 matrix",
-                            "Ctrl+3",
-                        ),
-                        (Tab::PboLimits, "PBO Limits", pbo_subtitle, "Ctrl+4"),
-                        (
-                            Tab::ProfilesSafety,
-                            "Profiles & Safety",
-                            "Boot persist, TOML, guards",
+                            Tab::System,
+                            "System",
+                            "Profiles, persistence & safety",
                             "Ctrl+5",
                         ),
                     ];
+                    let _ = app.hw.as_ref();
 
                     for (tab, title, subtitle, shortcut) in tabs {
                         let selected = app.active_tab == tab;

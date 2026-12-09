@@ -1,4 +1,5 @@
-//! Background Core-Cycler (`zensmu test`) and Undervolt Sweep (`zensmu sweep`) runner for `zensmu top`.
+//! Background Core-Cycler (`zensmu test`), Memory Stress (`zensmu memory test`),
+//! and Undervolt Sweep (`zensmu sweep`) runner for `zensmu top`.
 
 use super::app::App;
 use super::types::{ConfirmAction, ConfirmModal, FlashKind};
@@ -13,7 +14,10 @@ use zensmu_core::bench::sweep::{
     self, format_sweep_markdown, SweepConfig, SweepProgress, SweepReport, SweepWorkload,
     DEFAULT_SWEEP_COOLDOWN_SECS, DEFAULT_SWEEP_DURATION_SECS, DEFAULT_SWEEP_INTERVAL_MS,
 };
-use zensmu_core::bench::{run_core_cycler, BenchConfig, BenchProgress, BenchReport, BenchWorkload};
+use zensmu_core::bench::{
+    run_core_cycler, run_memory_stress, BenchConfig, BenchProgress, BenchReport, BenchWorkload,
+    MemoryTestConfig, MemoryTestProgress, MemoryTestReport,
+};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::session;
 use zensmu_core::transport::SmuTransport;
@@ -21,6 +25,7 @@ use zensmu_core::transport::SmuTransport;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TuiTestMode {
     CoreCycler,
+    MemoryStress,
     UndervoltSweep,
 }
 
@@ -28,14 +33,24 @@ impl TuiTestMode {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::CoreCycler => "Core-Cycler",
+            Self::MemoryStress => "Memory Stress",
             Self::UndervoltSweep => "Undervolt Sweep",
         }
     }
 
-    pub(super) fn toggled(self) -> Self {
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::CoreCycler => Self::MemoryStress,
+            Self::MemoryStress => Self::UndervoltSweep,
+            Self::UndervoltSweep => Self::CoreCycler,
+        }
+    }
+
+    pub(super) fn prev(self) -> Self {
         match self {
             Self::CoreCycler => Self::UndervoltSweep,
-            Self::UndervoltSweep => Self::CoreCycler,
+            Self::MemoryStress => Self::CoreCycler,
+            Self::UndervoltSweep => Self::MemoryStress,
         }
     }
 }
@@ -43,6 +58,8 @@ impl TuiTestMode {
 pub(super) enum TuiBenchMsg {
     CoreProgress(BenchProgress),
     CoreFinished(Result<BenchReport, String>),
+    MemProgress(MemoryTestProgress),
+    MemFinished(Result<MemoryTestReport, String>),
     SweepProgress(SweepProgress),
     SweepFinished(Result<SweepReport, String>),
     SweepRecoveryFailed(SweepReport, Arc<session::ConfirmationRollback>),
@@ -57,6 +74,9 @@ pub(super) struct TuiBenchState {
     pub(super) core_duration_secs: u64,
     pub(super) passes: u32,
     pub(super) stop_on_error: bool,
+    // Memory Stress settings
+    pub(super) memtest_duration_secs: u64,
+    pub(super) memtest_threads: Option<usize>,
     // Undervolt Sweep settings
     pub(super) sweep_preset_idx: usize,
     pub(super) sweep_duration_secs: u64,
@@ -65,6 +85,8 @@ pub(super) struct TuiBenchState {
     // Live progress & last reports
     pub(super) core_progress: Option<BenchProgress>,
     pub(super) core_report: Option<BenchReport>,
+    pub(super) memtest_progress: Option<MemoryTestProgress>,
+    pub(super) memtest_report: Option<MemoryTestReport>,
     pub(super) sweep_progress: Option<SweepProgress>,
     pub(super) sweep_report: Option<SweepReport>,
     pub(super) error: Option<String>,
@@ -85,6 +107,8 @@ impl Default for TuiBenchState {
             core_duration_secs: 15,
             passes: 1,
             stop_on_error: true,
+            memtest_duration_secs: 30,
+            memtest_threads: None,
             sweep_preset_idx: 0,
             sweep_duration_secs: DEFAULT_SWEEP_DURATION_SECS,
             sweep_cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
@@ -92,6 +116,8 @@ impl Default for TuiBenchState {
             core_progress: None,
             worker: None,
             core_report: None,
+            memtest_progress: None,
+            memtest_report: None,
             sweep_progress: None,
             sweep_report: None,
             error: None,
@@ -129,6 +155,7 @@ impl TuiBenchState {
     fn finish_run(&mut self, error: Option<String>) {
         self.running = false;
         self.core_progress = None;
+        self.memtest_progress = None;
         self.sweep_progress = None;
         self.rx = None;
         self.error = error;
@@ -193,18 +220,22 @@ impl Drop for TuiBenchState {
     }
 }
 
-fn cycle_workload(current: BenchWorkload) -> BenchWorkload {
-    match current {
-        BenchWorkload::Mixed => BenchWorkload::Integer,
-        BenchWorkload::Integer => BenchWorkload::FloatingPoint,
-        BenchWorkload::FloatingPoint => BenchWorkload::Cache,
-        BenchWorkload::Cache => BenchWorkload::Mixed,
-    }
-}
-
 fn cycle_u64(current: u64, options: &[u64]) -> u64 {
     let idx = options.iter().position(|&v| v == current).unwrap_or(0);
     options[(idx + 1) % options.len()]
+}
+
+fn cycle_mem_threads(current: Option<usize>, hw: &HardwareContext) -> Option<usize> {
+    let logical = hw.topology.logical_cpus.max(1);
+    let physical = hw.topology.physical_cores.max(1);
+    let mut opts = vec![None, Some(1)];
+    for n in [2, 4, 8, physical] {
+        if n > 1 && n < logical && !opts.contains(&Some(n)) {
+            opts.push(Some(n));
+        }
+    }
+    let idx = opts.iter().position(|&o| o == current).unwrap_or(0);
+    opts[(idx + 1) % opts.len()]
 }
 
 impl App {
@@ -226,13 +257,24 @@ impl App {
 
         match code {
             KeyCode::Char('m') | KeyCode::Char('M') => {
-                self.bench.mode = self.bench.mode.toggled();
+                self.bench.mode = self.bench.mode.next();
                 self.set_flash(format!("Test mode: {}", self.bench.mode.label()));
             }
-            KeyCode::Char('c') => {
-                self.bench.workload = cycle_workload(self.bench.workload);
-                self.set_flash(format!("Workload: {}", self.bench.workload));
-            }
+            KeyCode::Char('c') => match self.bench.mode {
+                TuiTestMode::CoreCycler | TuiTestMode::UndervoltSweep => {
+                    self.bench.workload = self.bench.workload.next();
+                    self.set_flash(format!("Workload: {}", self.bench.workload));
+                }
+                TuiTestMode::MemoryStress => {
+                    self.bench.memtest_threads = cycle_mem_threads(self.bench.memtest_threads, hw);
+                    let label = self
+                        .bench
+                        .memtest_threads
+                        .map(|n| format!("{n} thread(s)"))
+                        .unwrap_or_else(|| format!("All ({} logical)", hw.topology.logical_cpus));
+                    self.set_flash(format!("Memory test threads: {label}"));
+                }
+            },
             KeyCode::Char('d') => match self.bench.mode {
                 TuiTestMode::CoreCycler => {
                     self.bench.core_duration_secs =
@@ -240,6 +282,14 @@ impl App {
                     self.set_flash(format!(
                         "Core-Cycler duration: {}s/core",
                         self.bench.core_duration_secs
+                    ));
+                }
+                TuiTestMode::MemoryStress => {
+                    self.bench.memtest_duration_secs =
+                        cycle_u64(self.bench.memtest_duration_secs, &[10, 30, 60, 120, 300]);
+                    self.set_flash(format!(
+                        "Memory test duration: {}s",
+                        self.bench.memtest_duration_secs
                     ));
                 }
                 TuiTestMode::UndervoltSweep => {
@@ -260,6 +310,7 @@ impl App {
                     };
                     self.set_flash(format!("Core-Cycler passes: {}", self.bench.passes));
                 }
+                TuiTestMode::MemoryStress => {}
                 TuiTestMode::UndervoltSweep => {
                     self.bench.sweep_cooldown_secs =
                         cycle_u64(self.bench.sweep_cooldown_secs, &[0, 3, 5, 10]);
@@ -281,6 +332,7 @@ impl App {
                         }
                     ));
                 }
+                TuiTestMode::MemoryStress => {}
                 TuiTestMode::UndervoltSweep => {
                     self.bench.sweep_preset_idx = (self.bench.sweep_preset_idx + 1) % 4;
                     let (name, steps) = self.bench.sweep_preset(hw);
@@ -320,6 +372,7 @@ impl App {
             }
             KeyCode::Char('g') | KeyCode::Enter => match self.bench.mode {
                 TuiTestMode::CoreCycler => self.start_core_cycler(hw),
+                TuiTestMode::MemoryStress => self.start_memory_stress(hw),
                 TuiTestMode::UndervoltSweep => self.open_sweep_confirm_modal(transport, hw),
             },
             _ => {}
@@ -378,6 +431,59 @@ impl App {
             }
             Err(err) => {
                 let msg = format!("Failed to start Core-Cycler thread: {err}");
+                self.bench.error = Some(msg.clone());
+                self.set_flash_kind(msg, FlashKind::Error);
+            }
+        }
+    }
+
+    pub(super) fn start_memory_stress(&mut self, hw: &HardwareContext) {
+        if self.bench.running {
+            return;
+        }
+        let cfg = MemoryTestConfig {
+            duration_secs: self.bench.memtest_duration_secs,
+            threads: self.bench.memtest_threads,
+            sample_interval_ms: 500,
+        };
+        let hw_clone = hw.clone();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop_flag);
+        let (tx, rx) = mpsc::channel();
+
+        let worker_transport = self.worker_transport.clone();
+        let spawned = thread::Builder::new()
+            .name("zensmu-tui-memtest".into())
+            .spawn(move || {
+                let transport = worker_transport.as_ref();
+                let tx_prog = tx.clone();
+                let res = run_memory_stress(transport, &hw_clone, &cfg, &stop_bg, |p| {
+                    let _ = tx_prog.send(TuiBenchMsg::MemProgress(p.clone()));
+                })
+                .map_err(|e| e.to_string());
+                let _ = tx.send(TuiBenchMsg::MemFinished(res));
+            });
+
+        match spawned {
+            Ok(worker) => {
+                self.bench.begin_run(worker, stop_flag, rx);
+                self.bench.memtest_progress = None;
+                self.bench.memtest_report = None;
+                let thr_label = self
+                    .bench
+                    .memtest_threads
+                    .map(|n| format!("{n} threads"))
+                    .unwrap_or_else(|| "all threads".into());
+                self.set_flash_kind(
+                    format!(
+                        "Started unprivileged DRAM stress test ({thr_label}, {}s)",
+                        self.bench.memtest_duration_secs
+                    ),
+                    FlashKind::Info,
+                );
+            }
+            Err(err) => {
+                let msg = format!("Failed to start Memory Stress thread: {err}");
                 self.bench.error = Some(msg.clone());
                 self.set_flash_kind(msg, FlashKind::Error);
             }
@@ -622,6 +728,43 @@ impl App {
                 TuiBenchMsg::CoreFinished(Err(err)) => {
                     self.bench.finish_run(Some(err.clone()));
                     self.set_flash_kind(format!("Core-Cycler error: {err}"), FlashKind::Error);
+                }
+                TuiBenchMsg::MemProgress(p) => {
+                    self.bench.memtest_progress = Some(p);
+                }
+                TuiBenchMsg::MemFinished(Ok(report)) => {
+                    self.bench.finish_run(None);
+                    let (kind, msg) = if report.cancelled {
+                        (
+                            FlashKind::Warn,
+                            format!(
+                                "Memory Stress cancelled ({:.2} GiB verified in {:.1}s)",
+                                report.bytes_verified_gb, report.duration_secs
+                            ),
+                        )
+                    } else if report.passed {
+                        (
+                            FlashKind::Success,
+                            format!(
+                                "Memory Stress PASSED ({:.2} GiB @ {:.2} GB/s)",
+                                report.bytes_verified_gb, report.throughput_gb_s
+                            ),
+                        )
+                    } else {
+                        (
+                            FlashKind::Error,
+                            report
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "Memory Stress FAILED".into()),
+                        )
+                    };
+                    self.bench.memtest_report = Some(report);
+                    self.set_flash_kind(msg, kind);
+                }
+                TuiBenchMsg::MemFinished(Err(err)) => {
+                    self.bench.finish_run(Some(err.clone()));
+                    self.set_flash_kind(format!("Memory Stress error: {err}"), FlashKind::Error);
                 }
                 TuiBenchMsg::SweepProgress(p) => {
                     self.bench.sweep_progress = Some(p);

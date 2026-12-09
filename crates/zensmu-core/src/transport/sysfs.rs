@@ -1,6 +1,9 @@
 use crate::error::{Error, Result, SmuStatus};
 use crate::safety::map_io_err;
-use crate::transport::{DriverSysfsInfo, MailboxResponse, SmuTransport};
+use crate::transport::{
+    AodEvalOutput, AodEvalResult, AodPackageItem, DriverSysfsInfo, MailboxResponse, SmuTransport,
+    SpdEepromBlob,
+};
 use crate::types::{Mailbox, SmuArgs};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -17,9 +20,107 @@ pub const MAX_SAFE_PM_TABLE_SIZE: usize = 4096;
 
 /// Linux x86 `_IOWR(0xb7, 0, struct ryzen_smu_transaction)` (`ryzen_smu >= 0.3.0`).
 const RYZEN_SMU_TRANSACTION_IOCTL: libc::c_ulong = 0xC024_B700;
+/// Linux x86 `_IOWR(0xb7, 1, struct ryzen_smu_aod_eval)` (`ryzen_smu >= 0.4.2`).
+const RYZEN_SMU_AOD_EVAL_IOCTL: libc::c_ulong = 0xD018_B701;
 const TX_KIND_RSMU: u32 = 0;
 const TX_KIND_MP1: u32 = 1;
 const TX_KIND_SMN_READ: u32 = 3;
+const TX_KIND_SMN_WRITE: u32 = 4;
+
+const AOD_DATA_MAX: usize = 4096;
+const AOD_OUT_NONE: u32 = 0;
+const AOD_OUT_INT: u32 = 1;
+const AOD_OUT_BUFFER: u32 = 2;
+const AOD_OUT_PACKAGE: u32 = 3;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct RyzenSmuAodEval {
+    method_id: u32,
+    arg0: u32,
+    arg1: u32,
+    status: u32,
+    out_type: u32,
+    out_len: u32,
+    data: [u8; AOD_DATA_MAX],
+}
+
+impl Default for RyzenSmuAodEval {
+    fn default() -> Self {
+        Self {
+            method_id: 0,
+            arg0: 0,
+            arg1: 0,
+            status: 0,
+            out_type: 0,
+            out_len: 0,
+            data: [0; AOD_DATA_MAX],
+        }
+    }
+}
+
+impl RyzenSmuAodEval {
+    fn submit(&mut self, file: &File) -> std::io::Result<()> {
+        let rc = unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                RYZEN_SMU_AOD_EVAL_IOCTL,
+                self as *mut Self,
+            )
+        };
+        if rc < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn into_result(self) -> AodEvalResult {
+        let len = (self.out_len as usize).min(AOD_DATA_MAX);
+        let raw = &self.data[..len];
+        let output = match self.out_type {
+            AOD_OUT_INT if raw.len() >= 8 => AodEvalOutput::Int(u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ])),
+            AOD_OUT_BUFFER => AodEvalOutput::Buffer(raw.to_vec()),
+            AOD_OUT_PACKAGE => {
+                let mut items = Vec::new();
+                let mut pos = 0usize;
+                while pos + 3 <= raw.len() {
+                    let etype = raw[pos];
+                    let elen = u16::from_le_bytes([raw[pos + 1], raw[pos + 2]]) as usize;
+                    pos += 3;
+                    if pos + elen > raw.len() {
+                        break;
+                    }
+                    let payload = &raw[pos..pos + elen];
+                    pos += elen;
+                    let item = match etype {
+                        1 if payload.len() >= 8 => AodPackageItem::Int(u64::from_le_bytes([
+                            payload[0], payload[1], payload[2], payload[3], payload[4], payload[5],
+                            payload[6], payload[7],
+                        ])),
+                        2 => AodPackageItem::String(
+                            String::from_utf8_lossy(payload)
+                                .trim_end_matches('\0')
+                                .to_string(),
+                        ),
+                        3 => AodPackageItem::Buffer(payload.to_vec()),
+                        _ => AodPackageItem::Unknown,
+                    };
+                    items.push(item);
+                }
+                AodEvalOutput::Package(items)
+            }
+            AOD_OUT_NONE => AodEvalOutput::None,
+            _ => AodEvalOutput::None,
+        };
+        AodEvalResult {
+            status: self.status,
+            output,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -138,6 +239,35 @@ impl SysfsTransport {
 
     pub fn sysfs_dir(&self) -> &Path {
         &self.sysfs_dir
+    }
+
+    fn try_aod_ioctl(&self, req: &mut RyzenSmuAodEval) -> Result<Option<()>> {
+        let Some(ref path) = self.ioctl_path else {
+            return Ok(None);
+        };
+        let file = match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                match OpenOptions::new().read(true).open(path) {
+                    Ok(f) => f,
+                    Err(ro_err) => return Err(map_io_err(path, ro_err)),
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_io_err(path, e)),
+        };
+        match req.submit(&file) {
+            Ok(()) => Ok(Some(())),
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOTTY | libc::ENOENT | libc::ENODEV)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(map_io_err(path, error)),
+        }
     }
 
     /// Execute a single atomic transaction via `/dev/ryzen_smu` (`ryzen_smu >= 0.3.0`).
@@ -494,6 +624,94 @@ impl SmuTransport for SysfsTransport {
         self.read_smn_unlocked(addr)
     }
 
+    fn write_smn(&self, addr: u32, value: u32) -> Result<()> {
+        self.ensure_loaded()?;
+        let mut tx = RyzenSmuTransaction {
+            kind: TX_KIND_SMN_WRITE,
+            selector: addr,
+            status: 0,
+            args: [value, 0, 0, 0, 0, 0],
+        };
+        if self.try_ioctl(&mut tx)?.is_some() {
+            let status = SmuStatus::from_raw(tx.status).unwrap_or(SmuStatus::Failed);
+            if status != SmuStatus::Ok {
+                return Err(Error::Io {
+                    path: DEFAULT_IOCTL_PATH.to_string(),
+                    source: std::io::Error::other(format!(
+                        "SMN write 0x{addr:08X} failed with SMU status {status:?}"
+                    )),
+                });
+            }
+            return Ok(());
+        }
+        let _lock = self.acquire_lock()?;
+        let mut pair = [0u8; 8];
+        pair[..4].copy_from_slice(&addr.to_le_bytes());
+        pair[4..].copy_from_slice(&value.to_le_bytes());
+        self.write_exact("smn", &pair)
+    }
+
+    fn aod_eval(&self, method_id: u32, arg0: u32, arg1: u32) -> Result<Option<AodEvalResult>> {
+        self.ensure_loaded()?;
+        let mut req = RyzenSmuAodEval {
+            method_id,
+            arg0,
+            arg1,
+            ..Default::default()
+        };
+        if self.try_aod_ioctl(&mut req)?.is_some() {
+            Ok(Some(req.into_result()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn read_dmi_table(&self) -> Option<Vec<u8>> {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            fs::read("/sys/firmware/dmi/tables/DMI").ok()
+        } else {
+            None
+        }
+    }
+
+    fn read_spd_eeproms(&self) -> Vec<SpdEepromBlob> {
+        if self.sysfs_dir != Path::new(DEFAULT_SYSFS_PATH) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for driver in ["spd5118", "ee1004"] {
+            let dir = Path::new("/sys/bus/i2c/drivers").join(driver);
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut devs: Vec<(String, PathBuf)> = entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.join("eeprom").exists() {
+                        Some((e.file_name().to_string_lossy().into_owned(), p))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            devs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, path) in devs {
+                let Ok(bytes) = fs::read(path.join("eeprom")) else {
+                    continue;
+                };
+                let temp_c = read_i2c_hwmon_temp_c(&path);
+                out.push(SpdEepromBlob {
+                    device_name: name,
+                    driver: driver.into(),
+                    bytes,
+                    temp_c,
+                });
+            }
+        }
+        out
+    }
+
     fn read_ccd_temps_c(&self) -> std::collections::BTreeMap<u32, f32> {
         if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
             crate::hw::hwmon::read_ccd_temps_c()
@@ -509,6 +727,20 @@ impl SmuTransport for SysfsTransport {
             None
         }
     }
+}
+
+fn read_i2c_hwmon_temp_c(dev_dir: &Path) -> Option<f32> {
+    let hwmon_dir = dev_dir.join("hwmon");
+    let entries = fs::read_dir(hwmon_dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path().join("temp1_input");
+        if let Ok(raw) = fs::read_to_string(p) {
+            if let Ok(millic) = raw.trim().parse::<i32>() {
+                return Some(millic as f32 / 1000.0);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

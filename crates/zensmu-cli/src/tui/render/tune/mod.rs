@@ -6,6 +6,7 @@ mod inspector;
 pub(in crate::tui) use format::format_margin_bounds;
 #[cfg(test)]
 pub(in crate::tui) use format::param_bounds_summary;
+pub(super) use inspector::tune_key_line;
 
 use super::super::app::App;
 use super::super::format::{
@@ -13,7 +14,7 @@ use super::super::format::{
     soc_voltage_color, styled_block, thermal_color,
 };
 use super::super::palette;
-use super::super::types::{FlashKind, TuneRow};
+use super::super::types::{CpuRowTarget, FlashKind, TuneRow, UiHitboxes};
 use format::{
     format_live_param_display, format_staged_cell, format_stock_param_display,
     format_tune_param_label, locate_selected_row_and_scroll,
@@ -316,16 +317,32 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
     // Reserve 1 line for table header
     let visible_rows = inner.height.saturating_sub(1).max(1) as usize;
     let clamped_sel = app.tune_selected.min(param_count.saturating_sub(1));
-    let scroll_top = locate_selected_row_and_scroll(&tune_rows, clamped_sel, visible_rows);
+    let scroll_top = locate_selected_row_and_scroll(
+        &tune_rows,
+        app.tune_selected_section.as_deref(),
+        clamped_sel,
+        visible_rows,
+    );
+
+    {
+        let mut hb = app.hitboxes.borrow_mut();
+        hb.cpu_list_area = inner;
+        hb.cpu_rows.clear();
+    }
 
     let mut table_rows: Vec<Row<'_>> = Vec::with_capacity(visible_rows);
     let mut param_ordinal = 0usize;
+    let mut visual_idx = 0usize;
     for (row_idx, row) in tune_rows.iter().enumerate() {
+        let cur_param_ord = param_ordinal;
         let is_selected = match row {
             TuneRow::Param(_) => {
-                let matched = param_ordinal == clamped_sel;
+                let matched = app.tune_selected_section.is_none() && param_ordinal == clamped_sel;
                 param_ordinal += 1;
                 matched
+            }
+            TuneRow::SectionHeader { section_id, .. } => {
+                app.tune_selected_section.as_deref() == Some(section_id.as_str())
             }
             _ => false,
         };
@@ -333,13 +350,50 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         if row_idx < scroll_top || table_rows.len() >= visible_rows {
             continue;
         }
+        match row {
+            TuneRow::Param(_) => {
+                let mut hb = app.hitboxes.borrow_mut();
+                UiHitboxes::push_row_rect(
+                    &mut hb.cpu_rows,
+                    inner,
+                    visual_idx,
+                    (row_idx, CpuRowTarget::Param(cur_param_ord)),
+                );
+            }
+            TuneRow::SectionHeader { .. } => {
+                let mut hb = app.hitboxes.borrow_mut();
+                UiHitboxes::push_row_rect(
+                    &mut hb.cpu_rows,
+                    inner,
+                    visual_idx,
+                    (row_idx, CpuRowTarget::Section),
+                );
+            }
+            TuneRow::InfoBanner(..) => {}
+        }
+        visual_idx += 1;
 
         match row {
-            TuneRow::SectionHeader(header_text, hint) => {
+            TuneRow::SectionHeader {
+                expanded,
+                title,
+                hint,
+                ..
+            } => {
+                let arrow = if *expanded { "▾" } else { "▸" };
+                let bg = if is_selected {
+                    palette::ROW_HL
+                } else {
+                    palette::BAR_BG
+                };
                 let mut cells = vec![
-                    Cell::from(format!("── {header_text}")).style(
+                    Cell::from(format!("{arrow} {title}")).style(
                         Style::default()
-                            .fg(palette::TEAL)
+                            .fg(if is_selected {
+                                palette::CYAN
+                            } else {
+                                palette::TEAL
+                            })
                             .add_modifier(Modifier::BOLD),
                     ),
                     Cell::from(""),
@@ -348,7 +402,7 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
                     cells.push(Cell::from(""));
                 }
                 cells.push(Cell::from(hint.as_str()).style(Style::default().fg(palette::MUTED)));
-                table_rows.push(Row::new(cells).style(Style::default().bg(palette::BAR_BG)));
+                table_rows.push(Row::new(cells).style(Style::default().bg(bg)));
             }
             TuneRow::InfoBanner(msg, code, detail, color) => {
                 let mut cells = vec![

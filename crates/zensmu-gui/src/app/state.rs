@@ -10,7 +10,9 @@ use std::time::Instant;
 use zensmu_core::bench::sweep::{
     SweepReport, DEFAULT_SWEEP_COOLDOWN_SECS, DEFAULT_SWEEP_DURATION_SECS,
 };
-use zensmu_core::bench::{BenchProgress, BenchReport, BenchWorkload};
+use zensmu_core::bench::{
+    BenchProgress, BenchReport, BenchWorkload, MemoryTestProgress, MemoryTestReport,
+};
 use zensmu_core::config::profile::ProfileDiffEntry;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::recorder::{
@@ -33,16 +35,24 @@ pub const UI_ZOOM_MIN: f32 = 0.85;
 pub const UI_ZOOM_MAX: f32 = 1.60;
 pub const UI_ZOOM_STEP: f32 = 0.10;
 
-/// Main navigation tabs in the left sidebar.
+/// Main flat top-level navigation tabs in the left sidebar (zero sub-pages).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tab {
     #[default]
-    Dashboard,
-    CurveOptimizer,
-    CurveShaper,
-    PboLimits,
-    ProfilesSafety,
+    #[serde(alias = "dashboard")]
+    Monitor,
+    #[serde(
+        alias = "tune",
+        alias = "curve-optimizer",
+        alias = "curve-shaper",
+        alias = "pbo-limits"
+    )]
+    Cpu,
+    Memory,
+    Test,
+    #[serde(alias = "profiles-safety")]
+    System,
 }
 
 /// Timestamped telemetry sample stored in the Dashboard ring buffer.
@@ -313,6 +323,39 @@ impl Default for BenchUiState {
             passes: 1,
             workload: BenchWorkload::Mixed,
             stop_on_error: true,
+            progress: None,
+            last_report: None,
+            error: None,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            rx: None,
+        }
+    }
+}
+
+/// Message sent from the unprivileged Memory Stress background thread to the UI.
+pub enum MemTestUiMsg {
+    Progress(MemoryTestProgress),
+    Finished(Result<MemoryTestReport, String>),
+}
+
+/// Unprivileged L3-bypassing DRAM / UMC / FCLK stability test UI state (`zensmu memory test`).
+pub struct MemTestUiState {
+    pub running: bool,
+    pub duration_secs: u64,
+    pub threads: Option<usize>,
+    pub progress: Option<MemoryTestProgress>,
+    pub last_report: Option<MemoryTestReport>,
+    pub error: Option<String>,
+    pub stop_flag: Arc<AtomicBool>,
+    pub rx: Option<Receiver<MemTestUiMsg>>,
+}
+
+impl Default for MemTestUiState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            duration_secs: 30,
+            threads: None,
             progress: None,
             last_report: None,
             error: None,

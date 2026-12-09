@@ -1,6 +1,7 @@
 //! Editable tuning state for Curve Optimizer, Curve Shaper, PBO, and APU DPTC.
 
 use crate::elevate::CliAction;
+use std::collections::BTreeMap;
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::hw::profiles::CpuCapabilities;
 use zensmu_core::ops::apu::{
@@ -457,4 +458,15 @@ impl ApuEditorState {
             dry_run,
         })
     }
+}
+
+/// Interactive sectioned memory inspection & AOD/SMN editor UI state.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryEditorState {
+    pub filter: String,
+    pub drafts: BTreeMap<String, String>,
+    pub aod_staged: Vec<(String, u32)>,
+    pub smn_staged: Vec<(String, u32)>,
+    pub raw_addr_input: String,
+    pub raw_val_input: String,
 }

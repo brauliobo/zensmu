@@ -1,9 +1,9 @@
 use super::super::app::App;
 use super::super::render::draw_ui;
-use super::super::types::{FlashKind, MailboxState, ViewTab};
+use super::super::types::{CpuRowTarget, FlashKind, MailboxState, ViewTab};
 use super::super::UNPRIV_MAILBOX_NOTE;
 use super::{buffer_text, mock_9700x};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use zensmu_core::recorder::{self, RecordFormat};
@@ -25,11 +25,11 @@ fn renders_all_tabs_and_help_without_tty() {
         let mut terminal = Terminal::new(backend).unwrap();
 
         for tab in [
-            ViewTab::Overview,
-            ViewTab::ClocksVolts,
-            ViewTab::CoShaper,
-            ViewTab::Tune,
-            ViewTab::TestSweep,
+            ViewTab::Monitor,
+            ViewTab::Cpu,
+            ViewTab::Memory,
+            ViewTab::Test,
+            ViewTab::System,
         ] {
             app.active_tab = tab;
             app.show_help = false;
@@ -57,11 +57,11 @@ fn handles_unprivileged_mailbox_gracefully() {
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();
     for tab in [
-        ViewTab::Overview,
-        ViewTab::ClocksVolts,
-        ViewTab::CoShaper,
-        ViewTab::Tune,
-        ViewTab::TestSweep,
+        ViewTab::Monitor,
+        ViewTab::Cpu,
+        ViewTab::Memory,
+        ViewTab::Test,
+        ViewTab::System,
     ] {
         app.active_tab = tab;
         terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
@@ -69,24 +69,115 @@ fn handles_unprivileged_mailbox_gracefully() {
 }
 
 #[test]
-fn keybindings_navigate_pause_interval_help_and_quit() {
+fn keybindings_and_mouse_navigate_pause_interval_help_and_quit() {
     let (transport, hw) = mock_9700x();
     let mut app = App::new(500);
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
-    assert_eq!(app.active_tab, ViewTab::Overview);
+    assert_eq!(app.active_tab, ViewTab::Monitor);
     assert!(!app.handle_key(press(KeyCode::Tab), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::ClocksVolts);
+    assert_eq!(app.active_tab, ViewTab::Cpu);
     assert!(!app.handle_key(press(KeyCode::Char('3')), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::CoShaper);
+    assert_eq!(app.active_tab, ViewTab::Memory);
+    assert!(!app.handle_key(press(KeyCode::Char('4')), &transport, &hw));
+    assert_eq!(app.active_tab, ViewTab::Test);
+    assert!(!app.handle_key(press(KeyCode::Char('5')), &transport, &hw));
+    assert_eq!(app.active_tab, ViewTab::System);
     assert!(!app.handle_key(press(KeyCode::BackTab), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::ClocksVolts);
+    assert_eq!(app.active_tab, ViewTab::Test);
     assert!(!app.handle_key(press(KeyCode::Char('1')), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::Overview);
+    assert_eq!(app.active_tab, ViewTab::Monitor);
     assert!(!app.handle_key(press(KeyCode::Char('t')), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::Tune);
+    assert_eq!(app.active_tab, ViewTab::Cpu);
+    assert!(!app.handle_key(press(KeyCode::Char('M')), &transport, &hw));
+    assert_eq!(app.active_tab, ViewTab::Memory);
+
+    // Draw once and verify mouse clicks switch tabs & scroll CPU/Memory lists
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let click_tab = |app: &mut App, target: Option<ViewTab>| {
+        let rect = app
+            .hitboxes
+            .borrow()
+            .tabs
+            .iter()
+            .find(|(_, t)| *t == target)
+            .map(|(r, _)| *r)
+            .expect("tab hitbox missing");
+        let me = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(!app.handle_mouse(me, &transport, &hw));
+    };
+    click_tab(&mut app, Some(ViewTab::Cpu));
+    assert_eq!(app.active_tab, ViewTab::Cpu);
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let target_row = app
+        .hitboxes
+        .borrow()
+        .cpu_rows
+        .iter()
+        .find(|(_, (_, t))| matches!(t, CpuRowTarget::Param(_)))
+        .copied();
+    if let Some((row_rect, (_, CpuRowTarget::Param(param_idx)))) = target_row {
+        assert!(!app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: row_rect.x + 1,
+                row: row_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &transport,
+            &hw
+        ));
+        assert_eq!(app.tune_selected, param_idx);
+    }
+    // Arrow keys collapse/expand CPU section headers
+    assert!(!app.handle_key(press(KeyCode::Home), &transport, &hw));
+    assert!(!app.handle_key(press(KeyCode::Up), &transport, &hw));
+    assert_eq!(app.tune_selected_section.as_deref(), Some("cpu:co"));
+    assert!(app.is_section_expanded("cpu:co"));
+    assert!(!app.handle_key(press(KeyCode::Left), &transport, &hw));
+    assert!(!app.is_section_expanded("cpu:co"));
+    assert!(!app.handle_key(press(KeyCode::Right), &transport, &hw));
+    assert!(app.is_section_expanded("cpu:co"));
+
+    click_tab(&mut app, Some(ViewTab::Memory));
+    assert_eq!(app.active_tab, ViewTab::Memory);
+    app.refresh_memory(&transport, &hw);
+    if !app.build_mem_rows().is_empty() {
+        // Test Left/Right arrow collapse/expand on Memory section header (first section on mock is smn_all)
+        assert!(!app.handle_key(press(KeyCode::Home), &transport, &hw));
+        assert!(app.is_section_expanded("mem:smn_all"));
+        assert!(!app.handle_key(press(KeyCode::Left), &transport, &hw));
+        assert!(!app.is_section_expanded("mem:smn_all"));
+        assert!(!app.handle_key(press(KeyCode::Right), &transport, &hw));
+        assert!(app.is_section_expanded("mem:smn_all"));
+
+        let start = app.mem_selected;
+        assert!(!app.handle_key(press(KeyCode::PageDown), &transport, &hw));
+        assert!(
+            app.mem_selected > start,
+            "PageDown must scroll memory list down"
+        );
+        let after_pgdn = app.mem_selected;
+        assert!(!app.handle_key(press(KeyCode::PageUp), &transport, &hw));
+        assert!(
+            app.mem_selected < after_pgdn,
+            "PageUp must scroll memory list up"
+        );
+        assert!(!app.handle_key(press(KeyCode::End), &transport, &hw));
+        assert!(app.mem_selected > start);
+        assert!(!app.handle_key(press(KeyCode::Home), &transport, &hw));
+        assert_eq!(app.mem_selected, start);
+    }
     assert!(!app.handle_key(press(KeyCode::Char('1')), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::Overview);
+    assert_eq!(app.active_tab, ViewTab::Monitor);
 
     assert!(!app.paused);
     assert!(!app.handle_key(press(KeyCode::Char('p')), &transport, &hw));
@@ -163,7 +254,7 @@ fn tui_recording_toggle_writes_and_saves_valid_csv() {
     );
 
     // Press 'w' again (even from another tab!) to stop, flush, and save
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     assert!(!app.handle_key(press(KeyCode::Char('w')), &transport, &hw));
     assert!(app.recorder.is_none());
     assert!(app.record_started.is_none());
@@ -209,9 +300,9 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     app.bench.markdown_export_path_override = Some(md_path.clone());
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
-    // Jump to [5:Test & Sweep]
-    assert!(!app.handle_key(press(KeyCode::Char('5')), &transport, &hw));
-    assert_eq!(app.active_tab, ViewTab::TestSweep);
+    // Jump to [4:Test]
+    assert!(!app.handle_key(press(KeyCode::Char('4')), &transport, &hw));
+    assert_eq!(app.active_tab, ViewTab::Test);
     assert_eq!(app.bench.mode, TuiTestMode::CoreCycler);
 
     // Cycle workload, duration, passes, stop-on-error in Core-Cycler mode
@@ -223,6 +314,14 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     assert_eq!(app.bench.passes, 2);
     assert!(!app.handle_key(press(KeyCode::Char('v')), &transport, &hw));
     assert!(!app.bench.stop_on_error);
+
+    // Switch through Memory Stress mode and verify thread/duration keys + click hitbox + results render
+    assert!(!app.handle_key(press(KeyCode::Char('m')), &transport, &hw));
+    assert_eq!(app.bench.mode, TuiTestMode::MemoryStress);
+    assert!(!app.handle_key(press(KeyCode::Char('c')), &transport, &hw));
+    assert_eq!(app.bench.memtest_threads, Some(1));
+    assert!(!app.handle_key(press(KeyCode::Char('d')), &transport, &hw));
+    assert_eq!(app.bench.memtest_duration_secs, 60);
 
     // Switch to Undervolt Sweep mode and adjust preset/duration/cooldown/keep
     assert!(!app.handle_key(press(KeyCode::Char('m')), &transport, &hw));
@@ -371,6 +470,49 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
     let text = buffer_text(&terminal);
     assert!(text.contains("P1 C0"));
     assert!(text.contains("PASS"));
+
+    // Click Memory Stress mode badge and verify MemoryStress results rendering across narrow/wide
+    let mem_rect = app.hitboxes.borrow().test_mode_memory;
+    assert!(mem_rect.width > 0);
+    assert!(!app.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: mem_rect.x + 1,
+            row: mem_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &transport,
+        &hw
+    ));
+    assert_eq!(app.bench.mode, TuiTestMode::MemoryStress);
+    app.bench.memtest_report = Some(zensmu_core::bench::MemoryTestReport {
+        codename: "granite-ridge".into(),
+        status: CoreBenchStatus::Passed,
+        passed: true,
+        cancelled: false,
+        duration_secs: 30.0,
+        threads: 16,
+        total_buffer_mb: 512,
+        iterations: 120,
+        bytes_verified_gb: 193.2,
+        throughput_gb_s: 6.44,
+        peak_temp_c: Some(67.5),
+        peak_power_w: Some(88.2),
+        mce_delta_corrected: 0,
+        mce_delta_uncorrected: 0,
+        new_mce_lines: Vec::new(),
+        error: None,
+    });
+    for (w, h) in [(60u16, 18u16), (80, 24), (120, 36)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let t = buffer_text(&terminal);
+        assert!(
+            t.contains("Memory Stress Results"),
+            "missing Memory Stress Results at {w}x{h}:\n{t}"
+        );
+        assert!(t.contains("6.44 GB/s"), "missing throughput at {w}x{h}");
+    }
 }
 
 #[test]
@@ -383,6 +525,7 @@ fn tui_responsive_across_ultra_narrow_standard_and_wide_terminals() {
     app.test_allow_writes = true;
     app.poll_telemetry(&transport, &hw);
     app.refresh_mailbox(&transport, &hw);
+    app.refresh_memory(&transport, &hw);
     app.bench.mode = TuiTestMode::UndervoltSweep;
     app.bench.sweep_report = Some(SweepReport {
         cpu_brand: Some("AMD Ryzen 7 9700X".into()),
@@ -418,42 +561,34 @@ fn tui_responsive_across_ultra_narrow_standard_and_wide_terminals() {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
 
         for tab in [
-            ViewTab::Overview,
-            ViewTab::ClocksVolts,
-            ViewTab::CoShaper,
-            ViewTab::Tune,
-            ViewTab::TestSweep,
+            ViewTab::Monitor,
+            ViewTab::Cpu,
+            ViewTab::Memory,
+            ViewTab::Test,
+            ViewTab::System,
         ] {
             app.active_tab = tab;
             app.show_help = false;
             terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
             let text = buffer_text(&terminal);
 
-            // Header must always show Tab 5 without clipping off the right edge.
+            // Header must always show Tab 4 and Tab 5 without clipping off the right edge.
             assert!(
-                text.contains("[5:Tst]")
-                    || text.contains("[5:Test]")
-                    || text.contains("[5:Test & Sweep]"),
+                text.contains("4:Tst") || text.contains("[4:Test]"),
+                "Tab 4 clipped from header at {w}x{h} on {tab:?}:\n{text}"
+            );
+            assert!(
+                text.contains("5:Sys") || text.contains("[5:Sys]") || text.contains("[5:System]"),
                 "Tab 5 clipped from header at {w}x{h} on {tab:?}:\n{text}"
             );
 
             match tab {
-                ViewTab::Overview => {
+                ViewTab::Monitor => {
                     assert!(text.contains("PPT"), "missing PPT gauge at {w}x{h}");
                     assert!(text.contains("Tctl"), "missing Tctl gauge at {w}x{h}");
                     assert!(text.contains("FCLK"), "missing FCLK summary at {w}x{h}");
                 }
-                ViewTab::CoShaper => {
-                    assert!(
-                        text.contains("Rank"),
-                        "CO table Rank column clipped at {w}x{h}:\n{text}"
-                    );
-                    assert!(
-                        text.contains("Fused PPT"),
-                        "Fused PBO table missing at {w}x{h}:\n{text}"
-                    );
-                }
-                ViewTab::TestSweep => {
+                ViewTab::Test => {
                     assert!(
                         text.contains("Post[k]:"),
                         "Sweep controls clipped Post[k] at {w}x{h}:\n{text}"
@@ -461,6 +596,22 @@ fn tui_responsive_across_ultra_narrow_standard_and_wide_terminals() {
                     assert!(
                         text.contains("CE/UE") || text.contains("MCE Delta"),
                         "Sweep results MCE column clipped at {w}x{h}:\n{text}"
+                    );
+                }
+                ViewTab::Memory => {
+                    assert!(
+                        text.contains("Memory Overview"),
+                        "Memory overview header missing at {w}x{h}:\n{text}"
+                    );
+                    assert!(
+                        text.contains("Edit Memory"),
+                        "Memory editor panel missing at {w}x{h}:\n{text}"
+                    );
+                }
+                ViewTab::System => {
+                    assert!(
+                        text.contains("Boot & Resume Persistence"),
+                        "System persistence panel missing at {w}x{h}:\n{text}"
                     );
                 }
                 _ => {}

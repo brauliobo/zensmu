@@ -12,7 +12,7 @@ pub use monitoring::{
     RecordServiceAction, SweepCommand, TelemetryAction, TestCommand,
 };
 pub use system::{DebugAction, DriverAction, PersistAction, PersistCommand, ProfileAction};
-pub use tuning::{ApuAction, CoAction, PboAction, ShaperAction};
+pub use tuning::{ApuAction, CoAction, MemoryAction, PboAction, ShaperAction};
 
 #[cfg(test)]
 pub use monitoring::BenchWorkloadArg;
@@ -156,6 +156,21 @@ pub enum Command {
     Apu {
         #[command(subcommand)]
         action: ApuAction,
+    },
+
+    /// Read SPD profiles, SMBIOS slots, active UMC memory timings, and AOD state (or edit via AOD/SMN)
+    #[command(visible_alias = "mem")]
+    Memory {
+        /// Display every populated UMC channel side by side instead of a unified summary
+        #[arg(long)]
+        all_channels: bool,
+
+        /// Include the full list of BIOS ACPI AOD tunable parameters and bounds
+        #[arg(long)]
+        aod_params: bool,
+
+        #[command(subcommand)]
+        action: Option<MemoryAction>,
     },
 
     /// Read unprivileged live PM table telemetry (one-shot, watch, or raw dump)

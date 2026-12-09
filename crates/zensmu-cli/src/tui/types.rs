@@ -1,9 +1,11 @@
 //! View state, interactive tuning model, confirmation modal, and mailbox load tracking.
 
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 use zensmu_core::bench::sweep::SweepConfig;
 use zensmu_core::error::Error;
 use zensmu_core::ops::apu::ApuSetRequest;
+use zensmu_core::ops::memory::MemorySetRequest;
 use zensmu_core::ops::pbo::PboSetRequest;
 use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::types::{ApuPowerMode, FreqTier, PlannedOp, ShaperTierMargins, TempBand};
@@ -14,32 +16,87 @@ use zensmu_core::types::{ApuPowerMode, FreqTier, PlannedOp, ShaperTierMargins, T
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewTab {
-    Overview,
-    ClocksVolts,
-    CoShaper,
-    Tune,
-    TestSweep,
+    Monitor,
+    Cpu,
+    Memory,
+    Test,
+    System,
 }
 
 impl ViewTab {
     pub(super) fn next(self) -> Self {
         match self {
-            Self::Overview => Self::ClocksVolts,
-            Self::ClocksVolts => Self::CoShaper,
-            Self::CoShaper => Self::Tune,
-            Self::Tune => Self::TestSweep,
-            Self::TestSweep => Self::Overview,
+            Self::Monitor => Self::Cpu,
+            Self::Cpu => Self::Memory,
+            Self::Memory => Self::Test,
+            Self::Test => Self::System,
+            Self::System => Self::Monitor,
         }
     }
 
     pub(super) fn prev(self) -> Self {
         match self {
-            Self::Overview => Self::TestSweep,
-            Self::ClocksVolts => Self::Overview,
-            Self::CoShaper => Self::ClocksVolts,
-            Self::Tune => Self::CoShaper,
-            Self::TestSweep => Self::Tune,
+            Self::Monitor => Self::System,
+            Self::Cpu => Self::Monitor,
+            Self::Memory => Self::Cpu,
+            Self::Test => Self::Memory,
+            Self::System => Self::Test,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClickAction {
+    SwitchTab(ViewTab),
+    ToggleHelp,
+    ApplyOrPreview,
+    UndoStaged,
+    ToggleMemView,
+    TogglePause,
+    ToggleRecord,
+    Refresh,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CpuRowTarget {
+    Param(usize),
+    Section,
+}
+
+/// Per-frame rendered bounding boxes used to route TUI mouse clicks & wheel scrolling.
+#[derive(Debug, Clone, Default)]
+pub(super) struct UiHitboxes {
+    pub(super) tabs: Vec<(Rect, Option<ViewTab>)>,
+    pub(super) cpu_list_area: Rect,
+    pub(super) cpu_rows: Vec<(Rect, (usize, CpuRowTarget))>,
+    pub(super) mem_list_area: Rect,
+    pub(super) mem_rows: Vec<(Rect, usize)>,
+    pub(super) test_mode_core: Rect,
+    pub(super) test_mode_memory: Rect,
+    pub(super) test_mode_sweep: Rect,
+    pub(super) modal_area: Rect,
+    pub(super) modal_confirm_btn: Rect,
+    pub(super) modal_cancel_btn: Rect,
+    pub(super) footer_actions: Vec<(Rect, ClickAction)>,
+}
+
+impl UiHitboxes {
+    pub(super) fn push_row_rect<T>(
+        out: &mut Vec<(Rect, T)>,
+        inner: Rect,
+        visual_row: usize,
+        val: T,
+    ) {
+        out.push((
+            Rect {
+                x: inner.x,
+                y: inner.y.saturating_add(1).saturating_add(visual_row as u16),
+                width: inner.width,
+                height: 1,
+            },
+            val,
+        ));
     }
 }
 
@@ -237,7 +294,12 @@ impl TuneValue {
 
 #[derive(Debug, Clone)]
 pub(super) enum TuneRow {
-    SectionHeader(String, String),
+    SectionHeader {
+        section_id: String,
+        expanded: bool,
+        title: String,
+        hint: String,
+    },
     InfoBanner(String, String, String, Color),
     Param(TuneParam),
 }
@@ -265,6 +327,10 @@ pub(super) enum ConfirmAction {
         config: SweepConfig,
         keep_last_passed: bool,
     },
+    MemorySet {
+        aod: Option<MemorySetRequest>,
+        smn: Option<MemorySetRequest>,
+    },
 }
 
 impl ConfirmAction {
@@ -282,6 +348,7 @@ impl ConfirmAction {
             self,
             Self::ApplyStaged { .. }
                 | Self::RunSweep { .. }
+                | Self::MemorySet { .. }
                 | Self::PersistLiveAndEnable
                 | Self::ToggleBootService { enable: true }
         )

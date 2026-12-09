@@ -3,14 +3,20 @@
 use super::bench::TuiBenchState;
 use super::format::clamp_interval_ms;
 use super::history::TelemetryHistory;
-use super::types::{ConfirmModal, FlashKind, MailboxState, TuneParam, TuneValue, ViewTab};
+use super::types::{
+    ConfirmModal, FlashKind, MailboxState, TuneParam, TuneValue, UiHitboxes, ViewTab,
+};
 use super::{HISTORY_CAPACITY, UNPRIV_MAILBOX_NOTE};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(test)]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::co::{self, CoSnapshot};
+use zensmu_core::ops::memory::{
+    self, umc_editable_fields, AodBounds, MemorySetRequest, MemorySnapshot,
+};
 use zensmu_core::ops::pbo::{self, PboStatus};
 use zensmu_core::ops::pm_table::{self, TelemetrySnapshot};
 use zensmu_core::ops::shaper;
@@ -42,8 +48,9 @@ pub(super) struct App {
     pub(super) status_flash: Option<(String, FlashKind, Instant)>,
     pub(super) last_alert: Option<(String, FlashKind)>,
     pub(super) board_info: SystemBoardInfo,
-    // Interactive Tune state (Tab 4)
+    // Interactive CPU Tune state (Tab 2)
     pub(super) tune_selected: usize,
+    pub(super) tune_selected_section: Option<String>,
     pub(super) staged: HashMap<TuneParam, TuneValue>,
     pub(super) board_caps: BTreeMap<TuneParam, u32>,
     pub(super) allow_extreme: bool,
@@ -62,8 +69,16 @@ pub(super) struct App {
     pub(super) record_format: RecordFormat,
     #[cfg(test)]
     pub(super) record_dir_override: Option<PathBuf>,
-    // Tab 5: Core-Cycler & Undervolt Sweep
+    // Tab 4: Core-Cycler & Undervolt Sweep
     pub(super) bench: TuiBenchState,
+    // Tab 3: Memory Timings, SPD & Sectioned Editor + shared section collapse state
+    pub(super) memory: Option<MemorySnapshot>,
+    pub(super) mem_view_extra: bool,
+    pub(super) collapsed_sections: BTreeSet<String>,
+    pub(super) mem_selected: usize,
+    pub(super) mem_staged: BTreeMap<String, u32>,
+    pub(super) mem_smn_staged: BTreeMap<String, u32>,
+    pub(super) hitboxes: RefCell<UiHitboxes>,
 }
 
 pub(super) fn default_persist_status(paths: &PersistPaths) -> PersistStatus {
@@ -104,7 +119,7 @@ impl App {
         let is_root = crate::doctor::is_effective_root();
         let persist_status = default_persist_status(&persist_paths);
         Self {
-            active_tab: ViewTab::Overview,
+            active_tab: ViewTab::Monitor,
             show_help: false,
             help_scroll: 0,
             paused: false,
@@ -124,6 +139,7 @@ impl App {
             last_alert: None,
             board_info: crate::output::detected_board_info().clone(),
             tune_selected: 0,
+            tune_selected_section: None,
             staged: HashMap::new(),
             board_caps: BTreeMap::new(),
             allow_extreme: false,
@@ -145,6 +161,13 @@ impl App {
             #[cfg(test)]
             record_dir_override: None,
             bench: TuiBenchState::default(),
+            memory: None,
+            mem_view_extra: false,
+            collapsed_sections: ["mem:aod".to_string()].into_iter().collect(),
+            mem_selected: 0,
+            mem_staged: BTreeMap::new(),
+            mem_smn_staged: BTreeMap::new(),
+            hitboxes: RefCell::new(UiHitboxes::default()),
         }
     }
 
@@ -203,7 +226,7 @@ impl App {
     }
 
     pub(super) fn staged_count(&self) -> usize {
-        self.staged.len()
+        self.staged.len() + self.mem_staged.len() + self.mem_smn_staged.len()
     }
 
     pub(super) fn poll_telemetry(&mut self, transport: &dyn SmuTransport, hw: &HardwareContext) {
@@ -336,9 +359,406 @@ impl App {
         self.clamp_tune_selection(hw);
     }
 
+    pub(super) fn refresh_memory(&mut self, transport: &dyn SmuTransport, hw: &HardwareContext) {
+        if let Ok(snap) = memory::read_memory(transport, Some(hw)) {
+            self.memory = Some(snap);
+            self.clamp_mem_selection();
+        }
+    }
+
+    pub(super) fn build_mem_rows(&self) -> Vec<MemEditRow> {
+        let Some(ref snap) = self.memory else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+
+        if let Some(ref aod) = snap.aod {
+            let writable_idxs: Vec<usize> = aod
+                .parameters
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.is_writable().then_some(i))
+                .collect();
+            if !writable_idxs.is_empty() {
+                let sec_id = "mem:aod".to_string();
+                let expanded = self.is_section_expanded(&sec_id);
+                rows.push(MemEditRow::Section {
+                    section_id: sec_id,
+                    expanded,
+                    title: "BIOS Settings (ACPI AOD WMI)".into(),
+                    subtitle: format!(
+                        "{} params · {}",
+                        writable_idxs.len(),
+                        if expanded {
+                            "←/Ent: collapse"
+                        } else {
+                            "→/Ent: expand"
+                        }
+                    ),
+                });
+                if expanded {
+                    for i in writable_idxs {
+                        rows.push(MemEditRow::AodParam(i));
+                    }
+                }
+            }
+        }
+
+        if let Some(ch0) = snap.umc_channels.first() {
+            let fields = umc_editable_fields(ch0.dram_type);
+            let sync_id = "mem:smn_all".to_string();
+            let sync_expanded = self.is_section_expanded(&sync_id);
+            rows.push(MemEditRow::Section {
+                section_id: sync_id,
+                expanded: sync_expanded,
+                title: "All Channels Sync (Direct SMN)".into(),
+                subtitle: format!(
+                    "{} ch · Active P{}{}",
+                    snap.umc_channels.len(),
+                    ch0.pstate,
+                    if sync_expanded { "" } else { " · collapsed" }
+                ),
+            });
+            if sync_expanded {
+                for loc in &fields {
+                    rows.push(MemEditRow::SmnField {
+                        scoped_key: loc.canonical.to_string(),
+                        label: loc.canonical.to_string(),
+                        live: loc.read_from(ch0),
+                        max_val: loc.max_val(),
+                        reg_offset: loc.reg_offset,
+                    });
+                }
+            }
+
+            for ch in &snap.umc_channels {
+                let ch_letter = (b'A' + ch.channel as u8) as char;
+                let ch_id = format!("mem:umc{}", ch.channel);
+                let ch_expanded = self.is_section_expanded(&ch_id);
+                rows.push(MemEditRow::Section {
+                    section_id: ch_id,
+                    expanded: ch_expanded,
+                    title: format!("Ch {ch_letter} (UMC{} SMN)", ch.channel),
+                    subtitle: format!(
+                        "P{} · {} MT/s{}",
+                        ch.pstate,
+                        ch.data_rate_mts,
+                        if ch_expanded { "" } else { " · collapsed" }
+                    ),
+                });
+                if !ch_expanded {
+                    continue;
+                }
+                let ch_fields = umc_editable_fields(ch.dram_type);
+                for loc in &ch_fields {
+                    rows.push(MemEditRow::SmnField {
+                        scoped_key: format!("umc{}:{}", ch.channel, loc.canonical),
+                        label: loc.canonical.to_string(),
+                        live: loc.read_from(ch),
+                        max_val: loc.max_val(),
+                        reg_offset: loc.reg_offset,
+                    });
+                }
+                for cs in &ch.cs_timings {
+                    let rfc_max = if ch.dram_type.is_ddr5_family() {
+                        65535
+                    } else {
+                        2047
+                    };
+                    rows.push(MemEditRow::SmnField {
+                        scoped_key: format!("umc{}:cs{}:tRFC1", ch.channel, cs.cs),
+                        label: format!("DIMM{} R{} (CS{}) tRFC1", cs.dimm, cs.cs, cs.cs),
+                        live: cs.trfc1,
+                        max_val: rfc_max,
+                        reg_offset: 0x50260 + cs.cs * 4,
+                    });
+                    if let Some(v) = cs.trfc2 {
+                        rows.push(MemEditRow::SmnField {
+                            scoped_key: format!("umc{}:cs{}:tRFC2", ch.channel, cs.cs),
+                            label: format!("DIMM{} R{} (CS{}) tRFC2", cs.dimm, cs.cs, cs.cs),
+                            live: v,
+                            max_val: rfc_max,
+                            reg_offset: 0x50260 + cs.cs * 4,
+                        });
+                    }
+                    if let Some(v) = cs.trfcsb_or_4 {
+                        let fname = if ch.dram_type.is_ddr5_family() {
+                            "tRFCsb"
+                        } else {
+                            "tRFC4"
+                        };
+                        rows.push(MemEditRow::SmnField {
+                            scoped_key: format!("umc{}:cs{}:{fname}", ch.channel, cs.cs),
+                            label: format!("DIMM{} R{} (CS{}) {fname}", cs.dimm, cs.cs, cs.cs),
+                            live: v,
+                            max_val: if ch.dram_type.is_ddr5_family() {
+                                2047
+                            } else {
+                                1023
+                            },
+                            reg_offset: if ch.dram_type.is_ddr5_family() {
+                                0x502C0 + cs.cs * 4
+                            } else {
+                                0x50260 + cs.cs * 4
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    pub(super) fn is_section_expanded(&self, section_id: &str) -> bool {
+        !self.collapsed_sections.contains(section_id)
+    }
+
+    pub(super) fn set_section_collapsed(&mut self, section_id: &str, collapsed: bool) {
+        if collapsed {
+            self.collapsed_sections.insert(section_id.to_string());
+        } else {
+            self.collapsed_sections.remove(section_id);
+        }
+        self.clamp_mem_selection();
+    }
+
+    pub(super) fn toggle_mem_section(&mut self, section_id: &str) {
+        if !self.collapsed_sections.remove(section_id) {
+            self.collapsed_sections.insert(section_id.to_string());
+        }
+        self.clamp_mem_selection();
+    }
+
+    fn clamp_mem_selection(&mut self) {
+        let rows = self.build_mem_rows();
+        if rows.is_empty() {
+            self.mem_selected = 0;
+        } else if self.mem_selected >= rows.len() {
+            self.mem_selected = rows.len() - 1;
+        }
+    }
+
+    pub(super) fn move_mem_selection(&mut self, delta: i32) {
+        let rows = self.build_mem_rows();
+        if rows.is_empty() || delta == 0 {
+            return;
+        }
+        let next = (self.mem_selected as isize + delta as isize).clamp(0, (rows.len() - 1) as isize)
+            as usize;
+        self.mem_selected = next;
+    }
+
+    pub(super) fn move_mem_edge(&mut self, to_end: bool) {
+        let rows = self.build_mem_rows();
+        if rows.is_empty() {
+            return;
+        }
+        self.mem_selected = if to_end { rows.len() - 1 } else { 0 };
+    }
+
+    pub(super) fn jump_mem_section(&mut self, forward: bool) {
+        let rows = self.build_mem_rows();
+        let headers: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| matches!(r, MemEditRow::Section { .. }).then_some(i))
+            .collect();
+        if headers.is_empty() {
+            return;
+        }
+        let cur = self.mem_selected;
+        let target_hdr = if forward {
+            headers
+                .iter()
+                .copied()
+                .find(|&h| h > cur)
+                .unwrap_or(headers[0])
+        } else {
+            headers
+                .iter()
+                .copied()
+                .rfind(|&h| h < cur)
+                .unwrap_or(*headers.last().unwrap())
+        };
+        self.mem_selected = target_hdr;
+    }
+
+    pub(super) fn adjust_mem_param(&mut self, steps: i32) {
+        let rows = self.build_mem_rows();
+        let Some(row) = rows.get(self.mem_selected).cloned() else {
+            return;
+        };
+        let Some(ref snap) = self.memory else {
+            return;
+        };
+        match row {
+            MemEditRow::Section { .. } => {}
+            MemEditRow::AodParam(p_idx) => {
+                let Some(param) = snap
+                    .aod
+                    .as_ref()
+                    .and_then(|a| a.parameters.get(p_idx))
+                    .cloned()
+                else {
+                    return;
+                };
+                let cur = self
+                    .mem_staged
+                    .get(&param.name)
+                    .copied()
+                    .unwrap_or(param.current);
+                let next = match &param.bounds {
+                    AodBounds::Range { min, max, step } => {
+                        let s = i64::from((*step).max(1));
+                        let raw = i64::from(cur) + i64::from(steps) * s;
+                        let clamped = raw.clamp(i64::from(*min), i64::from(*max));
+                        let offset = ((clamped - i64::from(*min)) / s) * s;
+                        (i64::from(*min) + offset).clamp(i64::from(*min), i64::from(*max)) as u32
+                    }
+                    AodBounds::Discrete { options } => {
+                        if options.is_empty() {
+                            cur
+                        } else {
+                            let idx = options.iter().position(|&v| v == cur).unwrap_or(0) as i32;
+                            let next_idx =
+                                (idx + steps).clamp(0, (options.len() - 1) as i32) as usize;
+                            options[next_idx]
+                        }
+                    }
+                };
+                if next == param.current {
+                    self.mem_staged.remove(&param.name);
+                } else {
+                    self.mem_staged.insert(param.name, next);
+                }
+            }
+            MemEditRow::SmnField {
+                scoped_key,
+                live,
+                max_val,
+                ..
+            } => {
+                let cur = self
+                    .mem_smn_staged
+                    .get(&scoped_key)
+                    .copied()
+                    .unwrap_or(live);
+                let next = (i64::from(cur) + i64::from(steps)).clamp(0, i64::from(max_val)) as u32;
+                if next == live {
+                    self.mem_smn_staged.remove(&scoped_key);
+                } else {
+                    self.mem_smn_staged.insert(scoped_key, next);
+                }
+            }
+        }
+    }
+
+    pub(super) fn reset_selected_mem_param(&mut self) {
+        let rows = self.build_mem_rows();
+        let Some(row) = rows.get(self.mem_selected).cloned() else {
+            return;
+        };
+        match row {
+            MemEditRow::Section { .. } => {}
+            MemEditRow::AodParam(p_idx) => {
+                if let Some(name) = self
+                    .memory
+                    .as_ref()
+                    .and_then(|m| m.aod.as_ref())
+                    .and_then(|a| a.parameters.get(p_idx))
+                    .map(|p| p.name.clone())
+                {
+                    self.mem_staged.remove(&name);
+                }
+            }
+            MemEditRow::SmnField { scoped_key, .. } => {
+                self.mem_smn_staged.remove(&scoped_key);
+            }
+        }
+    }
+
+    pub(super) fn open_mem_dry_run_modal(&mut self, transport: &dyn SmuTransport) {
+        if self.mem_staged.is_empty() && self.mem_smn_staged.is_empty() {
+            self.set_flash("No staged memory changes (use ←/→ to adjust any item)");
+            return;
+        }
+        let aod_req = (!self.mem_staged.is_empty()).then(|| MemorySetRequest {
+            updates: self
+                .mem_staged
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+            direct_smn: false,
+            ..Default::default()
+        });
+        let smn_req = (!self.mem_smn_staged.is_empty()).then(|| MemorySetRequest {
+            updates: self
+                .mem_smn_staged
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+            direct_smn: true,
+            ..Default::default()
+        });
+
+        let mut ops = Vec::new();
+        if let Some(ref req) = aod_req {
+            match memory::set_memory(transport, req, true) {
+                Ok(plan) => ops.extend(plan.operations),
+                Err(err) => {
+                    self.set_flash_kind(format!("AOD memory plan error: {err}"), FlashKind::Error);
+                    return;
+                }
+            }
+        }
+        if let Some(ref req) = smn_req {
+            match memory::set_memory(transport, req, true) {
+                Ok(plan) => ops.extend(plan.operations),
+                Err(err) => {
+                    self.set_flash_kind(format!("SMN memory plan error: {err}"), FlashKind::Error);
+                    return;
+                }
+            }
+        }
+
+        let subtitle = match (aod_req.is_some(), smn_req.is_some()) {
+            (true, true) => format!("{} mixed AOD WMI + Direct SMN operation(s)", ops.len()),
+            (true, false) => format!("{} ACPI AOD WMI staged operation(s)", ops.len()),
+            _ => format!("{} experimental Direct UMC SMN write(s)", ops.len()),
+        };
+        self.confirm_modal = Some(ConfirmModal::ops_modal(
+            " Preview Memory Changes ",
+            subtitle,
+            super::types::ConfirmAction::MemorySet {
+                aod: aod_req,
+                smn: smn_req,
+            },
+            ops,
+            false,
+        ));
+    }
+
     pub(super) fn has_any_mailbox_data(&self) -> bool {
         self.co_state.as_loaded().is_some()
             || self.shaper_state.as_loaded().is_some()
             || self.pbo_state.as_loaded().is_some()
     }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum MemEditRow {
+    Section {
+        section_id: String,
+        expanded: bool,
+        title: String,
+        subtitle: String,
+    },
+    AodParam(usize),
+    SmnField {
+        scoped_key: String,
+        label: String,
+        live: u32,
+        max_val: u32,
+        reg_offset: u32,
+    },
 }

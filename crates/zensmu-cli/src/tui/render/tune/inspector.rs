@@ -26,17 +26,17 @@ pub(super) fn draw_tune_inspector_pane(
         let alert_h = (estimate_wrapped_lines(msg, inner_w).clamp(1, 5) as u16) + 2;
         let constraints = if area.height >= 26 {
             [
-                Constraint::Length(alert_h),
                 Constraint::Length(10),
                 Constraint::Length(7),
                 Constraint::Min(5),
+                Constraint::Length(alert_h),
             ]
         } else {
             [
-                Constraint::Length(alert_h.min(area.height / 2).max(3)),
                 Constraint::Percentage(36),
-                Constraint::Percentage(32),
-                Constraint::Percentage(32),
+                Constraint::Percentage(26),
+                Constraint::Min(4),
+                Constraint::Length(alert_h.min(area.height / 3).max(3)),
             ]
         };
         let chunks = Layout::default()
@@ -44,10 +44,10 @@ pub(super) fn draw_tune_inspector_pane(
             .constraints(constraints)
             .split(area);
 
-        draw_last_event_card(frame, chunks[0], msg, kind);
-        draw_selected_param_card(frame, chunks[1], app, hw);
-        draw_boot_persistence_card(frame, chunks[2], app);
-        draw_safety_actions_card(frame, chunks[3], app);
+        draw_selected_param_card(frame, chunks[0], app, hw);
+        draw_boot_persistence_card(frame, chunks[1], app);
+        draw_safety_actions_card(frame, chunks[2], app);
+        draw_last_event_card(frame, chunks[3], msg, kind);
         return;
     }
 
@@ -111,6 +111,30 @@ pub(super) fn draw_selected_param_card(
     frame.render_widget(block, area);
 
     let Some(param) = app.selected_tune_param(hw) else {
+        if let Some(ref sec_id) = app.tune_selected_section {
+            let state = if app.is_section_expanded(sec_id) {
+                "Expanded"
+            } else {
+                "Collapsed"
+            };
+            let lines = vec![
+                Line::from(Span::styled(
+                    format!("Section Header ({state})"),
+                    Style::default()
+                        .fg(palette::CYAN)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "← Collapse  ·  → Expand  ·  Enter/Click Toggle",
+                    Style::default().fg(palette::MUTED),
+                )),
+                Line::from(Span::styled(
+                    "↑ / ↓ Move to parameters inside this section",
+                    Style::default().fg(palette::DIM),
+                )),
+            ];
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+        }
         return;
     };
     let label = format_tune_param_label(param, hw);
@@ -155,6 +179,16 @@ pub(super) fn draw_selected_param_card(
         ));
     }
 
+    let rank_note = if let crate::tui::types::TuneParam::CoCore(core_idx) = param {
+        app.pbo_state
+            .as_loaded()
+            .and_then(|p| p.core_perf_scores.iter().find(|(idx, _)| *idx == core_idx))
+            .map(|(_, rank)| format!(" · CPPC #{rank}"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     let mut lines = vec![
         Line::from(Span::styled(
             label,
@@ -164,7 +198,10 @@ pub(super) fn draw_selected_param_card(
         )),
         Line::from(vec![
             Span::styled("Section: ", Style::default().fg(palette::MUTED)),
-            Span::styled(param.section().title(), Style::default().fg(palette::TEAL)),
+            Span::styled(
+                format!("{}{rank_note}", param.section().title()),
+                Style::default().fg(palette::TEAL),
+            ),
         ]),
         Line::from({
             let mut spans = vec![
@@ -415,7 +452,7 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
     );
 }
 
-pub(super) fn tune_key_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
+pub(in crate::tui::render) fn tune_key_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
     Line::from(vec![
         Span::styled(
             format!("{key:<10}"),

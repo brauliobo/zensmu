@@ -1,7 +1,7 @@
 use super::super::format::{
-    adjust_interval_ms, clamp_interval_ms, format_clock_ratio, format_co_bar, format_gauge_readout,
-    format_linux_cpus, format_opt_f32, format_opt_u32, format_signed_margin, gauge_percent,
-    gauge_ratio, ratio_color, thermal_color,
+    adjust_interval_ms, clamp_interval_ms, format_clock_ratio, format_gauge_readout,
+    format_opt_f32, format_opt_u32, format_signed_margin, gauge_percent, gauge_ratio, ratio_color,
+    thermal_color,
 };
 use super::super::history::HistoryBuffer;
 use super::super::palette;
@@ -87,13 +87,4 @@ fn formatting_and_interval_helpers() {
         format_clock_ratio(Some(1500.0), Some(3000.0)),
         Some("1:2 div")
     );
-    assert_eq!(format_linux_cpus(&[0, 8]), "0,8");
-    assert_eq!(format_linux_cpus(&[]), "—");
-
-    let bar_neg = format_co_bar(-25, 50, 4);
-    assert_eq!(bar_neg, "[  ██│    ]");
-    let bar_pos = format_co_bar(50, 50, 4);
-    assert_eq!(bar_pos, "[    │████]");
-    let bar_zero = format_co_bar(0, 50, 4);
-    assert_eq!(bar_zero, "[    │    ]");
 }

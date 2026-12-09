@@ -30,8 +30,8 @@ fn tune_persist_and_service_modal_transitions_and_rendering() {
     app.refresh_mailbox(&transport, &hw);
 
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    app.handle_key(press(KeyCode::Char('4')), &transport, &hw);
-    assert_eq!(app.active_tab, ViewTab::Tune);
+    app.handle_key(press(KeyCode::Char('2')), &transport, &hw);
+    assert_eq!(app.active_tab, ViewTab::Cpu);
 
     // 1. Pressing 'P' while staged changes exist must refuse with warning flash and NOT open modal
     app.handle_key(press(KeyCode::Char('H')), &transport, &hw);
@@ -212,7 +212,7 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
     app.refresh_mailbox(&transport, &hw);
 
     // Verify proactive board/BIOS VRM note is shown on PBO param before any clamp occurs
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     let params = app.tune_params(&hw);
     app.tune_selected = params.iter().position(|p| *p == TuneParam::PboPpt).unwrap();
     {
@@ -234,29 +234,21 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
         );
     }
 
-    // Verify Overview and CO/Shaper tabs show TDP & TjMax
+    // Verify Monitor tab shows TDP & TjMax
     {
         let backend = TestBackend::new(120, 36);
         let mut terminal = Terminal::new(backend).unwrap();
-        app.active_tab = ViewTab::Overview;
+        app.active_tab = ViewTab::Monitor;
         terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
         let over_text = buffer_text(&terminal);
         assert!(
             over_text.contains("105W") && over_text.contains("90°C"),
-            "expected TDP/TjMax in Overview PBO summary:\n{over_text}"
-        );
-
-        app.active_tab = ViewTab::CoShaper;
-        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
-        let co_text = buffer_text(&terminal);
-        assert!(
-            co_text.contains("Fused TDP / TjMax") && co_text.contains("105 W / 90 °C"),
-            "expected Fused TDP / TjMax in CO/Shaper fused PBO table:\n{co_text}"
+            "expected TDP/TjMax in Monitor PBO summary:\n{over_text}"
         );
     }
 
     // Stage PBO PPT=142W (not clamped), TDC=140A (clamped to 100A), EDC=220A (clamped to 120A)
-    app.active_tab = ViewTab::Tune;
+    app.active_tab = ViewTab::Cpu;
     app.allow_extreme = true;
     app.staged.insert(TuneParam::PboPpt, TuneValue::Int(142));
     app.staged.insert(TuneParam::PboTdc, TuneValue::Int(140));

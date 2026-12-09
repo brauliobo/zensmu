@@ -1,0 +1,613 @@
+//! Memory timings, SMBIOS Type 17, SPD/EXPO/XMP, and ACPI AOD operations.
+
+pub mod aod;
+pub mod smbios;
+pub mod spd;
+pub mod umc;
+
+use crate::error::{Error, Result};
+use crate::hw::identity::HardwareContext;
+use crate::ops::pm_table;
+use crate::transport::SmuTransport;
+use crate::types::{Mailbox, PlannedOp};
+use serde::{Deserialize, Serialize};
+
+pub use aod::{AodBounds, AodParameter, AodSnapshot, AodSummary};
+pub use smbios::SmbiosMemorySlot;
+pub use spd::{SpdModuleInfo, SpdTimingProfile};
+pub use umc::{
+    umc_editable_fields, DramType, UmcChannelTimings, UmcCsRefresh, UmcFieldLoc, UmcPstateSummary,
+};
+
+/// Memory clocks & IMC voltages cross-checked from SMU telemetry when readable.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryClocksSnapshot {
+    pub mclk_mhz: Option<f32>,
+    pub uclk_mhz: Option<f32>,
+    pub fclk_mhz: Option<f32>,
+    pub mem_uclk_ratio: Option<String>,
+    pub vddcr_soc_v: Option<f32>,
+    pub vddcr_misc_v: Option<f32>,
+    pub cldo_vddp_v: Option<f32>,
+    pub cldo_vddg_iod_v: Option<f32>,
+    pub cldo_vddg_ccd_v: Option<f32>,
+}
+
+/// Unified snapshot of memory slots (SMBIOS + SPD), active UMC timings, clocks, and AOD state.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemorySnapshot {
+    pub total_installed_gb: u32,
+    pub dram_type: Option<String>,
+    pub clocks: MemoryClocksSnapshot,
+    pub smbios_slots: Vec<SmbiosMemorySlot>,
+    pub spd_modules: Vec<SpdModuleInfo>,
+    pub umc_channels: Vec<UmcChannelTimings>,
+    pub aod: Option<AodSnapshot>,
+    pub aod_summary: AodSummary,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// Request to edit memory timings or voltages via AOD WMI or experimental direct UMC SMN write.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySetRequest {
+    /// Parameter `key=value` assignments resolved against AOD parameters (or UMC SMN fields/raw `0xADDR` with `direct_smn`).
+    pub updates: Vec<(String, u32)>,
+    /// Attempt direct UMC SMN register writes (`RYZEN_SMU_SMN_WRITE`) instead of AOD WMI.
+    pub direct_smn: bool,
+    /// Optional target UMC channel (`0..11`) for `--direct-smn` (default: all populated channels).
+    #[serde(default)]
+    pub channel: Option<u32>,
+    /// Optional target Chip Select (`0..3`) for per-CS refresh registers in `--direct-smn` (default: all populated CS).
+    #[serde(default)]
+    pub cs: Option<u32>,
+    /// Optional target UMC memory P-state (`0..3`) in `--direct-smn` (default: channel's current active P-state).
+    #[serde(default)]
+    pub pstate: Option<u32>,
+}
+
+/// Result summary for a `memory set` invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySetResult {
+    pub operations: Vec<PlannedOp>,
+    pub reboot_recommended: bool,
+    pub notes: Vec<String>,
+}
+
+/// Collect unified memory state: active UMC SMN timings, clocks, SMBIOS slots, SPD EEPROMs, and AOD.
+pub fn read_memory(
+    transport: &dyn SmuTransport,
+    hw: Option<&HardwareContext>,
+) -> Result<MemorySnapshot> {
+    let mut notes = Vec::new();
+
+    let smbios_slots = match transport.read_dmi_table() {
+        Some(raw) => smbios::parse_smbios_type17(&raw),
+        None => {
+            notes.push(
+                "SMBIOS Type 17 DMI table is root-only (run with `sudo zensmu memory` for DIMM slot info)."
+                    .into(),
+            );
+            Vec::new()
+        }
+    };
+
+    let total_installed_mb: u32 = smbios_slots
+        .iter()
+        .filter(|s| s.is_populated())
+        .map(|s| s.size_mb)
+        .sum();
+    let total_installed_gb = total_installed_mb / 1024;
+
+    let umc_channels = match umc::read_umc_channels(transport) {
+        Ok(chs) => chs,
+        Err(err) => {
+            notes.push(format!("UMC SMN timing read unavailable: {err}"));
+            Vec::new()
+        }
+    };
+
+    let aod = match aod::read_aod_snapshot(transport) {
+        Ok(snap) => snap,
+        Err(err) => {
+            notes.push(format!("ACPI AOD WMI read unavailable: {err}"));
+            None
+        }
+    };
+    let aod_summary = aod
+        .as_ref()
+        .map(|a| aod::summarize_aod(&a.parameters))
+        .unwrap_or_default();
+
+    // Decode SPD EEPROMs from Linux sysfs first (`spd5118` / `ee1004`), then fallback to AOD `AM07`.
+    let mut spd_modules = Vec::new();
+    for blob in transport.read_spd_eeproms() {
+        if let Some(decoded) =
+            spd::decode_spd_bytes(&blob.driver, &blob.device_name, &blob.bytes, blob.temp_c)
+        {
+            spd_modules.push(decoded);
+        }
+    }
+    if spd_modules.is_empty() && aod.as_ref().is_some_and(|a| a.available) {
+        for (slot, raw) in aod::read_aod_spd_blobs(transport) {
+            if let Some(decoded) =
+                spd::decode_spd_bytes("AOD AM07", &format!("Slot {slot}"), &raw, None)
+            {
+                spd_modules.push(decoded);
+            }
+        }
+    }
+    if spd_modules.is_empty() {
+        notes.push(
+            "SPD EEPROMs unavailable on SMBus (kernel `spd5118`/`ee1004` not bound to any DIMM; SMBIOS Type 17 & UMC registers still decoded)."
+                .into(),
+        );
+    }
+
+    // PM table clocks & voltages when HW context is present
+    let mut clocks = MemoryClocksSnapshot::default();
+    if let Some(hw) = hw {
+        if let Ok(t) = pm_table::read_telemetry(transport, hw) {
+            clocks.mclk_mhz = t.mclk_mhz;
+            clocks.uclk_mhz = t.uclk_mhz;
+            clocks.fclk_mhz = t.fclk_mhz;
+            clocks.vddcr_soc_v = t.vddcr_soc_v;
+            clocks.vddcr_misc_v = t.vddcr_misc_v;
+            clocks.cldo_vddp_v = t.cldo_vddp_v;
+            clocks.cldo_vddg_iod_v = t.cldo_vddg_iod_v;
+            clocks.cldo_vddg_ccd_v = t.cldo_vddg_ccd_v;
+        }
+    }
+    if clocks.mclk_mhz.is_none() {
+        clocks.mclk_mhz = umc_channels.first().map(|c| c.mclk_mhz);
+    }
+    if clocks.fclk_mhz.is_none() {
+        if let Some(ref a) = aod {
+            if let Some(fclk) = aod::find_aod_param(&a.parameters, "fclk") {
+                if fclk.current > 0 {
+                    clocks.fclk_mhz = Some(fclk.current as f32);
+                }
+            }
+        }
+    }
+    if let (Some(mclk), Some(uclk)) = (clocks.mclk_mhz, clocks.uclk_mhz) {
+        if mclk > 10.0 && uclk > 10.0 {
+            let ratio = mclk / uclk;
+            clocks.mem_uclk_ratio = Some(if (ratio - 1.0).abs() < 0.08 {
+                "1:1".into()
+            } else if (ratio - 2.0).abs() < 0.12 {
+                "2:1".into()
+            } else {
+                format!("{ratio:.2}:1")
+            });
+        }
+    }
+
+    let dram_type = umc_channels
+        .first()
+        .map(|c| c.dram_type.as_str().to_string())
+        .or_else(|| spd_modules.first().map(|s| s.dram_type.clone()))
+        .or_else(|| {
+            smbios_slots
+                .iter()
+                .find(|s| s.is_populated())
+                .map(|s| s.memory_type.clone())
+        });
+
+    Ok(MemorySnapshot {
+        total_installed_gb,
+        dram_type,
+        clocks,
+        smbios_slots,
+        spd_modules,
+        umc_channels,
+        aod,
+        aod_summary,
+        notes,
+    })
+}
+
+/// Plan and apply memory timing/voltage edits via AOD WMI or experimental direct UMC SMN write.
+pub fn set_memory(
+    transport: &dyn SmuTransport,
+    req: &MemorySetRequest,
+    dry_run: bool,
+) -> Result<MemorySetResult> {
+    if req.updates.is_empty() {
+        return Err(Error::InvalidInput(
+            "specify at least one memory parameter to change".into(),
+        ));
+    }
+
+    if req.direct_smn {
+        return set_memory_direct_smn(transport, req, dry_run);
+    }
+    if req.channel.is_some() || req.cs.is_some() || req.pstate.is_some() {
+        return Err(Error::InvalidInput(
+            "--channel, --cs, and --pstate targeting only apply with --direct-smn (ACPI AOD WMI firmware parameters are global)."
+                .into(),
+        ));
+    }
+
+    let aod_snap =
+        aod::read_aod_snapshot(transport)?.ok_or_else(|| Error::UnsupportedCapability {
+            capability: "aod_wmi",
+            codename: "BIOS/driver".into(),
+        })?;
+
+    let mut resolved = Vec::with_capacity(req.updates.len());
+    for (key, val) in &req.updates {
+        let param = aod::find_aod_param(&aod_snap.parameters, key).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "AOD parameter '{key}' is not exposed by this BIOS (run `zensmu memory --json` to list available AOD parameters, or try `--direct-smn` for experimental SMN writes)"
+            ))
+        })?;
+        resolved.push((param, *val));
+    }
+
+    let ops = aod::apply_aod_updates(transport, &aod_snap, &resolved, dry_run)?;
+    let reboot_recommended = !dry_run && ops.iter().any(|op| op.readback_unavailable);
+    let mut notes = Vec::new();
+    if reboot_recommended {
+        notes.push(
+            "AOD WMI SMM command (AM05) succeeded, but ACPI/BIOS table values stayed unchanged; on desktop boards AGESA AOD either stages settings in NVRAM for next reboot/ABL training or firmware ignores live AOD writes."
+                .into(),
+        );
+    }
+
+    Ok(MemorySetResult {
+        operations: ops,
+        reboot_recommended,
+        notes,
+    })
+}
+
+fn parse_scoped_smn_key(mut raw: &str) -> (Option<u32>, Option<u32>, Option<u32>, &str) {
+    let mut ch = None;
+    let mut cs = None;
+    let mut ps = None;
+    while let Some((head, rest)) = raw.split_once(':') {
+        let h = head.trim().to_ascii_lowercase();
+        if let Some(num) = h.strip_prefix("umc") {
+            if let Ok(v) = num.parse::<u32>() {
+                ch = Some(v);
+                raw = rest;
+                continue;
+            }
+        }
+        if let Some(num) = h.strip_prefix("cs") {
+            if let Ok(v) = num.parse::<u32>() {
+                cs = Some(v);
+                raw = rest;
+                continue;
+            }
+        }
+        if let Some(num) = h.strip_prefix('p') {
+            if let Ok(v) = num.parse::<u32>() {
+                ps = Some(v);
+                raw = rest;
+                continue;
+            }
+        }
+        break;
+    }
+    (ch, cs, ps, raw.trim())
+}
+
+fn set_memory_direct_smn(
+    transport: &dyn SmuTransport,
+    req: &MemorySetRequest,
+    dry_run: bool,
+) -> Result<MemorySetResult> {
+    let channels = umc::read_umc_channels(transport)?;
+    let Some(first) = channels.first() else {
+        return Err(Error::UnsupportedCapability {
+            capability: "umc_channels",
+            codename: "host".into(),
+        });
+    };
+    let dram = first.dram_type;
+
+    let mut planned = Vec::new();
+    let mut pending_writes = Vec::new();
+    for (raw_key, val) in &req.updates {
+        let (item_ch, item_cs, item_ps, key) = parse_scoped_smn_key(raw_key);
+        let eff_ch = item_ch.or(req.channel);
+        let eff_cs = item_cs.or(req.cs);
+        let eff_ps = item_ps.or(req.pstate);
+
+        if let Some(cs) = eff_cs {
+            if cs >= 4 {
+                return Err(Error::OutOfBounds {
+                    field: "cs".into(),
+                    value: cs.to_string(),
+                    bounds: "0..=3".into(),
+                });
+            }
+        }
+        if let Some(ps) = eff_ps {
+            if ps >= 4 {
+                return Err(Error::OutOfBounds {
+                    field: "pstate".into(),
+                    value: ps.to_string(),
+                    bounds: "0..=3".into(),
+                });
+            }
+        }
+
+        // Allow raw UMC SMN address writes (0x00050xxx / 0x00150xxx) for full hardware control
+        if let Some(hex) = key.strip_prefix("0x").or_else(|| key.strip_prefix("0X")) {
+            let addr = u32::from_str_radix(hex, 16)
+                .map_err(|_| Error::InvalidInput(format!("invalid raw SMN hex address '{key}'")))?;
+            let reg = addr & 0x000F_FFFF;
+            let ch_idx = addr >> 20;
+            if ch_idx >= umc::MAX_UMC_CHANNELS || !(0x50000..=0x50FFF).contains(&reg) {
+                return Err(Error::OutOfBounds {
+                    field: "raw_umc_smn_addr".into(),
+                    value: format!("0x{addr:08X}"),
+                    bounds: "UMC ch 0..11 offset 0x50000..=0x50FFF".into(),
+                });
+            }
+            let cur_reg = transport.read_smn(addr)?;
+            planned.push(PlannedOp {
+                description: format!("Raw UMC SMN 0x{addr:08X}"),
+                mailbox: Mailbox::Rsmu,
+                opcode: 0x04,
+                args: [addr, *val, 0, 0, 0, 0],
+                current: Some(format!("0x{cur_reg:08X}")),
+                target: format!("0x{val:08X}"),
+                readback_unavailable: false,
+                rollback_target: None,
+            });
+            pending_writes.push((addr, u32::MAX, 0u32, *val, *val));
+            continue;
+        }
+
+        let target_channels: Vec<&UmcChannelTimings> = match eff_ch {
+            Some(target_ch) => {
+                let matched: Vec<_> = channels.iter().filter(|c| c.channel == target_ch).collect();
+                if matched.is_empty() {
+                    return Err(Error::InvalidInput(format!(
+                        "UMC channel {target_ch} is not populated or readable on this host"
+                    )));
+                }
+                matched
+            }
+            None => channels.iter().collect(),
+        };
+
+        let loc = umc::umc_field_loc(key, dram).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "unknown or unsupported UMC SMN timing field '{key}' for {}",
+                dram.as_str()
+            ))
+        })?;
+        let mask = if loc.width >= 32 {
+            u32::MAX
+        } else {
+            ((1u32 << loc.width) - 1) << loc.lo
+        };
+        if *val > loc.max_val() {
+            return Err(Error::OutOfBounds {
+                field: loc.canonical.into(),
+                value: val.to_string(),
+                bounds: format!("0..={}", loc.max_val()),
+            });
+        }
+        for ch in &target_channels {
+            let ps = eff_ps.unwrap_or(ch.pstate);
+            let ps_off = if loc.pstate_mapped && ps > 0 {
+                ps * 0x100
+            } else {
+                0
+            };
+            let cs_targets: Vec<u32> = if loc.per_cs_stride {
+                if let Some(explicit_cs) = eff_cs {
+                    vec![explicit_cs]
+                } else if ch.cs_timings.is_empty() {
+                    vec![0]
+                } else {
+                    ch.cs_timings.iter().map(|c| c.cs).collect()
+                }
+            } else {
+                vec![0]
+            };
+
+            for cs_idx in cs_targets {
+                let cs_off = if loc.per_cs_stride { cs_idx * 4 } else { 0 };
+                let addr = ch.base_addr | (loc.reg_offset + cs_off + ps_off);
+                let cur_reg = transport.read_smn(addr)?;
+                let cur_val = (cur_reg & mask) >> loc.lo;
+                let next_reg = (cur_reg & !mask) | ((*val << loc.lo) & mask);
+                let ch_letter = (b'A' + (ch.channel as u8 % 26)) as char;
+                let scope = if loc.per_cs_stride {
+                    format!(
+                        "Ch {ch_letter} DIMM {} Rank {} (UMC{} CS{cs_idx} P{ps})",
+                        cs_idx / 2,
+                        cs_idx,
+                        ch.channel
+                    )
+                } else if loc.pstate_mapped {
+                    format!("Ch {ch_letter} (UMC{} P{ps})", ch.channel)
+                } else {
+                    format!("Ch {ch_letter} (UMC{})", ch.channel)
+                };
+                planned.push(PlannedOp {
+                    description: format!("{scope} {} (SMN 0x{addr:08X})", loc.canonical),
+                    mailbox: Mailbox::Rsmu,
+                    opcode: 0x04, // TX_KIND_SMN_WRITE marker
+                    args: [addr, next_reg, 0, 0, 0, 0],
+                    current: Some(cur_val.to_string()),
+                    target: val.to_string(),
+                    readback_unavailable: false,
+                    rollback_target: None,
+                });
+                pending_writes.push((addr, mask, loc.lo, *val, next_reg));
+            }
+        }
+    }
+
+    if dry_run {
+        return Ok(MemorySetResult {
+            operations: planned,
+            reboot_recommended: false,
+            notes: vec!["Experimental direct UMC SMN read-modify-write preview.".into()],
+        });
+    }
+
+    let mut locked_count = 0usize;
+    for (i, (addr, mask, lo, expected, next_reg)) in pending_writes.into_iter().enumerate() {
+        transport.write_smn(addr, next_reg)?;
+        let readback_reg = transport.read_smn(addr)?;
+        let observed = (readback_reg & mask) >> lo;
+        if observed != expected {
+            planned[i].readback_unavailable = true;
+            locked_count += 1;
+        }
+    }
+
+    let mut notes = Vec::new();
+    if locked_count > 0 {
+        notes.push(format!(
+            "{locked_count} of {} UMC SMN write(s) did not stick (hardware UMC registers are commonly write-locked by ABL after DRAM training).",
+            planned.len()
+        ));
+    }
+
+    Ok(MemorySetResult {
+        operations: planned,
+        reboot_recommended: false,
+        notes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::SmuStatus;
+    use crate::transport::{
+        AodEvalOutput, AodEvalResult, AodPackageItem, DriverSysfsInfo, MailboxResponse,
+        SpdEepromBlob,
+    };
+    use crate::types::SmuArgs;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    struct FullMockTransport {
+        regs: Mutex<BTreeMap<u32, u32>>,
+        lock_umc_writes: bool,
+    }
+
+    impl SmuTransport for FullMockTransport {
+        fn read_info(&self) -> Result<DriverSysfsInfo> {
+            Ok(DriverSysfsInfo {
+                drv_version: "0.4.2".into(),
+                smu_version: "98.83.0".into(),
+                codename_id: 23,
+                mp1_if_version: 2,
+                has_rsmu: true,
+                has_pm_table: false,
+                pm_table_version: None,
+                pm_table_size: None,
+            })
+        }
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn send_command(
+            &self,
+            _mailbox: Mailbox,
+            _opcode: u32,
+            _args: SmuArgs,
+            _verify_rsp_smn_addr: Option<u32>,
+        ) -> Result<MailboxResponse> {
+            Ok(MailboxResponse {
+                driver_status: SmuStatus::Ok,
+                hw_status: Some(SmuStatus::Ok),
+                args: [0; 6],
+            })
+        }
+        fn read_smn(&self, addr: u32) -> Result<u32> {
+            Ok(self
+                .regs
+                .lock()
+                .unwrap()
+                .get(&addr)
+                .copied()
+                .unwrap_or(u32::MAX))
+        }
+        fn write_smn(&self, addr: u32, value: u32) -> Result<()> {
+            if !self.lock_umc_writes {
+                self.regs.lock().unwrap().insert(addr, value);
+            }
+            Ok(())
+        }
+        fn aod_eval(&self, method_id: u32, arg0: u32, _arg1: u32) -> Result<Option<AodEvalResult>> {
+            match method_id {
+                aod::AOD_METHOD_GET_VER => Ok(Some(AodEvalResult {
+                    status: 0,
+                    output: AodEvalOutput::Int(1),
+                })),
+                aod::AOD_METHOD_OBID => Ok(Some(AodEvalResult {
+                    status: 0,
+                    output: AodEvalOutput::Package(vec![
+                        AodPackageItem::Int(1),
+                        AodPackageItem::Int(0x20002),
+                        AodPackageItem::Int(1),
+                        AodPackageItem::String("Set Tcl".into()),
+                    ]),
+                })),
+                aod::AOD_METHOD_GET_RANGE if arg0 == 0x20002 => Ok(Some(AodEvalResult {
+                    status: 0,
+                    output: AodEvalOutput::Buffer(
+                        [0x20002u32, 36, 22, 62, 2]
+                            .into_iter()
+                            .flat_map(|w| w.to_le_bytes())
+                            .collect(),
+                    ),
+                })),
+                aod::AOD_METHOD_SET_PARAM | aod::AOD_METHOD_CMD_BUFFER => Ok(Some(AodEvalResult {
+                    status: 0,
+                    output: AodEvalOutput::None,
+                })),
+                _ => Ok(None),
+            }
+        }
+        fn read_spd_eeproms(&self) -> Vec<SpdEepromBlob> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn direct_smn_reports_write_locked_umc_registers_honestly() {
+        let mut regs = BTreeMap::new();
+        regs.insert(0x50DF0, 0);
+        regs.insert(0x50000, 1);
+        regs.insert(0x50100, 1);
+        regs.insert(0x50200, 0x0005_07D0);
+        regs.insert(0x50230, 0x00C0_1E61);
+
+        let t = FullMockTransport {
+            regs: Mutex::new(regs),
+            lock_umc_writes: true,
+        };
+
+        let snap = read_memory(&t, None).unwrap();
+        assert_eq!(snap.umc_channels.len(), 1);
+        assert_eq!(snap.umc_channels[0].trefi, 7777);
+
+        let res = set_memory(
+            &t,
+            &MemorySetRequest {
+                updates: vec![("trefi".into(), 65535)],
+                direct_smn: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(res.operations.len(), 1);
+        assert!(res.operations[0].readback_unavailable);
+        assert!(!res.notes.is_empty());
+    }
+}

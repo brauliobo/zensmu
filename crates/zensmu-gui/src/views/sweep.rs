@@ -2,7 +2,8 @@
 
 use super::theme::*;
 use super::widgets::{
-    card_frame, cta_button, grid_header_row, render_extreme_warning, split_or_wrap_row, tinted_pill,
+    card_frame, cta_button, grid_header_row, render_extreme_warning, render_workload_combo,
+    split_or_wrap_row, tinted_pill,
 };
 use crate::app::{ToastLevel, ZensmuApp};
 use crate::elevate::CliAction;
@@ -10,7 +11,6 @@ use eframe::egui::{self, RichText, Ui};
 use zensmu_core::bench::sweep::{
     default_co_steps, format_sweep_markdown, parse_co_steps, SweepStepStatus,
 };
-use zensmu_core::bench::BenchWorkload;
 use zensmu_core::hw::identity::HardwareContext;
 
 pub(super) fn render_undervolt_sweep_card(
@@ -26,7 +26,7 @@ pub(super) fn render_undervolt_sweep_card(
         return;
     }
 
-    let busy = app.runner.is_busy() || app.bench.running;
+    let busy = app.runner.is_busy() || app.bench.running || app.memtest.running;
     let parsed_steps = parse_co_steps(&app.sweep.steps_input);
     let any_below_soft = parsed_steps
         .as_ref()
@@ -147,24 +147,7 @@ pub(super) fn render_undervolt_sweep_card(
                             .hint_text("stress-ng --cpu 0 --timeout 30s"),
                     );
                 } else {
-                    ui.label(RichText::new("Workload:").small().color(TEXT_MUTED));
-                    egui::ComboBox::from_id_salt("co_sweep_workload_combo")
-                        .width(92.0)
-                        .selected_text(app.sweep.workload.short_label())
-                        .show_ui(ui, |ui| {
-                            for workload in [
-                                BenchWorkload::Mixed,
-                                BenchWorkload::Integer,
-                                BenchWorkload::FloatingPoint,
-                                BenchWorkload::Cache,
-                            ] {
-                                ui.selectable_value(
-                                    &mut app.sweep.workload,
-                                    workload,
-                                    workload.short_label(),
-                                );
-                            }
-                        });
+                    render_workload_combo(ui, "co_sweep_workload_combo", 122.0, &mut app.sweep.workload);
 
                     ui.label(RichText::new("Duration:").small().color(TEXT_MUTED));
                     egui::ComboBox::from_id_salt("co_sweep_duration_combo")

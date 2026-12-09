@@ -6,6 +6,24 @@ use std::hint::black_box;
 const CACHE_LINES: usize = 4096;
 const WORDS_PER_LINE: usize = 8;
 pub(super) const CACHE_BUFFER_WORDS: usize = CACHE_LINES * WORDS_PER_LINE;
+/// 128 MiB per-worker buffer (`16M * 8 = 128 MiB`, exceeds even 96 MiB X3D L3 slices).
+const MEMORY_SINGLE_BUFFER_WORDS: usize = 16 * 1024 * 1024;
+/// 32 MiB per-worker buffer for multi-threaded all-core sweeps (`>= 512 MiB` aggregate working set).
+const MEMORY_MULTI_BUFFER_WORDS: usize = 4 * 1024 * 1024;
+
+pub(super) fn buffer_words_for(workload: BenchWorkload, threads: usize) -> usize {
+    match workload {
+        BenchWorkload::Cache | BenchWorkload::Mixed => CACHE_BUFFER_WORDS,
+        BenchWorkload::Memory => {
+            if threads <= 2 {
+                MEMORY_SINGLE_BUFFER_WORDS
+            } else {
+                MEMORY_MULTI_BUFFER_WORDS
+            }
+        }
+        BenchWorkload::Integer | BenchWorkload::FloatingPoint => 0,
+    }
+}
 
 #[inline]
 fn feistel_round(x: u64, key: u64) -> u64 {
@@ -237,6 +255,87 @@ fn run_cache_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64, 
     Ok(black_box(digest))
 }
 
+/// Large-working-set DRAM / IMC / FCLK stress exceeding CPU L3 cache:
+/// prime-strided walking inversions, alternating bit patterns, and LFSR mix across 64B lines.
+fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64, String> {
+    if buf.len() < CACHE_BUFFER_WORDS || !(buf.len() / WORDS_PER_LINE).is_power_of_two() {
+        return Err(format!(
+            "internal memory buffer size invalid: got {} words",
+            buf.len()
+        ));
+    }
+
+    let lines = buf.len() / WORDS_PER_LINE;
+    let line_mask = lines - 1;
+    // Coprime strides against any power-of-2 line count so every DRAM cache line is visited.
+    const WRITE_STRIDE: usize = 19_937;
+    const RMW_STRIDE: usize = 31_991;
+    const VERIFY_STRIDE: usize = 47_779;
+
+    let seed = batch_idx
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(0xBF58_476D_1CE4_E5B9);
+    let bit_flip = match batch_idx & 3 {
+        0 => 0xFFFF_FFFF_FFFF_FFFFu64,
+        1 => 0xAAAA_AAAA_AAAA_AAAAu64,
+        2 => 0x5555_5555_5555_5555u64,
+        _ => 0x0F0F_F0F0_3C3C_C3C3u64,
+    };
+    let xor_mask = seed.rotate_left(17) ^ bit_flip;
+
+    // Pass 1: defeat hardware prefetcher via prime-strided 64-byte line fills
+    for step in 0..lines {
+        let line = step.wrapping_mul(WRITE_STRIDE) & line_mask;
+        let base = line * WORDS_PER_LINE;
+        for w in 0..WORDS_PER_LINE {
+            let idx = base + w;
+            let pat =
+                cache_word_pattern(idx, seed) ^ if (w & 1) == 0 { bit_flip } else { !bit_flip };
+            if let Some(slot) = buf.get_mut(idx) {
+                *slot = pat;
+            }
+        }
+    }
+    black_box(buf.as_mut_ptr());
+
+    // Pass 2: invert + rotate every word via an independent stride
+    for step in 0..lines {
+        let line = step.wrapping_mul(RMW_STRIDE) & line_mask;
+        let base = line * WORDS_PER_LINE;
+        for w in 0..WORDS_PER_LINE {
+            let idx = base + w;
+            if let Some(slot) = buf.get_mut(idx) {
+                *slot = (!*slot).rotate_left(13) ^ xor_mask;
+            }
+        }
+    }
+    black_box(buf.as_ptr());
+
+    // Pass 3: full bit-exact readback verification across entire DRAM buffer
+    let mut digest = 0u64;
+    for step in 0..lines {
+        let line = step.wrapping_mul(VERIFY_STRIDE) & line_mask;
+        let base = line * WORDS_PER_LINE;
+        for w in 0..WORDS_PER_LINE {
+            let idx = base + w;
+            let orig =
+                cache_word_pattern(idx, seed) ^ if (w & 1) == 0 { bit_flip } else { !bit_flip };
+            let expected = (!orig).rotate_left(13) ^ xor_mask;
+            let actual = buf.get(idx).copied().unwrap_or(0);
+            if actual != expected {
+                return Err(format!(
+                    "DRAM memory self-check mismatch on batch {batch_idx} at word {idx}: \
+                     expected {expected:#018x}, got {actual:#018x} (diff {:#018x})",
+                    expected ^ actual
+                ));
+            }
+            digest ^= actual.rotate_left((idx & 63) as u32);
+        }
+    }
+
+    Ok(black_box(digest))
+}
+
 pub(super) fn run_workload_batch(
     workload: BenchWorkload,
     cache_buf: &mut [u64],
@@ -246,6 +345,7 @@ pub(super) fn run_workload_batch(
         BenchWorkload::Integer => run_integer_batch(batch_idx),
         BenchWorkload::FloatingPoint => run_fp_batch(batch_idx),
         BenchWorkload::Cache => run_cache_batch(cache_buf, batch_idx),
+        BenchWorkload::Memory => run_memory_batch(cache_buf, batch_idx),
         BenchWorkload::Mixed => {
             let d_int = run_integer_batch(batch_idx)?;
             let d_fp = run_fp_batch(batch_idx)?;

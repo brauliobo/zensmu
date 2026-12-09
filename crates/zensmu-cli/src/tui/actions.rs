@@ -8,6 +8,7 @@ use zensmu_core::error::Error;
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::apu::{self, ApuSetRequest};
 use zensmu_core::ops::co;
+use zensmu_core::ops::memory;
 use zensmu_core::ops::pbo::{self, PboSetRequest};
 use zensmu_core::ops::shaper;
 use zensmu_core::safety::guard::BootLoopGuard;
@@ -121,7 +122,8 @@ impl App {
             | ConfirmAction::ResetBootBaseline(_)
             | ConfirmAction::ResetCoZero
             | ConfirmAction::ResetStock
-            | ConfirmAction::RunSweep { .. } => {}
+            | ConfirmAction::RunSweep { .. }
+            | ConfirmAction::MemorySet { .. } => {}
         }
     }
 
@@ -283,6 +285,16 @@ impl App {
             }
             ConfirmAction::ResetCoZero => Self::apply_reset_co_zero(transport, hw),
             ConfirmAction::ResetStock => session::reset_to_stock(transport, hw, false),
+            ConfirmAction::MemorySet { aod, smn } => (|| {
+                let mut ops = Vec::new();
+                if let Some(req) = aod {
+                    ops.extend(memory::set_memory(transport, req, false)?.operations);
+                }
+                if let Some(req) = smn {
+                    ops.extend(memory::set_memory(transport, req, false)?.operations);
+                }
+                Ok(ops)
+            })(),
             ConfirmAction::PersistLiveAndEnable
             | ConfirmAction::ToggleBootService { .. }
             | ConfirmAction::ClearBootGuard
@@ -302,8 +314,9 @@ impl App {
             }
         });
 
-        // Always refresh live mailbox + telemetry right after write attempts
+        // Always refresh live mailbox + telemetry + memory right after write attempts
         self.refresh_mailbox(transport, hw);
+        self.refresh_memory(transport, hw);
         self.poll_telemetry(transport, hw);
 
         match exec_res {
@@ -317,24 +330,57 @@ impl App {
                             )
                         });
                     }
+                    ConfirmAction::MemorySet { .. } => {
+                        self.mem_staged.clear();
+                        self.mem_smn_staged.clear();
+                    }
                     _ => {
                         self.staged.clear();
                     }
                 }
-                let mut message = format!("Applied {} SMU operation(s)", ops.len());
                 let missing: Vec<_> = ops
                     .iter()
                     .filter(|op| op.readback_unavailable)
                     .map(|op| op.description.as_str())
                     .collect();
-                let kind = if missing.is_empty() {
+                let (message, kind) = if missing.is_empty() {
                     self.last_alert = None;
-                    FlashKind::Success
+                    (
+                        format!("Applied {} SMU operation(s)", ops.len()),
+                        FlashKind::Success,
+                    )
+                } else if matches!(modal.action, ConfirmAction::MemorySet { .. }) {
+                    let has_aod = ops
+                        .iter()
+                        .any(|op| op.readback_unavailable && op.opcode == 5);
+                    let has_smn = ops
+                        .iter()
+                        .any(|op| op.readback_unavailable && op.opcode == 4);
+                    let msg = match (has_aod, has_smn) {
+                        (true, false) => format!(
+                            "Sent {} BIOS (AOD AM05) op(s) · staged for next reboot (table unchanged)",
+                            ops.len()
+                        ),
+                        (false, true) => {
+                            "UMC SMN write did not stick (registers write-locked by ABL post-POST)"
+                                .into()
+                        }
+                        _ => format!(
+                            "Applied {} op(s) · unchanged live (reboot/ABL lock): {}",
+                            ops.len(),
+                            missing.join(", ")
+                        ),
+                    };
+                    self.last_alert = Some((msg.clone(), FlashKind::Warn));
+                    (msg, FlashKind::Warn)
                 } else {
-                    message.push_str(" · readback unavailable: ");
-                    message.push_str(&missing.join(", "));
-                    self.last_alert = Some((message.clone(), FlashKind::Warn));
-                    FlashKind::Warn
+                    let msg = format!(
+                        "Applied {} SMU operation(s) · readback unavailable: {}",
+                        ops.len(),
+                        missing.join(", ")
+                    );
+                    self.last_alert = Some((msg.clone(), FlashKind::Warn));
+                    (msg, FlashKind::Warn)
                 };
                 self.set_flash_kind(message, kind);
             }

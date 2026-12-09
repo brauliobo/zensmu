@@ -6,10 +6,9 @@ use crate::app::{format_board_summary, ZensmuApp};
 use crate::elevate::CliAction;
 use crate::views::theme::*;
 use crate::views::widgets::{
-    capability_disabled_hint, card_frame, cta_button, flag_pill, format_board_caps_summary,
+    capability_disabled_hint, collapsible_card, cta_button, flag_pill, format_board_caps_summary,
     fused_soft_note, grid_header_row, opt_f32, optional_fused_pill, render_extreme_warning,
-    render_limit_slider_row, render_no_hardware_placeholder, render_tab_header, split_or_wrap_row,
-    LimitSliderRow,
+    render_limit_slider_row, render_no_hardware_placeholder, split_or_wrap_row, LimitSliderRow,
 };
 use apu::render_apu_dptc_card;
 use eframe::egui::{self, RichText, Ui};
@@ -21,14 +20,12 @@ use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
 
 const BOARD_CAP_DISCLAIMER: &str = "Motherboard BIOS/VRM firmware may cap PPT/TDC/EDC unless BIOS PBO Limits are set to Manual/Motherboard.";
 
-/// Tab 4: PBO Power/Thermal Limits, Scalar, Fmax Boost Limit, and Fused Factory Limits.
-pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
-    render_tab_header(
-        ui,
-        "Precision Boost Overdrive (PBO) Limits",
-        "Configure package power, VRM current, thermal ceiling, scalar, and Fmax boost limit.",
-    );
-
+/// Power & Boost section: PBO Power/Thermal Limits, Scalar, Fmax Boost Limit, and APU DPTC.
+pub(in crate::views) fn render_power_boost_section(
+    app: &mut ZensmuApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+) {
     let Some(hw) = app.hw.clone() else {
         render_no_hardware_placeholder(app, ui);
         return;
@@ -51,29 +48,39 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
         Some(format_board_caps_summary(&app.board_caps))
     };
 
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        split_or_wrap_row(
-            ui,
-            "pbo_controls_header",
-            |ui| {
-                ui.label(RichText::new("PBO Controls").strong());
-            },
-            |ui| {
-                if ui
-                    .button("Sync from Live")
-                    .on_hover_text("Reset edited PBO sliders to live telemetry and mailbox values")
-                    .clicked()
-                {
-                    app.pbo_editor.clear_dirty();
-                    if let Some(snap) = app.latest_telemetry.clone() {
-                        app.pbo_editor.sync_from_telemetry(&snap);
+    collapsible_card(
+        ui,
+        "pbo_controls_card",
+        "Precision Boost Overdrive (PBO) Limits",
+        true,
+        |ui| {
+            split_or_wrap_row(
+                ui,
+                "pbo_controls_header",
+                |ui| {
+                    ui.label(
+                        RichText::new("PPT, TDC, EDC, Tctl, Scalar & Fmax")
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
+                },
+                |ui| {
+                    if ui
+                        .button("Sync from Live")
+                        .on_hover_text(
+                            "Reset edited PBO sliders to live telemetry and mailbox values",
+                        )
+                        .clicked()
+                    {
+                        app.pbo_editor.clear_dirty();
+                        if let Some(snap) = app.latest_telemetry.clone() {
+                            app.pbo_editor.sync_from_telemetry(&snap);
+                        }
+                        if let Some(status) = app.pbo_status.clone() {
+                            app.pbo_editor.sync_from_status(&status, true);
+                        }
                     }
-                    if let Some(status) = app.pbo_status.clone() {
-                        app.pbo_editor.sync_from_status(&status, true);
-                    }
-                }
-                if ui
+                    if ui
                     .add_enabled(fused.is_some(), egui::Button::new("Load Stock Defaults"))
                     .on_hover_text(
                         "Populate PBO sliders with the CPU's fused factory defaults and Scalar 1x",
@@ -108,24 +115,24 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                         }
                     }
                 }
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Read PBO Status & Fused Limits"))
-                    .clicked()
-                {
-                    app.dispatch_cli(CliAction::PboGet, ctx);
-                }
-            },
-        );
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Read PBO Status & Fused Limits"))
+                        .clicked()
+                    {
+                        app.dispatch_cli(CliAction::PboGet, ctx);
+                    }
+                },
+            );
 
-        ui.add_space(6.0);
-        let board_notice = match &board_summary {
-            Some(summary) => format!("Board: {summary} — {BOARD_CAP_DISCLAIMER}"),
-            None => BOARD_CAP_DISCLAIMER.into(),
-        };
-        ui.label(RichText::new(board_notice).small().color(TEXT_MUTED));
-        if let Some(ref learned) = learned_caps_summary {
-            ui.add_space(4.0);
-            ui.label(
+            ui.add_space(6.0);
+            let board_notice = match &board_summary {
+                Some(summary) => format!("Board: {summary} — {BOARD_CAP_DISCLAIMER}"),
+                None => BOARD_CAP_DISCLAIMER.into(),
+            };
+            ui.label(RichText::new(board_notice).small().color(TEXT_MUTED));
+            if let Some(ref learned) = learned_caps_summary {
+                ui.add_space(4.0);
+                ui.label(
                 RichText::new(format!(
                     "Detected board/BIOS ceiling(s): {learned} — set BIOS PBO Limits to Manual/Motherboard to raise VRM caps."
                 ))
@@ -133,11 +140,11 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 .strong()
                 .color(ACCENT_AMBER),
             );
-        }
+            }
 
-        ui.add_space(8.0);
+            ui.add_space(8.0);
 
-        egui::ScrollArea::horizontal()
+            egui::ScrollArea::horizontal()
             .id_salt("pbo_controls_scroll")
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -398,22 +405,24 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                     });
             });
 
-        ui.add_space(10.0);
-        let tctl_ceiling = tctl_max_c_for(hw.codename);
-        let extreme_label = format!(
+            ui.add_space(10.0);
+            let tctl_ceiling = tctl_max_c_for(hw.codename);
+            let extreme_label = format!(
             "Allow Extreme PBO values (above conservative soft limits; {tctl_ceiling}°C Tctl ceiling still enforced)"
         );
-        ui.checkbox(&mut app.pbo_editor.allow_extreme, extreme_label);
+            ui.checkbox(&mut app.pbo_editor.allow_extreme, extreme_label);
 
-        if app.pbo_editor.has_any_extreme_for(caps,current_fmax) && !app.pbo_editor.allow_extreme {
-            render_extreme_warning(
+            if app.pbo_editor.has_any_extreme_for(caps, current_fmax)
+                && !app.pbo_editor.allow_extreme
+            {
+                render_extreme_warning(
                 ui,
                 "One or more enabled PBO values exceed conservative soft limits; enable 'Allow Extreme' to override.",
             );
-        }
+            }
 
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
             let can_apply = !busy && app.pbo_editor.has_any_enabled_for(caps);
             if ui
                 .add_enabled(
@@ -450,7 +459,8 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 app.dispatch_cli(CliAction::ResetStock { dry_run: true }, ctx);
             }
         });
-    });
+        },
+    );
 
     if hw.codename.is_apu() || caps.set_stapm_limit.is_some() {
         ui.add_space(12.0);
@@ -459,22 +469,25 @@ pub fn render_pbo_limits(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
 
     if let Some(status) = &app.pbo_status {
         ui.add_space(12.0);
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Platform Flags & Fused Factory Telemetry").strong());
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                flag_pill(ui, "Overclockable", status.flags.overclockable);
-                flag_pill(ui, "EXPO Active", status.flags.expo_active);
-                flag_pill(ui, "LN2 Mode", status.flags.ln2_mode);
-                optional_fused_pill(ui, "Fused TDP", status.fused.tdp_w, "W");
-                optional_fused_pill(ui, "Fused TjMax", status.fused.tjmax_c, "°C");
-                optional_fused_pill(ui, "Fused PPT", status.fused.ppt_w, "W");
-                optional_fused_pill(ui, "Fused Fast", status.fused.fast_w, "W");
-                optional_fused_pill(ui, "Fused Slow", status.fused.slow_w, "W");
-                optional_fused_pill(ui, "Fused SoC TDC", status.fused.soc_tdc_a, "A");
-                optional_fused_pill(ui, "Fused APU Slow", status.fused.apu_slow_w, "W");
-            });
-        });
+        collapsible_card(
+            ui,
+            "pbo_flags_card",
+            "Platform Flags & Fused Factory Telemetry",
+            true,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    flag_pill(ui, "Overclockable", status.flags.overclockable);
+                    flag_pill(ui, "EXPO Active", status.flags.expo_active);
+                    flag_pill(ui, "LN2 Mode", status.flags.ln2_mode);
+                    optional_fused_pill(ui, "Fused TDP", status.fused.tdp_w, "W");
+                    optional_fused_pill(ui, "Fused TjMax", status.fused.tjmax_c, "°C");
+                    optional_fused_pill(ui, "Fused PPT", status.fused.ppt_w, "W");
+                    optional_fused_pill(ui, "Fused Fast", status.fused.fast_w, "W");
+                    optional_fused_pill(ui, "Fused Slow", status.fused.slow_w, "W");
+                    optional_fused_pill(ui, "Fused SoC TDC", status.fused.soc_tdc_a, "A");
+                    optional_fused_pill(ui, "Fused APU Slow", status.fused.apu_slow_w, "W");
+                });
+            },
+        );
     }
 }

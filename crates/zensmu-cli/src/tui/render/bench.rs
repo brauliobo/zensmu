@@ -15,7 +15,7 @@ use zensmu_core::hw::identity::HardwareContext;
 
 pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: &HardwareContext) {
     let has_progress = app.bench.running;
-    let control_lines = build_controls_lines(app, hw);
+    let (control_lines, mode_ranges) = build_controls_lines(app, hw, area.width);
     let inner_w = area.width.saturating_sub(4).max(16) as usize;
     let wrapped_rows: usize = control_lines
         .iter()
@@ -46,7 +46,7 @@ pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: 
         .constraints(constraints)
         .split(area);
 
-    draw_controls_panel(frame, chunks[0], app, control_lines);
+    draw_controls_panel(frame, chunks[0], app, control_lines, mode_ranges);
 
     let results_area = if has_progress {
         draw_progress_bar(frame, chunks[1], app);
@@ -57,25 +57,62 @@ pub(super) fn draw_test_sweep_tab(frame: &mut Frame, area: Rect, app: &App, hw: 
 
     match app.bench.mode {
         TuiTestMode::CoreCycler => draw_core_cycler_results(frame, results_area, app),
+        TuiTestMode::MemoryStress => draw_memory_test_results(frame, results_area, app),
         TuiTestMode::UndervoltSweep => draw_sweep_results(frame, results_area, app),
     }
 }
 
-fn build_controls_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'static>> {
-    let mode_line = Line::from(vec![
-        Span::styled("Mode [m]: ", Style::default().fg(palette::MUTED)),
-        if app.bench.mode == TuiTestMode::CoreCycler {
-            badge_span(" Core-Cycler (unpriv) ", palette::TEAL)
-        } else {
-            Span::styled(" Core-Cycler ", Style::default().fg(palette::DIM))
-        },
-        Span::raw("  "),
-        if app.bench.mode == TuiTestMode::UndervoltSweep {
-            badge_span(" Undervolt Sweep (fail-fast) ", palette::ORANGE)
-        } else {
-            Span::styled(" Undervolt Sweep ", Style::default().fg(palette::DIM))
-        },
-    ]);
+fn build_controls_lines(
+    app: &App,
+    hw: &HardwareContext,
+    total_w: u16,
+) -> (Vec<Line<'static>>, [(u16, u16); 3]) {
+    let compact_mode = total_w < 74;
+    let medium_mode = total_w < 88;
+    let (core_lbl, mem_lbl, sweep_lbl) = if compact_mode {
+        (" Core-Cycler ", " Memory ", " Sweep ")
+    } else if medium_mode {
+        (" Core-Cycler ", " Memory Stress ", " Undervolt Sweep ")
+    } else {
+        (
+            " Core-Cycler (unpriv) ",
+            " Memory Stress (unpriv) ",
+            " Undervolt Sweep (fail-fast) ",
+        )
+    };
+
+    let mut mode_spans = Vec::new();
+    let mut cur_x = 0u16;
+    let mut push_mode = |sp: Span<'static>| -> (u16, u16) {
+        let w = sp.width() as u16;
+        let range = (cur_x, w);
+        cur_x = cur_x.saturating_add(w);
+        mode_spans.push(sp);
+        range
+    };
+
+    push_mode(Span::styled(
+        "Mode [m]: ",
+        Style::default().fg(palette::MUTED),
+    ));
+    let r_core = push_mode(if app.bench.mode == TuiTestMode::CoreCycler {
+        badge_span(core_lbl, palette::TEAL)
+    } else {
+        Span::styled(core_lbl, Style::default().fg(palette::DIM))
+    });
+    push_mode(Span::raw(" "));
+    let r_mem = push_mode(if app.bench.mode == TuiTestMode::MemoryStress {
+        badge_span(mem_lbl, palette::CYAN)
+    } else {
+        Span::styled(mem_lbl, Style::default().fg(palette::DIM))
+    });
+    push_mode(Span::raw(" "));
+    let r_sweep = push_mode(if app.bench.mode == TuiTestMode::UndervoltSweep {
+        badge_span(sweep_lbl, palette::ORANGE)
+    } else {
+        Span::styled(sweep_lbl, Style::default().fg(palette::DIM))
+    });
+    let mode_line = Line::from(mode_spans);
 
     let config_line = match app.bench.mode {
         TuiTestMode::CoreCycler => Line::from(vec![
@@ -106,6 +143,50 @@ fn build_controls_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'static>> {
                 }),
             ),
         ]),
+        TuiTestMode::MemoryStress => {
+            let thr_label = app
+                .bench
+                .memtest_threads
+                .map(|n| format!("{n}"))
+                .unwrap_or_else(|| format!("All ({})", hw.topology.logical_cpus));
+            if compact_mode {
+                Line::from(vec![
+                    Span::styled("Thr [c]: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(
+                        thr_label,
+                        Style::default()
+                            .fg(palette::FG)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("  Dur [d]: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(
+                        format!("{}s", app.bench.memtest_duration_secs),
+                        Style::default().fg(palette::CYAN),
+                    ),
+                    Span::styled("  DRAM/UMC", Style::default().fg(palette::TEAL)),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled("Threads [c]: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(
+                        thr_label,
+                        Style::default()
+                            .fg(palette::FG)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("  Duration [d]: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(
+                        format!("{}s", app.bench.memtest_duration_secs),
+                        Style::default().fg(palette::CYAN),
+                    ),
+                    Span::styled("  Target: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(
+                        "L3-bypass DRAM · UMC · FCLK · MCE/EDAC",
+                        Style::default().fg(palette::TEAL),
+                    ),
+                ])
+            }
+        }
         TuiTestMode::UndervoltSweep => {
             let (preset_name, steps) = app.bench.sweep_preset(hw);
             let step_list = steps
@@ -165,25 +246,45 @@ fn build_controls_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'static>> {
         ))
     } else if app.bench.mode == TuiTestMode::UndervoltSweep && !app.can_write() {
         Line::from(Span::styled(
-            "Relaunch with `sudo zensmu top` for Undervolt Sweep (Core-Cycler works unprivileged).",
+            "Relaunch with `sudo zensmu top` for Undervolt Sweep (Core-Cycler & Memory Stress work unprivileged).",
             Style::default().fg(palette::YELLOW),
+        ))
+    } else if compact_mode {
+        Line::from(Span::styled(
+            "Ent/'g': Run · m/[]: Mode · c: Param · d: Dur",
+            Style::default().fg(palette::DIM),
         ))
     } else {
         Line::from(Span::styled(
-            "Enter / 'g' to run · 'm' switches mode · 'e' exports sweep Markdown",
+            "Enter / 'g' to run · 'm' / [] switches mode · 'e' exports sweep Markdown",
             Style::default().fg(palette::DIM),
         ))
     };
 
-    vec![mode_line, config_line, hint_line]
+    (
+        vec![mode_line, config_line, hint_line],
+        [r_core, r_mem, r_sweep],
+    )
 }
 
-fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, lines: Vec<Line<'static>>) {
+fn draw_controls_panel(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    lines: Vec<Line<'static>>,
+    mode_ranges: [(u16, u16); 3],
+) {
     let (status_label, status_bg) = if app.bench.running {
         (" RUNNING ", palette::CYAN)
     } else {
         match app.bench.mode {
             TuiTestMode::CoreCycler => match app.bench.core_report.as_ref() {
+                Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
+                Some(r) if r.passed => (" PASSED ", palette::GREEN),
+                Some(_) => (" FAILED ", palette::RED),
+                None => (" UNPRIVILEGED ", palette::GREEN),
+            },
+            TuiTestMode::MemoryStress => match app.bench.memtest_report.as_ref() {
                 Some(r) if r.cancelled => (" CANCELLED ", palette::YELLOW),
                 Some(r) if r.passed => (" PASSED ", palette::GREEN),
                 Some(_) => (" FAILED ", palette::RED),
@@ -216,6 +317,23 @@ fn draw_controls_panel(frame: &mut Frame, area: Rect, app: &App, lines: Vec<Line
     let block = styled_block(title, palette::CYAN).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    if inner.height >= 1 && inner.width > 10 {
+        let mk_rect = |(rx, rw): (u16, u16)| {
+            let max_end = inner.x.saturating_add(inner.width);
+            let x = inner.x.saturating_add(rx).min(max_end);
+            Rect {
+                x,
+                y: inner.y,
+                width: rw.min(max_end.saturating_sub(x)),
+                height: 1,
+            }
+        };
+        let mut hb = app.hitboxes.borrow_mut();
+        hb.test_mode_core = mk_rect(mode_ranges[0]);
+        hb.test_mode_memory = mk_rect(mode_ranges[1]);
+        hb.test_mode_sweep = mk_rect(mode_ranges[2]);
+    }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
@@ -256,6 +374,32 @@ fn draw_progress_bar(frame: &mut Frame, area: Rect, app: &App) {
                 )
             } else {
                 ("Initializing Core-Cycler worker…".into(), 0.0)
+            }
+        }
+        TuiTestMode::MemoryStress => {
+            if let Some(ref p) = app.bench.memtest_progress {
+                let frac = (p.elapsed_secs / (p.target_secs.max(1) as f64)).clamp(0.0, 1.0);
+                let temp = p
+                    .latest_temp_c
+                    .map(|c| format!(" · {c:.1}°C"))
+                    .unwrap_or_default();
+                let pwr = p
+                    .latest_power_w
+                    .map(|w| format!(" · {w:.1}W"))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "DRAM Test · {} thr ({} MiB) · {:.2} GiB verified · {:.1}s/{}s{temp}{pwr}",
+                        p.threads,
+                        p.total_buffer_mb,
+                        p.bytes_verified_gb,
+                        p.elapsed_secs,
+                        p.target_secs
+                    ),
+                    frac,
+                )
+            } else {
+                ("Allocating DRAM test buffers…".into(), 0.0)
             }
         }
         TuiTestMode::UndervoltSweep => {
@@ -416,6 +560,180 @@ fn draw_core_cycler_results(frame: &mut Frame, area: Rect, app: &App) {
     };
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_widget(table, inner);
+}
+
+fn draw_memory_test_results(frame: &mut Frame, area: Rect, app: &App) {
+    let block =
+        styled_block(" Memory Stress Results ", palette::BORDER).padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let Some(ref report) = app.bench.memtest_report else {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "No Memory Stress results yet.",
+                    Style::default().fg(palette::MUTED),
+                )),
+                Line::from(Span::styled(
+                    "Press Enter or 'g' to run multi-threaded L3-bypassing DRAM / UMC / FCLK verification (no root needed).",
+                    Style::default().fg(palette::DIM),
+                )),
+            ])
+            .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    };
+
+    let (status_label, status_color) = match report.status {
+        CoreBenchStatus::Passed => ("PASS", palette::GREEN),
+        CoreBenchStatus::FailedMce => ("FAIL (MCE)", palette::RED),
+        CoreBenchStatus::FailedCompute => ("FAIL (COMPUTE)", palette::RED),
+        CoreBenchStatus::Cancelled => ("CANCELLED", palette::YELLOW),
+    };
+    let peak_temp = report
+        .peak_temp_c
+        .map(|c| format!("{c:.1}°C"))
+        .unwrap_or_else(|| "—".into());
+    let peak_power = report
+        .peak_power_w
+        .map(|w| format!("{w:.1} W"))
+        .unwrap_or_else(|| "—".into());
+    let has_mce = report.mce_delta_corrected > 0
+        || report.mce_delta_uncorrected > 0
+        || !report.new_mce_lines.is_empty();
+
+    let mut lines = if inner.width < 66 {
+        vec![
+            Line::from(vec![
+                Span::styled(
+                    status_label,
+                    Style::default()
+                        .fg(status_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(" · {:.2}s · ", report.duration_secs),
+                    Style::default().fg(palette::FG),
+                ),
+                Span::styled(
+                    format!("{} thr ({} MiB)", report.threads, report.total_buffer_mb),
+                    Style::default().fg(palette::CYAN),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{:.2} GiB · {} iter · ",
+                        report.bytes_verified_gb, report.iterations
+                    ),
+                    Style::default().fg(palette::TEAL),
+                ),
+                Span::styled(
+                    format!("{:.2} GB/s", report.throughput_gb_s),
+                    Style::default()
+                        .fg(palette::CYAN)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    format!("Peak {peak_temp}/{peak_power} · "),
+                    Style::default().fg(palette::YELLOW),
+                ),
+                Span::styled(
+                    format!(
+                        "CE+{} UE+{}",
+                        report.mce_delta_corrected, report.mce_delta_uncorrected
+                    ),
+                    Style::default().fg(if has_mce {
+                        palette::RED
+                    } else {
+                        palette::MUTED
+                    }),
+                ),
+            ]),
+        ]
+    } else {
+        vec![
+            Line::from(vec![
+                Span::styled("Status: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    status_label,
+                    Style::default()
+                        .fg(status_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("   Duration: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{:.2}s", report.duration_secs),
+                    Style::default().fg(palette::FG),
+                ),
+                Span::styled("   Workers: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!(
+                        "{} thr ({} MiB DRAM)",
+                        report.threads, report.total_buffer_mb
+                    ),
+                    Style::default().fg(palette::CYAN),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("Verified: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!(
+                        "{:.2} GiB ({} batches)",
+                        report.bytes_verified_gb, report.iterations
+                    ),
+                    Style::default().fg(palette::TEAL),
+                ),
+                Span::styled("   Throughput: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{:.2} GB/s", report.throughput_gb_s),
+                    Style::default()
+                        .fg(palette::CYAN)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("Peak Temp / PPT: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!("{peak_temp} / {peak_power}"),
+                    Style::default().fg(palette::YELLOW),
+                ),
+                Span::styled("   MCE Delta: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    format!(
+                        "CE+{} UE+{}",
+                        report.mce_delta_corrected, report.mce_delta_uncorrected
+                    ),
+                    Style::default().fg(if has_mce {
+                        palette::RED
+                    } else {
+                        palette::MUTED
+                    }),
+                ),
+            ]),
+        ]
+    };
+
+    if let Some(ref err) = report.error {
+        lines.push(Line::from(Span::styled(
+            format!("Error: {err}"),
+            Style::default()
+                .fg(palette::RED)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+    for mce_line in report.new_mce_lines.iter().take(3) {
+        lines.push(Line::from(Span::styled(
+            mce_line.clone(),
+            Style::default().fg(palette::RED),
+        )));
+    }
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {

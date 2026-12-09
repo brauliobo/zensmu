@@ -3,8 +3,8 @@
 use super::action::CliAction;
 use super::parse::{
     parse_clear_guard_output, parse_cli_error, parse_co_snapshot, parse_driver_action_output,
-    parse_pbo_status, parse_persist_action_output, parse_planned_ops, parse_report_payload,
-    parse_shaper_state, parse_status_payload, parse_sweep_report,
+    parse_memory_snapshot, parse_pbo_status, parse_persist_action_output, parse_planned_ops,
+    parse_report_payload, parse_shaper_state, parse_status_payload, parse_sweep_report,
 };
 use super::protocol::{
     build_command_spec, find_zensmu_binary, CliError, CommandSpec, ElevatedResult,
@@ -90,6 +90,18 @@ impl CommandRunner {
                         let _ = tx.send(ElevatedResult::Status(Box::new(payload)));
                         ctx.request_repaint();
                     }
+                }
+            }
+            let mem_args = vec![
+                "memory".to_string(),
+                "get".to_string(),
+                "--json".to_string(),
+            ];
+            let mem_spec = build_command_spec(&zensmu_bin, &mem_args, false, is_root);
+            if let Ok(stdout) = run_command_spec(&mem_spec) {
+                if let Ok(mem) = parse_memory_snapshot(&stdout) {
+                    let _ = tx.send(ElevatedResult::Memory(Box::new(mem)));
+                    ctx.request_repaint();
                 }
             }
         });
@@ -203,6 +215,10 @@ fn execute_action(zensmu_bin: &Path, is_root: bool, action: CliAction) -> Elevat
         },
         CliAction::PboGet => match parse_pbo_status(first) {
             Ok(status) => ElevatedResult::Pbo(status),
+            Err(message) => ElevatedResult::Error { title, message },
+        },
+        CliAction::MemoryGet => match parse_memory_snapshot(first) {
+            Ok(snap) => ElevatedResult::Memory(Box::new(snap)),
             Err(message) => ElevatedResult::Error { title, message },
         },
         CliAction::Report { .. } => match parse_report_payload(first) {

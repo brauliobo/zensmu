@@ -3,11 +3,12 @@
 mod gauges;
 mod recorder;
 
-use crate::app::ZensmuApp;
+use crate::app::{Tab, ZensmuApp};
+use crate::elevate::CliAction;
 use crate::views::theme::*;
 use crate::views::widgets::{
-    card_frame, cta_button, render_tab_header, split_or_wrap_row, tinted_pill, utilization_color,
-    REPORT_ON_GITHUB_LABEL,
+    card_frame, cta_button, flag_pill, grid_header_row, muted_pill, optional_fused_pill,
+    render_tab_header, split_or_wrap_row, tinted_pill, utilization_color, REPORT_ON_GITHUB_LABEL,
 };
 use eframe::egui::{self, Color32, RichText, Ui};
 use egui_plot::PlotPoints;
@@ -15,15 +16,24 @@ use gauges::{
     metric_row, render_apu_limit_row, render_gauge_card, render_rolling_plot_card, RollingPlotSpec,
 };
 use recorder::render_dashboard_recorder_strip;
+use zensmu_core::types::FreqTier;
 
-/// Tab 1: Live Dashboard with rolling plots, limit progress bars, clocks, and voltage rails.
-pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
+/// Tab 1 (`Ctrl+1`): Unified System Monitor (Power/Thermal, Charts, Clocks, Voltages, Memory Info & Active SMU State).
+pub fn render_monitor(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
     render_tab_header(
         ui,
-        "Live SMU Telemetry Dashboard",
-        "Live PM table telemetry · unprivileged polling via ryzen_smu",
+        "System Monitor",
+        "Live PM table telemetry, fabric clocks, voltage rails, memory timings & active SMU state.",
     );
 
+    render_monitor_overview(app, ui);
+    ui.add_space(12.0);
+    render_monitor_memory_card(app, ui, ctx);
+    ui.add_space(12.0);
+    render_monitor_active_smu_card(app, ui, ctx);
+}
+
+fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
     if let Some(err) = app.telemetry_error.clone() {
         let lower = err.to_ascii_lowercase();
         let is_unsupported_pm = app.telemetry_error_suggests_report
@@ -324,16 +334,10 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
                     ui.label(RichText::new("Fabric & Memory Clocks").strong());
                 },
                 |ui| {
-                    if let (Some(uclk), Some(mclk)) =
-                        (snap.and_then(|s| s.uclk_mhz), snap.and_then(|s| s.mclk_mhz))
-                    {
-                        let ratio = if (uclk - mclk).abs() < 25.0 {
-                            "UCLK:MCLK 1:1"
-                        } else if (uclk * 2.0 - mclk).abs() < 50.0 {
-                            "UCLK:MCLK 1:2"
-                        } else {
-                            "Async"
-                        };
+                    if let Some(ratio) = zensmu_core::fmt::format_uclk_mclk_badge(
+                        snap.and_then(|s| s.uclk_mhz),
+                        snap.and_then(|s| s.mclk_mhz),
+                    ) {
                         tinted_pill(ui, ratio, ACCENT_CYAN, PILL_ALPHA_CYAN);
                     }
                 },
@@ -454,4 +458,229 @@ pub fn render_dashboard(app: &mut ZensmuApp, ui: &mut Ui) {
 
     ui.add_space(12.0);
     render_dashboard_recorder_strip(app, ui);
+}
+
+fn render_monitor_memory_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
+    let busy = app.runner.is_busy();
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        split_or_wrap_row(
+            ui,
+            "monitor_mem_hdr",
+            |ui| {
+                ui.label(RichText::new("Memory Subsystem & Timings (UMC / AOD)").strong());
+            },
+            |ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Refresh Memory"))
+                    .clicked()
+                {
+                    app.dispatch_cli(CliAction::MemoryGet, ctx);
+                }
+                if ui.button("Open Memory Tab").clicked() {
+                    app.select_tab(Tab::Memory);
+                }
+            },
+        );
+        ui.add_space(8.0);
+        let Some(mem) = app.memory_snapshot.clone() else {
+            ui.label(
+                RichText::new(
+                    "Click 'Refresh Memory' to load UMC channel timings, voltages & SPD.",
+                )
+                .small()
+                .color(TEXT_MUTED),
+            );
+            return;
+        };
+
+        super::memory::render_memory_summary_pills(ui, &mem, false);
+
+        if !mem.umc_channels.is_empty() {
+            ui.add_space(8.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("monitor_mem_umc_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("monitor_mem_umc_grid")
+                        .num_columns(6)
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            grid_header_row(
+                                ui,
+                                &[
+                                    "Channel",
+                                    "MT/s (P-State)",
+                                    "Primary (CL-RCDRD-RCDWR-RP-RAS-RC)",
+                                    "tREFI",
+                                    "tRFC1 / tRFC2 / tRFCsb",
+                                    "Turns (WRRD / RDWR)",
+                                ],
+                            );
+                            for ch in &mem.umc_channels {
+                                let ch_letter = (b'A' + ch.channel as u8) as char;
+                                ui.label(
+                                    RichText::new(format!("Ch {ch_letter} (UMC{})", ch.channel))
+                                        .monospace()
+                                        .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} MT/s (P{})",
+                                        ch.data_rate_mts, ch.pstate
+                                    ))
+                                    .monospace()
+                                    .color(ACCENT_EMERALD),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}-{}-{}-{}-{}-{}",
+                                        ch.tcl, ch.trcd_rd, ch.trcd_wr, ch.trp, ch.tras, ch.trc
+                                    ))
+                                    .monospace()
+                                    .color(ACCENT_CYAN),
+                                );
+                                ui.label(
+                                    RichText::new(match ch.trefi_ns {
+                                        Some(ns) => format!("{} ({ns} ns)", ch.trefi),
+                                        None => ch.trefi.to_string(),
+                                    })
+                                    .monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {} / {}",
+                                        ch.trfc1,
+                                        ch.trfc2
+                                            .map(|v| v.to_string())
+                                            .unwrap_or_else(|| "—".into()),
+                                        ch.trfcsb_or_4
+                                            .map(|v| v.to_string())
+                                            .unwrap_or_else(|| "—".into())
+                                    ))
+                                    .monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{} / {}", ch.twrrd, ch.trdwr))
+                                        .monospace(),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+    });
+}
+
+fn render_monitor_active_smu_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
+    let busy = app.runner.is_busy();
+    let has_hw = app.hw.is_some();
+
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        split_or_wrap_row(
+            ui,
+            "monitor_active_co_hdr",
+            |ui| {
+                ui.label(RichText::new("Active Curve Optimizer, Shaper & Fused PBO").strong());
+            },
+            |ui| {
+                if ui
+                    .add_enabled(has_hw && !busy, egui::Button::new("Refresh SMU State"))
+                    .clicked()
+                {
+                    app.dispatch_cli(CliAction::Status, ctx);
+                }
+                if ui.button("Open CPU Tab").clicked() {
+                    app.select_tab(Tab::Cpu);
+                }
+            },
+        );
+        ui.add_space(8.0);
+
+        if let Some(co) = &app.co_snapshot {
+            ui.horizontal_wrapped(|ui| {
+                for c in &co.cores {
+                    if c.margin == 0 {
+                        muted_pill(ui, &format!("Core {}: 0", c.core_index));
+                    } else {
+                        let color = if c.margin < 0 {
+                            ACCENT_CYAN
+                        } else {
+                            ACCENT_CRIMSON
+                        };
+                        tinted_pill(
+                            ui,
+                            &format!("Core {}: {:+}", c.core_index, c.margin),
+                            color,
+                            PILL_ALPHA_CYAN,
+                        );
+                    }
+                }
+                if let Some(igpu) = co.igpu {
+                    tinted_pill(
+                        ui,
+                        &format!("iGPU: {igpu:+}"),
+                        ACCENT_EMERALD,
+                        PILL_ALPHA_EMERALD,
+                    );
+                }
+            });
+        } else {
+            ui.label(
+                RichText::new("Curve Optimizer margins not yet read (click Refresh SMU State).")
+                    .small()
+                    .color(TEXT_MUTED),
+            );
+        }
+
+        if let Some(pbo) = &app.pbo_status {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                flag_pill(ui, "Overclockable", pbo.flags.overclockable);
+                flag_pill(ui, "EXPO Active", pbo.flags.expo_active);
+                flag_pill(ui, "LN2 Mode", pbo.flags.ln2_mode);
+                optional_fused_pill(ui, "Fused TDP", pbo.fused.tdp_w, "W");
+                optional_fused_pill(ui, "Fused TjMax", pbo.fused.tjmax_c, "°C");
+                optional_fused_pill(ui, "Fused PPT", pbo.fused.ppt_w, "W");
+                optional_fused_pill(ui, "Fused TDC", pbo.fused.vdd_tdc_a, "A");
+                optional_fused_pill(ui, "Fused EDC", pbo.fused.edc_a, "A");
+            });
+        }
+
+        if let (Some(hw), Some(shaper)) = (&app.hw, &app.shaper_state) {
+            if hw.capabilities.set_curve_shaper.is_some() {
+                ui.add_space(8.0);
+                egui::CollapsingHeader::new(
+                    RichText::new("Zen 5 Curve Shaper (5×3 Matrix)").strong(),
+                )
+                .default_open(false)
+                .show(ui, |ui| {
+                    egui::Grid::new("monitor_shaper_summary")
+                        .num_columns(4)
+                        .striped(true)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            grid_header_row(
+                                ui,
+                                &["Freq Tier", "Low Temp", "Med Temp", "High Temp"],
+                            );
+                            for tier in FreqTier::ALL {
+                                let m = shaper.tier(tier);
+                                ui.label(
+                                    RichText::new(tier.label().to_uppercase())
+                                        .monospace()
+                                        .strong(),
+                                );
+                                for v in [m.low, m.med, m.high] {
+                                    ui.label(RichText::new(format!("{v:+}")).monospace());
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+        }
+    });
 }

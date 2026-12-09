@@ -2,6 +2,19 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.12.0] - 2026-12-09
+- **Memory Timings, SPD/SMBIOS, ACPI AOD & ABL Lock Detection (`#45`):**
+  - Added full memory inspection via `zensmu memory` (`--all-channels`, `--aod-params`), `zensmu memory spd`, `[3:Memory]` in `zensmu top`, and the `Memory` tab in `zensmu-gui`:
+    - Decodes active AMD UMC DRAM timing registers across channels (primary `tCL`/`tRCD`/`tRP`/`tRAS`/`tRC`, refresh `tREFI`/`tRFC1`/`tRFC2`/`tRFCsb`, secondary/tertiary/turnarounds, `GDM`/`Cmd2T`/`PD`/`BGS`, PHY/PDA/per-CS refresh/Nitro/P-state summaries) plus `FCLK`/`UCLK`/`MCLK` ratio and SoC/VDDIO/VDDQ/VPP voltages.
+    - Reads SMBIOS Type 17 DIMM slot topology/XMP/EXPO metadata and Linux SMBus SPD EEPROMs (`spd5118`/`ee1004`).
+    - Reads all AMD ACPI AOD WMI (`AM01`..`AM09`) parameters (merging `AM03` `OBID` + `AM08` `OBIE`), separating read-only `Get ...` queries from writable BIOS parameters, keeping BIOS settings collapsed by default, and surfacing clear feedback when post-POST UMC SMN registers are write-locked by ABL firmware.
+- **L3-Bypassing DRAM / UMC / FCLK Memory Stress Testing:**
+  - Added `zensmu memory test [-d 30s] [-t N] [-i 500ms]` and `BenchWorkload::Memory` (`-w memory` across `zensmu test` and `zensmu sweep`) allocating L3-bypassing memory buffers (`128 MiB` for 1–2 threads, `32 MiB/worker` multi-thread) with coprime-strided 64-bit alternating patterns, invert+rotate RMW, bit-exact verification, throughput reporting (`GB/s`), and live MCE/EDAC error checks.
+  - Added dedicated `Memory Stress` UI controls, progress bars, and reports directly inside the `Test` tab in both `zensmu top` (`[4:Test]`) and `zensmu-gui` (`Memory Stress Test` card).
+- **Unified 5-Tab Layout, TUI Mouse Support, Collapsible Sections & DRY Refactoring:**
+  - Flattened both UIs to 5 shared top-level tabs (`Monitor`, `CPU`, `Memory`, `Test`, `System`) with no sub-pages, adding Monitor memory & active CO/Shaper/PBO cards, full TUI mouse click/wheel navigation, collapsible sections across CPU & Memory in both UIs (`←`/`→` arrow collapse/expand in TUI), `Last Event` positioned at the top-right inspector / bottom layout refinements, and shared DRY helpers across `zensmu-core`, `zensmu-cli`, and `zensmu-gui`.
+  - Refreshed widescreen `docs/assets/zensmu-top.gif` and `docs/assets/zensmu-gui.gif` recordings and updated bundled [`brauliobo/ryzen_smu`](https://github.com/brauliobo/ryzen_smu) DKMS pin to **`v0.4.2`** (unprivileged read-only UMC SMN allowlist + `RYZEN_SMU_AOD_EVAL` ioctl with 8-byte `AM02`/`AM05` input buffer).
+
 ## [v0.11.0] - 2026-12-08
 - Hardened core-cycler reliability, signal handling, and `/dev/ryzen_smu` ioctl status verification (incorporating key fixes from #37 by `@Deneby67`):
   - Separated benchmark worker infrastructure failures (`spawn`, `pin`, thread `panic`) via `BenchWorkerFailure` and `run_core_cycler_with_partial_report()` using `worker_handle.is_finished()`, preventing worker panics from hanging or misclassifying as `FailedCompute` while still preserving/rolling back previously measured core failures.

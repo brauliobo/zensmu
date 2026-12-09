@@ -3,8 +3,10 @@ use super::{
     SweepStepStatus, SweepWorkload,
 };
 use crate::bench::mce::{diff_mce_lines, read_live_mce_sysfs_counts, read_mce_counters};
-use crate::bench::system::{pin_current_thread_to_cpu, read_cpu_freq_mhz, update_max};
-use crate::bench::workload::{run_workload_batch, CACHE_BUFFER_WORDS};
+use crate::bench::system::{
+    pin_current_thread_to_cpu, read_cpu_freq_mhz, resolve_worker_cpus, update_max,
+};
+use crate::bench::workload::{buffer_words_for, run_workload_batch};
 use crate::bench::BenchWorkload;
 use crate::error::Result;
 use crate::hw::identity::HardwareContext;
@@ -167,36 +169,6 @@ struct WorkloadRunResult {
     error: Option<String>,
 }
 
-fn resolve_worker_cpus(hw: &HardwareContext, requested_threads: Option<usize>) -> Vec<u32> {
-    let mut all_cpus: Vec<u32> = Vec::new();
-    // Interleave primary SMT threads first, then secondary siblings so partial
-    // thread counts spread across distinct physical cores before doubling up.
-    let max_siblings = hw
-        .topology
-        .cores
-        .iter()
-        .map(|c| c.linux_cpus.len())
-        .max()
-        .unwrap_or(0);
-    for sib in 0..max_siblings {
-        for core in &hw.topology.cores {
-            if let Some(&cpu) = core.linux_cpus.get(sib) {
-                all_cpus.push(cpu);
-            }
-        }
-    }
-
-    if all_cpus.is_empty() {
-        let n = requested_threads.unwrap_or(1).max(1);
-        return (0..n as u32).collect();
-    }
-
-    match requested_threads {
-        None => all_cpus,
-        Some(n) => (0..n).map(|i| all_cpus[i % all_cpus.len()]).collect(),
-    }
-}
-
 fn run_builtin_all_core<F: FnMut(&SweepProgress)>(
     ctx: &StepContext<'_>,
     workload: BenchWorkload,
@@ -227,9 +199,11 @@ fn run_builtin_all_core<F: FnMut(&SweepProgress)>(
                 // degrades gracefully inside constrained cgroup/taskset runners.
                 let _ = pin_current_thread_to_cpu(logical_cpu);
 
-                let mut cache_buf = match workload {
-                    BenchWorkload::Cache | BenchWorkload::Mixed => vec![0u64; CACHE_BUFFER_WORDS],
-                    BenchWorkload::Integer | BenchWorkload::FloatingPoint => Vec::new(),
+                let buf_words = buffer_words_for(workload, total_workers);
+                let mut cache_buf = if buf_words > 0 {
+                    vec![0u64; buf_words]
+                } else {
+                    Vec::new()
                 };
 
                 w_ready.fetch_add(1, Ordering::Release);

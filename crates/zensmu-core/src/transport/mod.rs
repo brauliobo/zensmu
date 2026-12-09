@@ -1,8 +1,9 @@
 pub mod mock;
 pub mod sysfs;
 
-use crate::error::{Result, SmuStatus};
+use crate::error::{Error, Result, SmuStatus};
 use crate::types::{Mailbox, SmuArgs};
+use std::path::PathBuf;
 
 /// Metadata read from read-only sysfs attributes (unprivileged, `0444`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -40,6 +41,40 @@ impl MailboxResponse {
     }
 }
 
+/// Decoded output payload from an ACPI AOD WMI evaluation (`RYZEN_SMU_AOD_EVAL`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AodPackageItem {
+    Int(u64),
+    String(String),
+    Buffer(Vec<u8>),
+    Unknown,
+}
+
+/// Output value returned by `SmuTransport::aod_eval`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AodEvalOutput {
+    None,
+    Int(u64),
+    Buffer(Vec<u8>),
+    Package(Vec<AodPackageItem>),
+}
+
+/// Response from evaluating a method on AMD's ACPI AOD WMI interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AodEvalResult {
+    pub status: u32,
+    pub output: AodEvalOutput,
+}
+
+/// Raw DIMM SPD EEPROM discovered via Linux `ee1004` / `spd5118` sysfs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpdEepromBlob {
+    pub device_name: String,
+    pub driver: String,
+    pub bytes: Vec<u8>,
+    pub temp_c: Option<f32>,
+}
+
 /// Hardware transport abstraction for `ryzen_smu` sysfs access.
 ///
 /// Implementations MUST ensure:
@@ -66,6 +101,31 @@ pub trait SmuTransport: Send + Sync {
 
     /// Perform a read-only 32-bit SMN register read (4-byte write to `smn` + 4-byte read).
     fn read_smn(&self, addr: u32) -> Result<u32>;
+
+    /// Perform a privileged 32-bit SMN register write (`RYZEN_SMU_SMN_WRITE`).
+    fn write_smn(&self, _addr: u32, _value: u32) -> Result<()> {
+        Err(Error::UnsupportedCapability {
+            capability: "smn_write",
+            codename: "transport".into(),
+        })
+    }
+
+    /// Evaluate an AMD AOD ACPI WMI method (`AM01`..`AM09`), returning `Ok(None)`
+    /// when AOD WMI is not exposed by the driver/BIOS.
+    fn aod_eval(&self, _method_id: u32, _arg0: u32, _arg1: u32) -> Result<Option<AodEvalResult>> {
+        Ok(None)
+    }
+
+    /// Read raw SMBIOS DMI table bytes when readable (`/sys/firmware/dmi/tables/DMI`).
+    fn read_dmi_table(&self) -> Option<Vec<u8>> {
+        let _ = PathBuf::new();
+        None
+    }
+
+    /// Read Linux `ee1004` / `spd5118` DIMM SPD EEPROMs when exposed by the kernel.
+    fn read_spd_eeproms(&self) -> Vec<SpdEepromBlob> {
+        Vec::new()
+    }
 
     /// Read optional per-CCD temperatures in °C keyed by 1-based CCD index
     /// (matching Linux `k10temp` `Tccd1`, `Tccd2`, ...).

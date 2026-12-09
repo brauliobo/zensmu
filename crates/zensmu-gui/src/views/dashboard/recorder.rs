@@ -133,10 +133,6 @@ pub(super) fn render_dashboard_recorder_strip(app: &mut ZensmuApp, ui: &mut Ui) 
         handle_open_recordings_folder(app);
     }
     if configure_clicked {
-        app.active_tab = Tab::ProfilesSafety;
-        app.refresh_safety_files();
-        app.refresh_persist_status();
-        app.refresh_record_daemon_status();
-        app.refresh_exporter_daemon_status();
+        app.select_tab(Tab::System);
     }
 }

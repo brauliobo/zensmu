@@ -12,9 +12,10 @@ pub(crate) use format::{detected_board_info, format_board_vrm_note, format_sweep
 pub use json::{print_error, print_json, print_json_compact};
 pub use print::{
     print_bench_report, print_co_table, print_doctor, print_driver_action, print_driver_status,
-    print_exporter_service_action, print_exporter_service_status, print_info, print_mutation,
-    print_pbo_status, print_persist_action, print_persist_status, print_planned_ops,
-    print_profile_diff, print_profile_list, print_record_export_pts, print_record_service_action,
+    print_exporter_service_action, print_exporter_service_status, print_info,
+    print_memory_snapshot, print_memory_spd, print_mutation, print_pbo_status,
+    print_persist_action, print_persist_status, print_planned_ops, print_profile_diff,
+    print_profile_list, print_record_export_pts, print_record_service_action,
     print_record_service_status, print_record_stats, print_report_footer, print_shaper_matrix,
     print_status, print_telemetry,
 };

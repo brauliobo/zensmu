@@ -17,30 +17,36 @@ use zensmu_core::transport::sysfs::{DEFAULT_LOCK_PATH, DEFAULT_SYSFS_PATH};
 
 pub(super) const BOOT_GUARD_TRIPPED_LABEL: &str = "TRIPPED — auto-apply halted";
 
-/// Tab 5: Declarative TOML Profiles, Rollback/Reset, Boot-Loop Guard, and Driver Safety Status.
-pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
+/// Tab 5 (`Ctrl+5`): Declarative TOML Profiles, Boot Persistence, Rollback/Safety, and Services.
+pub fn render_system(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
     render_tab_header(
         ui,
-        "Profiles & Safety",
-        "Load, validate, diff, export, and apply declarative TOML profiles, or manage rollback and driver safety guards.",
+        "System, Profiles & Safety",
+        "Manage boot persistence, declarative TOML profiles, rollback/safety guards, and background services.",
     );
 
     let busy = app.runner.is_busy();
     let has_hw = app.hw.is_some();
 
-    // Boot & Resume Persistence (systemd) Card
     render_persistence_card(app, ui, ctx, has_hw, busy);
     ui.add_space(12.0);
-
-    // Telemetry Recording & Background Daemon (unprivileged) Card
     render_recorder_card(app, ui, ctx, has_hw);
     ui.add_space(12.0);
-
-    // Prometheus / OpenMetrics Exporter (unprivileged) Card
     render_exporter_card(app, ui, ctx);
     ui.add_space(12.0);
+    render_toml_profile_card(app, ui, ctx, has_hw, busy);
+    ui.add_space(12.0);
+    render_recovery_and_safety_cards(app, ui, ctx, has_hw, busy);
+}
 
-    // TOML Profile Card
+fn render_toml_profile_card(
+    app: &mut ZensmuApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    has_hw: bool,
+    busy: bool,
+) {
+    // TOML Profile Card body
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("Declarative TOML Profile").strong());
@@ -141,9 +147,15 @@ pub fn render_profiles_and_safety(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
                 });
         }
     });
+}
 
-    ui.add_space(12.0);
-
+fn render_recovery_and_safety_cards(
+    app: &mut ZensmuApp,
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    has_hw: bool,
+    busy: bool,
+) {
     // Rollback, Reset & Driver Safety Card (2 columns wide, stacked when narrow/zoomed)
     let render_rollback_card = |app: &mut ZensmuApp, ui: &mut Ui| {
         card_frame().show(ui, |ui| {

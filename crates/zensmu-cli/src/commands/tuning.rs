@@ -137,6 +137,117 @@ pub enum ApuAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum MemoryAction {
+    /// Read active UMC timings, clocks, SMBIOS slots, SPD profiles, and ACPI AOD state
+    Get {
+        /// Display every populated UMC channel side by side instead of a unified summary
+        #[arg(long)]
+        all_channels: bool,
+
+        /// Include the full list of BIOS ACPI AOD tunable parameters and bounds
+        #[arg(long)]
+        aod_params: bool,
+    },
+
+    /// Display decoded SPD EEPROM timings (JEDEC / XMP / EXPO) and SMBIOS Type 17 slots
+    Spd,
+
+    /// Experimental: stage or attempt memory timing / voltage edits via ACPI AOD or UMC SMN
+    Set {
+        /// Generic key=value assignment(s), e.g. --param tcl=34 --param vddio=1250
+        #[arg(long = "param", value_name = "KEY=VALUE")]
+        params: Vec<String>,
+
+        /// CAS Latency (tCL, clocks)
+        #[arg(long, value_name = "CLK")]
+        tcl: Option<u32>,
+
+        /// RAS-to-CAS Delay (tRCD / tRCDRD, clocks)
+        #[arg(long, value_name = "CLK")]
+        trcd: Option<u32>,
+
+        /// Row Precharge Time (tRP, clocks)
+        #[arg(long, value_name = "CLK")]
+        trp: Option<u32>,
+
+        /// Active-to-Precharge Delay (tRAS, clocks)
+        #[arg(long, value_name = "CLK")]
+        tras: Option<u32>,
+
+        /// Row Cycle Time (tRC, clocks)
+        #[arg(long, value_name = "CLK")]
+        trc: Option<u32>,
+
+        /// Write Recovery Time (tWR, clocks)
+        #[arg(long, value_name = "CLK")]
+        twr: Option<u32>,
+
+        /// Refresh Cycle Time (tRFC / tRFC1, clocks)
+        #[arg(long, alias = "trfc1", value_name = "CLK")]
+        trfc: Option<u32>,
+
+        /// Same-bank Refresh Cycle Time (tRFCsb, DDR5 clocks)
+        #[arg(long, value_name = "CLK")]
+        trfcsb: Option<u32>,
+
+        /// Refresh Interval (tREFI, clocks)
+        #[arg(long, value_name = "CLK")]
+        trefi: Option<u32>,
+
+        /// Memory VDDIO voltage (mV, e.g. 1100 or 1250)
+        #[arg(long, value_name = "MV")]
+        vddio: Option<u32>,
+
+        /// DIMM VDDQ voltage (mV, e.g. 1100 or 1250)
+        #[arg(long, value_name = "MV")]
+        vddq: Option<u32>,
+
+        /// Memory VPP voltage (mV, e.g. 1800)
+        #[arg(long, value_name = "MV")]
+        vpp: Option<u32>,
+
+        /// Target memory clock (MCLK, MHz)
+        #[arg(long, value_name = "MHZ")]
+        mclk: Option<u32>,
+
+        /// Target Infinity Fabric clock (FCLK, MHz)
+        #[arg(long, value_name = "MHZ")]
+        fclk: Option<u32>,
+
+        /// Experimental: attempt direct UMC SMN register writes instead of ACPI AOD WMI
+        #[arg(long)]
+        direct_smn: bool,
+
+        /// Target a single UMC channel (0..11) when using --direct-smn (default: all populated channels)
+        #[arg(long, value_name = "CH")]
+        channel: Option<u32>,
+
+        /// Target a single Chip Select / rank (0..3) for per-CS refresh registers with --direct-smn
+        #[arg(long, value_name = "CS")]
+        cs: Option<u32>,
+
+        /// Target a specific memory P-state (0..3) when using --direct-smn (default: active P-state)
+        #[arg(long, value_name = "PSTATE")]
+        pstate: Option<u32>,
+    },
+
+    /// Run an unprivileged multi-threaded DRAM / UMC / FCLK stress test with bit-exact & MCE verification
+    Test {
+        /// Stress test duration (e.g. 30s, 2m, 5m; 1s..=3600s)
+        #[arg(short = 'd', long, default_value = "30s", value_name = "DURATION")]
+        duration: String,
+
+        /// Worker thread count (default: all logical CPUs across SMT-interleaved topology)
+        #[arg(short = 't', long, value_name = "N")]
+        threads: Option<usize>,
+
+        /// Telemetry and progress poll interval (e.g. 500ms, 1s; minimum 100ms)
+        #[arg(short = 'i', long, default_value = "500ms", value_name = "DURATION")]
+        interval: String,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ApuModeArg {
     #[value(name = "max-performance")]

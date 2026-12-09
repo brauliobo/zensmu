@@ -34,7 +34,7 @@ impl Default for GuiPrefs {
             ui_zoom: default_zoom(),
             poll_interval_ms: default_poll_ms(),
             sidebar_width: None,
-            active_tab: Tab::Dashboard,
+            active_tab: Tab::Monitor,
         }
     }
 }
