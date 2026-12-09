@@ -1,8 +1,8 @@
-# Single source of truth for the pinned brauliobo/ryzen_smu DKMS driver release.
+# Pinned upstream driver release for zensmu's bundled ryzen_smu DKMS package.
 # Consumed by zensmu-core (compile-time), packaging/scripts/fetch-ryzen-smu-dkms.sh,
 # and GitHub Actions release workflows.
 RYZEN_SMU_REPO="brauliobo/ryzen_smu"
-RYZEN_SMU_VERSION="0.4.1"
-RYZEN_SMU_TAG="v0.4.1"
-RYZEN_SMU_COMMIT="0e7127f5c19e71c24559178e37db4cde27040eee"
-RYZEN_SMU_SRC_SHA256="f4b2f412ca31c57a9a9f0841a6b16498b5e52d2b56f93545dae6c74f4ba73972"
+RYZEN_SMU_VERSION="0.4.2"
+RYZEN_SMU_TAG="v0.4.2"
+RYZEN_SMU_COMMIT="bc5cb016003ce5808541fdc5f5483eb31a5d0786"
+RYZEN_SMU_SRC_SHA256="45b989eac1430e679ab3e0e21a6d1d3423016878059fb7ed5f86e555b04981df"
