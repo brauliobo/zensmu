@@ -149,9 +149,13 @@ record_tui_gif() {
         # 1. Monitor tab (gauges, plots, clocks/voltages/conflicts, memory & CO/PBO summary)
         sleep 1.8
 
-        # 2. CPU tab: CO All-Core -> PBO Limits -> CPU Clocks/Boost/Governor/EPP/SMT + dry-run modal
+        # 2. CPU tab: Tab nav leaves nothing preselected; Down x2 selects CO All-Core (-1 preview)
         xdotool key 2
-        sleep 1.1
+        sleep 0.9
+        xdotool key Down
+        sleep 0.25
+        xdotool key Down
+        sleep 0.5
         # Stage a preview margin (-1 step) on CO All-Core
         xdotool key Left
         sleep 0.8

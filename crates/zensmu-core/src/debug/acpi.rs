@@ -952,13 +952,15 @@ pub(crate) fn scan_acpi_aml_table(table_name: &str, bytes: &[u8]) -> ParsedAmlTa
     let mut oem_thermal_methods: BTreeMap<usize, &'static str> = BTreeMap::new();
     let mut ppc_methods: BTreeSet<usize> = BTreeSet::new();
 
-    // 1. Scan ALIB(0x0C, ...) calls anywhere in the table
+    // 1. Scan ALIB(0x0C, ...) calls anywhere in the table, distinguishing genuine
+    // power/thermal limit writers from AMD CPMCMN `_SB.APAD` / one-time `_INI` boilerplate.
+    let mut candidate_alib_0c: BTreeSet<usize> = BTreeSet::new();
     for pos in find_subslice_positions(bytes, b"ALIB") {
         if !is_alib_0c_call(bytes, pos) {
             continue;
         }
         if let Some(m_idx) = find_enclosing_method(pos) {
-            alib_0c_methods.insert(m_idx);
+            candidate_alib_0c.insert(m_idx);
             let body = &bytes[spans[m_idx].body_start..spans[m_idx].end];
             let entry = alib_smuf_tags.entry(m_idx).or_default();
             for tag in extract_smuf_tags_near(bytes, spans[m_idx].body_start, pos, body) {
@@ -991,6 +993,32 @@ pub(crate) fn scan_acpi_aml_table(table_name: &str, bytes: &[u8]) -> ParsedAmlTa
     // Detect standalone AMDI0100 ACPI device in DSDT/SSDT even if not wrapped in MethodOp
     let has_amdi0100 = !find_subslice_positions(bytes, b"AMDI0100").is_empty();
 
+    // Filter out benign AMD CPMCMN `_SB.APAD` (Processor Aggregator Device) & boot-only `_INI`
+    // ALIB(0x0C) calls unless they write `SMUF` limit tags, reference `TT*` thermal packages,
+    // or are triggered by an EC query / OEM thermal method.
+    for &m_idx in &candidate_alib_0c {
+        let sp = &spans[m_idx];
+        let body = &bytes[sp.body_start..sp.end];
+        let has_smuf_tags = alib_smuf_tags.get(&m_idx).is_some_and(|t| !t.is_empty());
+        let is_init_only = sp.name == "_INI";
+        let is_apad_stub = body_contains_any(body, &[b"APAD"])
+            && !body_contains_any(body, &[b"SMUF", b"TMBF", b"STAP", b"PPT", b"THML", b"TCTL"]);
+        let has_ec_or_oem_caller = spans.iter().enumerate().any(|(c_idx, csp)| {
+            c_idx != m_idx
+                && (is_ec_query_name(&csp.name) || is_runtime_thermal_caller_name(&csp.name))
+                && contains_name_ref(&bytes[csp.body_start..csp.end], sp.name.as_bytes())
+        });
+        let references_thermal_pkg =
+            !extract_thermal_package_tables(table_name, bytes, &[body]).is_empty();
+        if has_smuf_tags
+            || has_ec_or_oem_caller
+            || references_thermal_pkg
+            || (!is_init_only && !is_apad_stub)
+        {
+            alib_0c_methods.insert(m_idx);
+        }
+    }
+
     // Build method call graph over interesting methods so we can trace e.g. _QE4 -> UPTM -> MTHA/MTHB
     let mut direct_interesting: BTreeSet<usize> = BTreeSet::new();
     direct_interesting.extend(&alib_0c_methods);
@@ -1006,7 +1034,9 @@ pub(crate) fn scan_acpi_aml_table(table_name: &str, bytes: &[u8]) -> ParsedAmlTa
             .push(idx);
     }
 
-    // Iterative reverse-reachability up to 4 hops to pick up dispatchers (UPTM) and EC queries (_QE4)
+    // Iterative reverse-reachability up to 4 hops to pick up dispatchers (UPTM) and EC queries (_QE4).
+    // Never follow bare NameSeg edges onto device-local ACPI lifecycle names (`_INI`, `_STA`, ...)
+    // or identical method names across unrelated devices.
     let mut active_indices: BTreeSet<usize> = direct_interesting.clone();
     let mut callees_of: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut callers_of: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -1017,7 +1047,10 @@ pub(crate) fn scan_acpi_aml_table(table_name: &str, bytes: &[u8]) -> ParsedAmlTa
         for (caller_idx, caller_sp) in spans.iter().enumerate() {
             let caller_body = &bytes[caller_sp.body_start..caller_sp.end];
             for &target_idx in &current_targets {
-                if caller_idx == target_idx {
+                if caller_idx == target_idx || caller_sp.name == spans[target_idx].name {
+                    continue;
+                }
+                if is_reserved_device_local_name(&spans[target_idx].name) {
                     continue;
                 }
                 let target_name = spans[target_idx].name.as_bytes();
@@ -1155,6 +1188,46 @@ fn is_ec_query_name(name: &str) -> bool {
         && b[1] == b'Q'
         && b[2].is_ascii_hexdigit()
         && b[3].is_ascii_hexdigit()
+}
+
+fn is_runtime_thermal_caller_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    if b.len() == 4
+        && b[0] == b'_'
+        && matches!(b[1], b'L' | b'E')
+        && b[2].is_ascii_hexdigit()
+        && b[3].is_ascii_hexdigit()
+    {
+        return true;
+    }
+    matches!(name, "DYTC" | "DEVS" | "WMNB" | "APMF" | "_WAK" | "_PTS")
+}
+
+fn is_reserved_device_local_name(name: &str) -> bool {
+    matches!(
+        name,
+        "_INI"
+            | "_STA"
+            | "_REG"
+            | "_CRS"
+            | "_SRS"
+            | "_PRS"
+            | "_DSM"
+            | "_ADR"
+            | "_HID"
+            | "_UID"
+            | "_CID"
+            | "_OSC"
+            | "_PRW"
+            | "_PS0"
+            | "_PS1"
+            | "_PS2"
+            | "_PS3"
+            | "_PR0"
+            | "_PR1"
+            | "_PR2"
+            | "_PR3"
+    )
 }
 
 fn is_valid_nameseg(seg: &[u8]) -> bool {
@@ -2026,5 +2099,32 @@ mod tests {
             .affected_params
             .contains(&"governor".to_string()));
         assert!(daemon_conflict.detail.contains("scaling_governor"));
+    }
+
+    #[test]
+    fn desktop_cpmcmn_apad_and_ini_alib_0c_stubs_do_not_trigger_false_warning() {
+        let mut aml = Vec::new();
+        // Two unrelated _INI methods on the same table (e.g. GPIO._INI and APAD._INI)
+        push_aml_method(&mut aml, b"_INI", 0x00, b"M460\x0dGPIO._INI\x00");
+        push_aml_method(
+            &mut aml,
+            b"_INI",
+            0x00,
+            b"p\x0a\x07M254p\x0a\x31M255\\._SB_ALIB\x0a\x0cc",
+        );
+        // AMD CPMCMN XL0B APAD aggregator callback calling ALIB(0x0C, 0x30) + Notify(APAD, 0x80)
+        push_aml_method(
+            &mut aml,
+            b"XL0B",
+            0x08,
+            b"p\x0a\x07M254p\x0a\x30M255\\._SB_ALIB\x0a\x0cc\x86\\._SB_APAD\x0a\x80",
+        );
+        let ssdt8 = build_sdt(b"SSDT", &aml);
+        let parsed = scan_acpi_aml_table("SSDT8", &ssdt8);
+        assert!(
+            parsed.methods.is_empty(),
+            "desktop APAD/_INI ALIB(0x0C) boilerplate must not be flagged as thermal writer: {:?}",
+            parsed.methods
+        );
     }
 }

@@ -67,7 +67,7 @@ pub const APU_POWER_MODE: &str =
 pub const CPUFREQ_BOOST: &str =
     "Enables or disables CPU turbo boost clocks above nominal base clock via sysfs.";
 pub const CPUFREQ_MAX_MHZ: &str =
-    "Upper CPU clock ceiling (MHz) applied to scaling_max_freq across all policies.";
+    "OS cpufreq scaling_max_freq ceiling (max=uncapped; PBO Fmax still boosts above stock CPPC max).";
 pub const CPUFREQ_GOVERNOR: &str =
     "Kernel cpufreq scaling governor controlling clock-ramping responsiveness.";
 pub const CPUFREQ_EPP: &str =

@@ -419,8 +419,13 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         }
         push_cap(None, "↑↓", "Scroll");
     } else if app.active_tab == ViewTab::Cpu {
-        push_cap(None, "↑↓", "Sel");
-        push_cap(None, "←→", "Step");
+        if app.tune_cursor_active {
+            push_cap(None, "↑↓←→", "Sel/Step");
+            push_cap(None, "Esc", "Tab");
+        } else {
+            push_cap(None, "←→", "Tabs");
+            push_cap(None, "↓", "Select");
+        }
         push_cap(
             Some(ClickAction::ApplyOrPreview),
             "a/Ent",
@@ -449,7 +454,13 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         );
         push_cap(Some(ClickAction::ToggleRecord), "w", "Rec");
     } else if app.active_tab == ViewTab::Memory {
-        push_cap(None, "↑↓←→", "Edit");
+        if app.mem_cursor_active {
+            push_cap(None, "↑↓←→", "Edit");
+            push_cap(None, "Esc", "Tabs");
+        } else {
+            push_cap(None, "←→", "Tabs");
+            push_cap(None, "↓", "Edit");
+        }
         push_cap(None, "[]", "Sec");
         push_cap(
             Some(ClickAction::ApplyOrPreview),

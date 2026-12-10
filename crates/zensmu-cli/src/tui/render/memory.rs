@@ -540,19 +540,23 @@ fn draw_memory_editor_right(
     frame.render_widget(block, area);
     let total = all_rows.len();
     let sel = app.mem_selected.min(total.saturating_sub(1));
-    let selected_help = match all_rows.get(sel) {
-        Some(MemEditRow::AodParam(p_idx)) => snap
-            .aod
-            .as_ref()
-            .and_then(|a| a.parameters.get(*p_idx))
-            .map(|p| zensmu_core::help::memory_param_help(&p.name)),
-        Some(MemEditRow::SmnField { scoped_key, .. }) => {
-            Some(zensmu_core::help::memory_param_help(scoped_key))
+    let selected_help = if !app.mem_cursor_active {
+        Some("Use ←/→ to switch tabs, or ↓ / ] / Click to edit memory parameters.")
+    } else {
+        match all_rows.get(sel) {
+            Some(MemEditRow::AodParam(p_idx)) => snap
+                .aod
+                .as_ref()
+                .and_then(|a| a.parameters.get(*p_idx))
+                .map(|p| zensmu_core::help::memory_param_help(&p.name)),
+            Some(MemEditRow::SmnField { scoped_key, .. }) => {
+                Some(zensmu_core::help::memory_param_help(scoped_key))
+            }
+            Some(MemEditRow::Section { title, .. }) => {
+                Some(zensmu_core::help::memory_param_help(title))
+            }
+            None => None,
         }
-        Some(MemEditRow::Section { title, .. }) => {
-            Some(zensmu_core::help::memory_param_help(title))
-        }
-        None => None,
     };
     let help_h = selected_help
         .map(|h| {
@@ -569,9 +573,12 @@ fn draw_memory_editor_right(
         .split(inner_outer);
     let inner_rect = mem_chunks[0];
     let inner_h = inner_rect.height.saturating_sub(1).max(1) as usize;
-    let start = sel
-        .saturating_sub(inner_h / 2)
-        .min(total.saturating_sub(inner_h));
+    let start = if app.mem_cursor_active {
+        sel.saturating_sub(inner_h / 2)
+            .min(total.saturating_sub(inner_h))
+    } else {
+        0
+    };
 
     {
         let mut hb = app.hitboxes.borrow_mut();
@@ -601,7 +608,7 @@ fn draw_memory_editor_right(
                     subtitle,
                     ..
                 } => {
-                    let is_sel = idx == sel;
+                    let is_sel = app.mem_cursor_active && idx == sel;
                     let arrow = if *expanded { "▾" } else { "▸" };
                     let bg = if is_sel {
                         palette::ROW_HL
@@ -621,7 +628,7 @@ fn draw_memory_editor_right(
                 }
                 MemEditRow::AodParam(p_idx) => {
                     let p = &snap.aod.as_ref().unwrap().parameters[*p_idx];
-                    let is_sel = idx == sel;
+                    let is_sel = app.mem_cursor_active && idx == sel;
                     let staged = app.mem_staged.get(&p.name).copied();
                     let marker = if is_sel { "▸ " } else { "  " };
                     let val_str = match staged {
@@ -660,7 +667,7 @@ fn draw_memory_editor_right(
                     max_val,
                     reg_offset,
                 } => {
-                    let is_sel = idx == sel;
+                    let is_sel = app.mem_cursor_active && idx == sel;
                     let staged = app.mem_smn_staged.get(scoped_key).copied();
                     let marker = if is_sel { "▸ " } else { "  " };
                     let val_str = match staged {

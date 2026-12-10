@@ -250,7 +250,7 @@ impl App {
                 KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Esc => {
                     self.stop_active_bench();
                 }
-                _ => {}
+                _ => self.handle_non_tune_key(code, transport, hw),
             }
             return;
         }
@@ -375,7 +375,7 @@ impl App {
                 TuiTestMode::MemoryStress => self.start_memory_stress(hw),
                 TuiTestMode::UndervoltSweep => self.open_sweep_confirm_modal(transport, hw),
             },
-            _ => {}
+            _ => self.handle_non_tune_key(code, transport, hw),
         }
     }
 

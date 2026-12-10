@@ -244,7 +244,7 @@ pub(super) fn param_base_bounds_summary(
             if let Some(ref cf) = app.acpi_report.cpufreq {
                 let lo = cf.cpuinfo_min_khz.map(|k| k / 1000).unwrap_or(400);
                 let hi = cf.cpuinfo_max_khz.map(|k| k / 1000).unwrap_or(6000);
-                format!("{lo}..={hi} MHz (sysfs scaling_max_freq)")
+                format!("{lo}..={hi} MHz ({hi}=uncapped · sysfs scaling_max_freq)")
             } else {
                 "sysfs scaling_max_freq".to_string()
             }

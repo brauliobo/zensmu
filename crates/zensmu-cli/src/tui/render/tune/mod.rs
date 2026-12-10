@@ -306,7 +306,15 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         .filter(|r| matches!(r, TuneRow::Param(_)))
         .count();
 
-    let title = if area.width >= 72 {
+    let title = if !app.tune_cursor_active {
+        if area.width >= 72 {
+            format!(" Interactive SMU Controls ({param_count} · ←→ Tabs · ↓ Select) ")
+        } else if area.width >= 48 {
+            format!(" SMU Controls ({param_count} · ←→ Tabs · ↓ Sel) ")
+        } else {
+            format!(" SMU Controls ({param_count}) ")
+        }
+    } else if area.width >= 72 {
         format!(" Interactive SMU Controls ({param_count} · [/] Section · ←→ Step) ")
     } else if area.width >= 48 {
         format!(" SMU Controls ({param_count} params · ←→ Step) ")
@@ -336,12 +344,16 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
     // Reserve 1 line for table header
     let visible_rows = inner.height.saturating_sub(1).max(1) as usize;
     let clamped_sel = app.tune_selected.min(param_count.saturating_sub(1));
-    let scroll_top = locate_selected_row_and_scroll(
-        &tune_rows,
-        app.tune_selected_section.as_deref(),
-        clamped_sel,
-        visible_rows,
-    );
+    let scroll_top = if app.tune_cursor_active {
+        locate_selected_row_and_scroll(
+            &tune_rows,
+            app.tune_selected_section.as_deref(),
+            clamped_sel,
+            visible_rows,
+        )
+    } else {
+        0
+    };
 
     // Measure minimum required column widths from value rows so values like
     // `performance` / `balance_performance` / `≠4373 MHz` never truncate, and keep
@@ -398,12 +410,15 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         let cur_param_ord = param_ordinal;
         let is_selected = match row {
             TuneRow::Param(_) => {
-                let matched = app.tune_selected_section.is_none() && param_ordinal == clamped_sel;
+                let matched = app.tune_cursor_active
+                    && app.tune_selected_section.is_none()
+                    && param_ordinal == clamped_sel;
                 param_ordinal += 1;
                 matched
             }
             TuneRow::SectionHeader { section_id, .. } => {
-                app.tune_selected_section.as_deref() == Some(section_id.as_str())
+                app.tune_cursor_active
+                    && app.tune_selected_section.as_deref() == Some(section_id.as_str())
             }
             _ => false,
         };

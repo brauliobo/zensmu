@@ -515,13 +515,6 @@ fn draw_safety_driver_card(frame: &mut Frame, area: Rect, app: &App, hw: &Hardwa
                 Style::default().fg(conflict_color),
             ),
         ]),
-        Line::from(vec![
-            Span::styled("Board:    ", Style::default().fg(palette::MUTED)),
-            Span::styled(
-                crate::output::format_board_vrm_note(&app.board_info),
-                Style::default().fg(palette::DIM),
-            ),
-        ]),
     ];
     if app
         .acpi_report

@@ -2,7 +2,7 @@
 
 mod apu;
 
-use crate::app::{format_board_summary, ZensmuApp};
+use crate::app::ZensmuApp;
 use crate::elevate::CliAction;
 use crate::views::theme::*;
 use crate::views::widgets::{
@@ -17,8 +17,6 @@ use zensmu_core::ops::pbo::{
     SCALAR_MIN, SCALAR_SOFT_MAX, TCTL_MIN_C, TCTL_SOFT_MAX_C, TDC_MAX_A, TDC_MIN_A, TDC_SOFT_MAX_A,
 };
 use zensmu_core::safety::bounds::{fmax_soft_max_mhz, ppt_limits_for};
-
-const BOARD_CAP_DISCLAIMER: &str = "Motherboard BIOS/VRM firmware may cap PPT/TDC/EDC unless BIOS PBO Limits are set to Manual/Motherboard.";
 
 /// Power & Boost section: PBO Power/Thermal Limits, Scalar, Fmax Boost Limit, and APU DPTC.
 pub(in crate::views) fn render_power_boost_section(
@@ -37,7 +35,6 @@ pub(in crate::views) fn render_power_boost_section(
     let caps = &hw.capabilities;
     let ppt = ppt_limits_for(hw.codename);
     let current_fmax = app.pbo_status.as_ref().and_then(|status| status.fmax_mhz);
-    let board_summary = format_board_summary(&app.board_info);
     let ppt_cap = app.board_caps.get("pbo.ppt_w").copied();
     let tdc_cap = app.board_caps.get("pbo.tdc_a").copied();
     let edc_cap = app.board_caps.get("pbo.edc_a").copied();
@@ -127,11 +124,6 @@ pub(in crate::views) fn render_power_boost_section(
             );
 
             ui.add_space(6.0);
-            let board_notice = match &board_summary {
-                Some(summary) => format!("Board: {summary} — {BOARD_CAP_DISCLAIMER}"),
-                None => BOARD_CAP_DISCLAIMER.into(),
-            };
-            ui.label(RichText::new(board_notice).small().color(TEXT_MUTED));
             if let Some(ref drift) = app.live_drift_warning {
                 ui.add_space(4.0);
                 ui.label(

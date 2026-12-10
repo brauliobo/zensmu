@@ -655,6 +655,12 @@ pub(super) fn draw_co_pbo_summary(frame: &mut Frame, area: Rect, app: &App, hw: 
     if let Some(conflict_line) = build_acpi_conflict_summary_line(app) {
         lines.push(conflict_line);
     }
+    if app.board_info.format_parenthesized_bios(false).is_some() {
+        lines.push(Line::from(Span::styled(
+            crate::output::format_board_vrm_note(&app.board_info),
+            Style::default().fg(palette::DIM),
+        )));
+    }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }

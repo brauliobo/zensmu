@@ -52,6 +52,7 @@ pub(super) struct App {
     pub(super) last_alert: Option<(String, FlashKind)>,
     pub(super) board_info: SystemBoardInfo,
     // Interactive CPU Tune state (Tab 2)
+    pub(super) tune_cursor_active: bool,
     pub(super) tune_selected: usize,
     pub(super) tune_selected_section: Option<String>,
     pub(super) staged: HashMap<TuneParam, TuneValue>,
@@ -80,6 +81,7 @@ pub(super) struct App {
     pub(super) memory: Option<MemorySnapshot>,
     pub(super) mem_view_extra: bool,
     pub(super) collapsed_sections: BTreeSet<String>,
+    pub(super) mem_cursor_active: bool,
     pub(super) mem_selected: usize,
     pub(super) mem_staged: BTreeMap<String, u32>,
     pub(super) mem_smn_staged: BTreeMap<String, u32>,
@@ -152,6 +154,7 @@ impl App {
             status_flash: None,
             last_alert: None,
             board_info: crate::output::detected_board_info().clone(),
+            tune_cursor_active: false,
             tune_selected: 0,
             tune_selected_section: None,
             staged: HashMap::new(),
@@ -180,6 +183,7 @@ impl App {
             memory: None,
             mem_view_extra: false,
             collapsed_sections: ["mem:aod".to_string()].into_iter().collect(),
+            mem_cursor_active: false,
             mem_selected: 0,
             mem_staged: BTreeMap::new(),
             mem_smn_staged: BTreeMap::new(),
@@ -594,6 +598,17 @@ impl App {
         if rows.is_empty() || delta == 0 {
             return;
         }
+        if !self.mem_cursor_active {
+            if delta > 0 {
+                self.mem_cursor_active = true;
+                self.mem_selected = ((delta - 1) as usize).min(rows.len() - 1);
+            }
+            return;
+        }
+        if delta < 0 && self.mem_selected == 0 {
+            self.mem_cursor_active = false;
+            return;
+        }
         let next = (self.mem_selected as isize + delta as isize).clamp(0, (rows.len() - 1) as isize)
             as usize;
         self.mem_selected = next;
@@ -604,6 +619,7 @@ impl App {
         if rows.is_empty() {
             return;
         }
+        self.mem_cursor_active = true;
         self.mem_selected = if to_end { rows.len() - 1 } else { 0 };
     }
 
@@ -615,6 +631,15 @@ impl App {
             .filter_map(|(i, r)| matches!(r, MemEditRow::Section { .. }).then_some(i))
             .collect();
         if headers.is_empty() {
+            return;
+        }
+        if !self.mem_cursor_active {
+            self.mem_cursor_active = true;
+            self.mem_selected = if forward {
+                headers[0]
+            } else {
+                *headers.last().unwrap()
+            };
             return;
         }
         let cur = self.mem_selected;

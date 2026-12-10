@@ -135,30 +135,47 @@ fn render_selected_param_card(frame: &mut Frame, area: Rect, lines: Vec<Line<'st
 
 fn build_selected_param_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'static>> {
     let Some(param) = app.selected_tune_param(hw) else {
-        if let Some(ref sec_id) = app.tune_selected_section {
-            let state = if app.is_section_expanded(sec_id) {
-                "Expanded"
-            } else {
-                "Collapsed"
-            };
-            return vec![
-                Line::from(Span::styled(
-                    format!("Section Header ({state})"),
-                    Style::default()
-                        .fg(palette::CYAN)
-                        .add_modifier(Modifier::BOLD),
-                )),
-                Line::from(Span::styled(
-                    "← Collapse  ·  → Expand  ·  Enter/Click Toggle",
-                    Style::default().fg(palette::MUTED),
-                )),
-                Line::from(Span::styled(
-                    "↑ / ↓ Move to parameters inside this section",
-                    Style::default().fg(palette::DIM),
-                )),
-            ];
+        if app.tune_cursor_active {
+            if let Some(ref sec_id) = app.tune_selected_section {
+                let state = if app.is_section_expanded(sec_id) {
+                    "Expanded"
+                } else {
+                    "Collapsed"
+                };
+                return vec![
+                    Line::from(Span::styled(
+                        format!("Section Header ({state})"),
+                        Style::default()
+                            .fg(palette::CYAN)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(Span::styled(
+                        "← Collapse  ·  → Expand  ·  Enter/Click Toggle",
+                        Style::default().fg(palette::MUTED),
+                    )),
+                    Line::from(Span::styled(
+                        "↑ / ↓ Move to parameters inside this section",
+                        Style::default().fg(palette::DIM),
+                    )),
+                ];
+            }
         }
-        return Vec::new();
+        return vec![
+            Line::from(Span::styled(
+                "Tab Navigation (No Item Selected)",
+                Style::default()
+                    .fg(palette::CYAN)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "← / →   Switch top tabs  ·  ↓ Select item",
+                Style::default().fg(palette::FG),
+            )),
+            Line::from(Span::styled(
+                "[/]     Jump section     ·  Click any row",
+                Style::default().fg(palette::MUTED),
+            )),
+        ];
     };
     let label = format_tune_param_label(param, hw);
     let live_val = app.live_param_value(param);
@@ -293,10 +310,6 @@ fn build_selected_param_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'stat
                 .add_modifier(Modifier::BOLD),
         )));
     } else if matches!(param.section(), TuneSection::Pbo | TuneSection::Apu) {
-        lines.push(Line::from(Span::styled(
-            crate::output::format_board_vrm_note(&app.board_info),
-            Style::default().fg(palette::MUTED),
-        )));
         if let Some(conflict) = app.acpi_report.conflicts.iter().find(|c| {
             c.severity == zensmu_core::debug::ConflictSeverity::Warning
                 && c.id != "cpufreq_cap"
@@ -459,7 +472,7 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
         "Dry-run preview (sudo to apply)"
     };
 
-    let mut action_lines = vec![
+    let action_lines = vec![
         Line::from(vec![
             Span::styled("Writes:  ", Style::default().fg(palette::MUTED)),
             write_span,
@@ -485,12 +498,6 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
         tune_key_line("R/B/Z/D", "Rollback · Base · CO=0 · Stock"),
         tune_key_line("s", "Save live TOML profile"),
     ];
-    if inner.height >= 8 {
-        action_lines.push(Line::from(Span::styled(
-            crate::output::format_board_vrm_note(&app.board_info),
-            Style::default().fg(palette::DIM),
-        )));
-    }
 
     frame.render_widget(
         Paragraph::new(action_lines).wrap(Wrap { trim: true }),

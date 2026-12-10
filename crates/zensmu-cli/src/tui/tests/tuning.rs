@@ -32,9 +32,12 @@ fn tune_stage_dry_run_apply_and_rollback_co_and_pbo() {
 
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
-    // Jump straight to Tune tab via 't'
+    // Jump straight to Tune tab via 't' (unselected by default so ←/→ navigate tabs);
+    // press Home to enter first parameter (CO All-Core).
     assert!(!app.handle_key(press(KeyCode::Char('t')), &transport, &hw));
     assert_eq!(app.active_tab, ViewTab::Cpu);
+    assert_eq!(app.selected_tune_param(&hw), None);
+    app.handle_key(press(KeyCode::Home), &transport, &hw);
     assert_eq!(app.selected_tune_param(&hw), Some(TuneParam::CoAll));
 
     // Stage CO All-Core = -20 via 4 coarse decrements ('H' = -5 each)
@@ -269,6 +272,7 @@ fn tune_refuses_unprivileged_write_and_guards_extreme_values() {
 
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
     app.handle_key(press(KeyCode::Char('t')), &transport, &hw);
+    app.handle_key(press(KeyCode::Home), &transport, &hw);
 
     // Stage CO = -10, open modal, attempt confirm while unprivileged -> must refuse
     app.handle_key(press(KeyCode::Char('H')), &transport, &hw);
@@ -336,6 +340,7 @@ fn renders_tune_tab_and_confirm_modal_without_tty() {
 
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
     app.handle_key(press(KeyCode::Char('2')), &transport, &hw);
+    app.handle_key(press(KeyCode::Home), &transport, &hw);
     app.handle_key(press(KeyCode::Char('H')), &transport, &hw);
     app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
     app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
@@ -395,6 +400,7 @@ fn tune_hides_curve_shaper_when_firmware_unsupported() {
     );
 
     // Navigate down near the Curve Shaper banner so it's scrolled into view, and render
+    app.tune_cursor_active = true;
     app.tune_selected = params
         .iter()
         .position(|p| matches!(p, TuneParam::PboPpt))
@@ -589,6 +595,7 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
 
         // Render Monitor Overview, ClocksRails, and Tune tabs with APU telemetry at both sizes
         app.confirm_modal = None;
+        app.tune_cursor_active = true;
         app.tune_selected = params
             .iter()
             .position(|p| *p == TuneParam::ApuStapm)
@@ -1038,6 +1045,7 @@ fn tune_hides_single_ccd_clutter_shows_stock_defaults_and_reverts_to_stock() {
 
     // Pressing '0' on PPT Limit stages fused stock 88 W
     let params = app.tune_params(&hw);
+    app.tune_cursor_active = true;
     app.tune_selected = params.iter().position(|p| *p == TuneParam::PboPpt).unwrap();
     app.handle_key(press(KeyCode::Char('0')), &transport, &hw);
     assert_eq!(

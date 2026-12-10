@@ -423,7 +423,7 @@ impl App {
     }
 
     pub(super) fn selected_tune_param(&self, hw: &HardwareContext) -> Option<TuneParam> {
-        if self.tune_selected_section.is_some() {
+        if !self.tune_cursor_active || self.tune_selected_section.is_some() {
             return None;
         }
         let params = self.tune_params(hw);
@@ -456,6 +456,21 @@ impl App {
         if nav_rows.is_empty() {
             return;
         }
+        if !self.tune_cursor_active {
+            if delta > 0 {
+                self.tune_cursor_active = true;
+                let init_pos = ((delta - 1) as usize).min(nav_rows.len() - 1);
+                match &nav_rows[init_pos] {
+                    (_, Some(sec_id), _) => self.tune_selected_section = Some(sec_id.clone()),
+                    (_, None, Some(p_idx)) => {
+                        self.tune_selected_section = None;
+                        self.tune_selected = *p_idx;
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         let cur_pos = if let Some(ref sec_id) = self.tune_selected_section {
             nav_rows
                 .iter()
@@ -467,6 +482,11 @@ impl App {
                 .position(|(_, _, p)| *p == Some(self.tune_selected))
                 .unwrap_or(0)
         };
+        if delta < 0 && cur_pos == 0 {
+            self.tune_cursor_active = false;
+            self.tune_selected_section = None;
+            return;
+        }
         let next_pos =
             (cur_pos as isize + delta as isize).clamp(0, (nav_rows.len() - 1) as isize) as usize;
         match &nav_rows[next_pos] {
@@ -482,6 +502,7 @@ impl App {
     pub(super) fn move_tune_edge(&mut self, hw: &HardwareContext, to_end: bool) {
         let params = self.tune_params(hw);
         let rows = self.build_tune_rows(hw);
+        self.tune_cursor_active = true;
         if params.is_empty() {
             if to_end {
                 if let Some(TuneRow::SectionHeader { section_id, .. }) = rows.last() {
@@ -503,6 +524,7 @@ impl App {
         collapsed: bool,
     ) {
         self.set_section_collapsed(section_id, collapsed);
+        self.tune_cursor_active = true;
         self.tune_selected_section = Some(section_id.to_string());
         self.clamp_tune_selection(hw);
     }
@@ -1011,6 +1033,37 @@ impl App {
                 _ => None,
             })
             .collect();
+        let mut starts: Vec<(TuneSection, TuneParam)> = Vec::new();
+        for p in &all_params {
+            let s = p.section();
+            if starts.last().map(|(ls, _)| *ls) != Some(s) {
+                starts.push((s, *p));
+            }
+        }
+        if starts.is_empty() {
+            return;
+        }
+        if !self.tune_cursor_active {
+            let target_pos = if forward { 0 } else { starts.len() - 1 };
+            let (target_sec, first_param) = starts[target_pos];
+            let sec_id = match target_sec {
+                TuneSection::CurveOptimizer => "cpu:co",
+                TuneSection::CurveShaper => "cpu:shaper",
+                TuneSection::Pbo => "cpu:pbo",
+                TuneSection::Apu => "cpu:apu",
+                TuneSection::Cpufreq => "cpu:cpufreq",
+            };
+            self.set_section_collapsed(sec_id, false);
+            self.tune_cursor_active = true;
+            self.tune_selected_section = None;
+            if let Some(vis_idx) = self.tune_params(hw).iter().position(|p| *p == first_param) {
+                self.tune_selected = vis_idx;
+            }
+            return;
+        }
+        if starts.len() <= 1 {
+            return;
+        }
         let cur_sec = if let Some(ref sid) = self.tune_selected_section {
             match sid.as_str() {
                 "cpu:shaper" => Some(TuneSection::CurveShaper),
@@ -1027,17 +1080,6 @@ impl App {
         let Some(cur_sec) = cur_sec else {
             return;
         };
-
-        let mut starts: Vec<(TuneSection, TuneParam)> = Vec::new();
-        for p in &all_params {
-            let s = p.section();
-            if starts.last().map(|(ls, _)| *ls) != Some(s) {
-                starts.push((s, *p));
-            }
-        }
-        if starts.len() <= 1 {
-            return;
-        }
         let sec_pos = starts.iter().position(|(s, _)| *s == cur_sec).unwrap_or(0);
         let next_pos = if forward {
             (sec_pos + 1) % starts.len()

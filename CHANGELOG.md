@@ -2,6 +2,15 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.1] - 2026-12-10
+- **Fix false-positive `ALIB(0x0C)` thermal conflict warnings on desktop / `APAD` ACPI tables:**
+  - Updated the AML scanner (`scan_acpi_aml_table`) to filter out benign AMD `CPMCMN` `_SB.APAD` (`ACPI000C` Processor Aggregator Device) stubs and one-time boot `_INI` methods that invoke `ALIB(0x0C)` without writing `SMUF` power/thermal tags, referencing `TT*` thermal packages, or being driven by EC `_Qxx` / `_Lxx` / `_Exx` / WMI / thermal triggers.
+  - Prevented reverse-reachability call-graph traversal from matching device-local ACPI lifecycle names (`_INI`, `_STA`, `_REG`, `_CRS`, `_DSM`, etc.) or identically named methods across separate devices.
+- **TUI Tab Navigation & Layout Refinements (`zensmu top` & `zensmu-gui`):**
+  - Stopped preselecting the first parameter row (`CO All-Core`) or Memory editor row when switching into `[2:CPU]` or `[3:Memory]` (and fixed `←`/`→` arrow fallthrough on `[4:Test]`) so `←`/`→` navigate across all 5 tabs until `↓` / `PageDown` / `[` / `]` / mouse click enters list editing (`Esc` or `↑` from the top row returns to tab navigation).
+  - Clarified `CPU Max Clock` BIOS help and bounds (`{hi}=uncapped · sysfs scaling_max_freq`, explaining that PBO `Fmax` continues boosting above the static CPPC ceiling).
+  - Moved motherboard `Board:` details out of `Safety & Quick Actions`, `Driver Safety`, and PBO/CPU panels into `Monitor` only (`[1:Monitor]` in `zensmu top` and `Monitor` in `zensmu-gui`).
+
 ## [v0.13.0] - 2026-12-10
 - **ACPI EC / Thermal / Driver / Clock Conflict Detection & Safe Remediation:**
   - Added pure-Rust ACPI AML scanner inspecting `/sys/firmware/acpi/tables/{DSDT,SSDT*}` for `ALIB(0x0C)` thermal writers (e.g. `MTHA`/`MTHB` -> `SMUF` tags), EC `_Qxx` query chains, OEM `TT*` thermal tables, Lenovo `DYTC`, ASUS `DEVS`/`WMNB`, AMD `AMDI0100`/`APMF`, and EC `_GPE`, alongside runtime checks for competing drivers (`amd_pmf`, `acer_wmi`, `ideapad_laptop`, `thinkpad_acpi`, `asus_wmi`, `asus_armoury`, `hp_wmi`, `msi_ec`), userspace power daemons (`power-profiles-daemon`, `tuned`, `tlp`, `thermald`), `platform_profile`, active GPEs, and Linux `cpufreq`/`amd-pstate-epp`/SMT state.

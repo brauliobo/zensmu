@@ -33,6 +33,8 @@ fn tune_persist_and_service_modal_transitions_and_rendering() {
     let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
     app.handle_key(press(KeyCode::Char('2')), &transport, &hw);
     assert_eq!(app.active_tab, ViewTab::Cpu);
+    assert_eq!(app.selected_tune_param(&hw), None);
+    app.handle_key(press(KeyCode::Home), &transport, &hw);
 
     // 1. Pressing 'P' while staged changes exist must refuse with warning flash and NOT open modal
     app.handle_key(press(KeyCode::Char('H')), &transport, &hw);
@@ -212,30 +214,7 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
     app.poll_telemetry(&transport, &hw);
     app.refresh_mailbox(&transport, &hw);
 
-    // Verify proactive board/BIOS VRM note is shown on PBO param before any clamp occurs
-    app.active_tab = ViewTab::Cpu;
-    let params = app.tune_params(&hw);
-    app.tune_selected = params.iter().position(|p| *p == TuneParam::PboPpt).unwrap();
-    {
-        let backend = TestBackend::new(120, 36);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
-        let pre_text = buffer_text(&terminal);
-        assert!(
-            pre_text.contains("B450M")
-                && pre_text.contains("DS3H V2")
-                && pre_text.contains("BIOS F66")
-                && pre_text.contains("BIOS PBO Limits")
-                && pre_text.contains("PPT/TDC/EDC"),
-            "expected proactive board/BIOS VRM note before clamp:\n{pre_text}"
-        );
-        assert!(
-            pre_text.contains("TDP 105W") && pre_text.contains("TjMax 90°C"),
-            "expected fused TDP & TjMax in Tune PBO section header:\n{pre_text}"
-        );
-    }
-
-    // Verify Monitor tab shows TDP & TjMax
+    // Verify Monitor tab shows TDP, TjMax, and Board VRM note (board shown in Monitor, not Safety)
     {
         let backend = TestBackend::new(120, 36);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -245,6 +224,33 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
         assert!(
             over_text.contains("105W") && over_text.contains("90°C"),
             "expected TDP/TjMax in Monitor PBO summary:\n{over_text}"
+        );
+        assert!(
+            over_text.contains("B450M")
+                && over_text.contains("DS3H V2")
+                && over_text.contains("BIOS F66")
+                && over_text.contains("PPT/TDC/EDC"),
+            "expected Board/BIOS VRM note in Monitor tab:\n{over_text}"
+        );
+    }
+
+    // Verify Safety & Quick Actions card in CPU tab does NOT repeat the Board line
+    app.active_tab = ViewTab::Cpu;
+    let params = app.tune_params(&hw);
+    app.tune_cursor_active = true;
+    app.tune_selected = params.iter().position(|p| *p == TuneParam::PboPpt).unwrap();
+    {
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let pre_text = buffer_text(&terminal);
+        assert!(
+            !pre_text.contains("Board: Gigabyte"),
+            "Safety / CPU tab should not show Board note:\n{pre_text}"
+        );
+        assert!(
+            pre_text.contains("TDP 105W") && pre_text.contains("TjMax 90°C"),
+            "expected fused TDP & TjMax in Tune PBO section header:\n{pre_text}"
         );
     }
 
@@ -404,6 +410,7 @@ fn tui_detects_live_limit_drift_and_renders_acpi_conflicts_on_system_tab() {
     app.active_tab = ViewTab::Cpu;
     app.jump_tune_section(&hw, true);
     app.jump_tune_section(&hw, true);
+    app.jump_tune_section(&hw, true);
     app.move_tune_selection(&hw, 1);
     terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
     let cpu_text = buffer_text(&terminal);
@@ -551,6 +558,7 @@ fn tui_selected_param_omits_section_and_wraps_full_help_with_board_and_conflict_
     app.refresh_mailbox(&transport, &hw);
     app.active_tab = ViewTab::Cpu;
     let params = app.tune_params(&hw);
+    app.tune_cursor_active = true;
     app.tune_selected = params
         .iter()
         .position(|p| *p == TuneParam::PboTctl)
@@ -572,4 +580,52 @@ fn tui_selected_param_omits_section_and_wraps_full_help_with_board_and_conflict_
             "full BIOS help summary should not truncate at {w}x{h}:\n{text}"
         );
     }
+}
+
+#[test]
+fn tui_left_right_arrows_navigate_tabs_when_nothing_preselected_on_cpu_and_memory() {
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.refresh_memory(&transport, &hw);
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // Starting at Monitor: Right switches to CPU without preselecting CO All-Core
+    assert_eq!(app.active_tab, ViewTab::Monitor);
+    app.handle_key(press(KeyCode::Right), &transport, &hw);
+    assert_eq!(app.active_tab, ViewTab::Cpu);
+    assert!(!app.tune_cursor_active);
+    assert_eq!(app.selected_tune_param(&hw), None);
+    assert!(app.staged.is_empty());
+
+    // Pressing Right again navigates cleanly to Memory (never mutates CO All-Core!)
+    app.handle_key(press(KeyCode::Right), &transport, &hw);
+    assert_eq!(app.active_tab, ViewTab::Memory);
+    assert!(!app.mem_cursor_active);
+    assert!(app.staged.is_empty());
+
+    // Pressing Right again navigates cleanly to Test
+    app.handle_key(press(KeyCode::Right), &transport, &hw);
+    assert_eq!(app.active_tab, ViewTab::Test);
+
+    // Back to CPU via Left -> Left: still unselected; pressing Down twice enters CO All-Core,
+    // and pressing Esc exits back to tab navigation.
+    app.handle_key(press(KeyCode::Left), &transport, &hw);
+    app.handle_key(press(KeyCode::Left), &transport, &hw);
+    assert_eq!(app.active_tab, ViewTab::Cpu);
+    assert!(!app.tune_cursor_active);
+
+    app.handle_key(press(KeyCode::Down), &transport, &hw);
+    assert!(app.tune_cursor_active);
+    assert_eq!(app.tune_selected_section.as_deref(), Some("cpu:co"));
+    app.handle_key(press(KeyCode::Down), &transport, &hw);
+    assert_eq!(app.selected_tune_param(&hw), Some(TuneParam::CoAll));
+    app.handle_key(press(KeyCode::Left), &transport, &hw);
+    assert_eq!(app.staged.get(&TuneParam::CoAll), Some(&TuneValue::Int(-1)));
+
+    app.handle_key(press(KeyCode::Esc), &transport, &hw);
+    assert!(!app.tune_cursor_active);
+    app.handle_key(press(KeyCode::Left), &transport, &hw);
+    assert_eq!(app.active_tab, ViewTab::Monitor);
 }

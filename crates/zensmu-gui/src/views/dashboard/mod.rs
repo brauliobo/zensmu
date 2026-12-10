@@ -649,6 +649,17 @@ fn render_monitor_active_smu_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
             });
         }
 
+        if let Some(board) = crate::app::format_board_summary(&app.board_info) {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Board: {board} — BIOS PBO Limits / VRM firmware may cap PPT/TDC/EDC."
+                ))
+                .small()
+                .color(TEXT_MUTED),
+            );
+        }
+
         let acpi_warns = app.acpi_report.warning_count();
         let has_clock_cap = app
             .acpi_report

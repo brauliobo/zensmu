@@ -20,8 +20,13 @@ impl App {
         self.active_tab = tab;
         match tab {
             ViewTab::Monitor => {}
-            ViewTab::Cpu => self.clamp_tune_selection(hw),
+            ViewTab::Cpu => {
+                self.tune_cursor_active = false;
+                self.tune_selected_section = None;
+                self.clamp_tune_selection(hw);
+            }
             ViewTab::Memory => {
+                self.mem_cursor_active = false;
                 if self.memory.is_none() {
                     self.refresh_memory(transport, hw);
                 }
@@ -147,8 +152,15 @@ impl App {
                 self.help_scroll = 0;
             }
             KeyCode::Esc => {
-                self.show_help = false;
-                self.help_scroll = 0;
+                if self.show_help {
+                    self.show_help = false;
+                    self.help_scroll = 0;
+                } else if self.active_tab == ViewTab::Cpu && self.tune_cursor_active {
+                    self.tune_cursor_active = false;
+                    self.tune_selected_section = None;
+                } else if self.active_tab == ViewTab::Memory && self.mem_cursor_active {
+                    self.mem_cursor_active = false;
+                }
             }
             KeyCode::Tab => {
                 let next = self.active_tab.next();
@@ -201,14 +213,18 @@ impl App {
             KeyCode::Char('H') => self.adjust_selected_param(hw, -1, true),
             KeyCode::Char('L') => self.adjust_selected_param(hw, 1, true),
             KeyCode::Left | KeyCode::Char('h') => {
-                if let Some(sec_id) = self.tune_selected_section.clone() {
+                if !self.tune_cursor_active {
+                    self.handle_non_tune_key(key.code, transport, hw);
+                } else if let Some(sec_id) = self.tune_selected_section.clone() {
                     self.set_cpu_section_collapsed(hw, &sec_id, true);
                 } else {
                     self.adjust_selected_param(hw, -1, shifted && key.code == KeyCode::Left);
                 }
             }
             KeyCode::Right | KeyCode::Char('l') => {
-                if let Some(sec_id) = self.tune_selected_section.clone() {
+                if !self.tune_cursor_active {
+                    self.handle_non_tune_key(key.code, transport, hw);
+                } else if let Some(sec_id) = self.tune_selected_section.clone() {
                     self.set_cpu_section_collapsed(hw, &sec_id, false);
                 } else {
                     self.adjust_selected_param(hw, 1, shifted && key.code == KeyCode::Right);
@@ -344,37 +360,45 @@ impl App {
                     KeyCode::Char('[') => self.jump_mem_section(false),
                     KeyCode::Char(']') => self.jump_mem_section(true),
                     KeyCode::Left | KeyCode::Char('h') => {
-                        let sec = match self.build_mem_rows().get(self.mem_selected) {
-                            Some(super::app::MemEditRow::Section { section_id, .. }) => {
-                                Some(section_id.clone())
-                            }
-                            _ => None,
-                        };
-                        if let Some(sec_id) = sec {
-                            self.set_section_collapsed(&sec_id, true);
+                        if !self.mem_cursor_active {
+                            self.handle_non_tune_key(key.code, transport, hw);
                         } else {
-                            self.adjust_mem_param(if shifted && key.code == KeyCode::Left {
-                                -5
+                            let sec = match self.build_mem_rows().get(self.mem_selected) {
+                                Some(super::app::MemEditRow::Section { section_id, .. }) => {
+                                    Some(section_id.clone())
+                                }
+                                _ => None,
+                            };
+                            if let Some(sec_id) = sec {
+                                self.set_section_collapsed(&sec_id, true);
                             } else {
-                                -1
-                            });
+                                self.adjust_mem_param(if shifted && key.code == KeyCode::Left {
+                                    -5
+                                } else {
+                                    -1
+                                });
+                            }
                         }
                     }
                     KeyCode::Right | KeyCode::Char('l') => {
-                        let sec = match self.build_mem_rows().get(self.mem_selected) {
-                            Some(super::app::MemEditRow::Section { section_id, .. }) => {
-                                Some(section_id.clone())
-                            }
-                            _ => None,
-                        };
-                        if let Some(sec_id) = sec {
-                            self.set_section_collapsed(&sec_id, false);
+                        if !self.mem_cursor_active {
+                            self.handle_non_tune_key(key.code, transport, hw);
                         } else {
-                            self.adjust_mem_param(if shifted && key.code == KeyCode::Right {
-                                5
+                            let sec = match self.build_mem_rows().get(self.mem_selected) {
+                                Some(super::app::MemEditRow::Section { section_id, .. }) => {
+                                    Some(section_id.clone())
+                                }
+                                _ => None,
+                            };
+                            if let Some(sec_id) = sec {
+                                self.set_section_collapsed(&sec_id, false);
                             } else {
-                                1
-                            });
+                                self.adjust_mem_param(if shifted && key.code == KeyCode::Right {
+                                    5
+                                } else {
+                                    1
+                                });
+                            }
                         }
                     }
                     KeyCode::Char('H') => self.adjust_mem_param(-5),
@@ -472,7 +496,7 @@ impl App {
                 } else if self.show_help {
                     self.help_scroll = self.help_scroll.saturating_sub(3);
                 } else if self.active_tab == ViewTab::Cpu && in_rect(hb.cpu_list_area) {
-                    self.tune_selected = self.tune_selected.saturating_sub(2);
+                    self.move_tune_selection(hw, -2);
                 } else if self.active_tab == ViewTab::Memory && in_rect(hb.mem_list_area) {
                     self.move_mem_selection(-2);
                 }
@@ -485,10 +509,7 @@ impl App {
                 } else if self.show_help {
                     self.help_scroll = self.help_scroll.saturating_add(3);
                 } else if self.active_tab == ViewTab::Cpu && in_rect(hb.cpu_list_area) {
-                    let count = self.tune_params(hw).len();
-                    if count > 0 {
-                        self.tune_selected = (self.tune_selected + 2).min(count - 1);
-                    }
+                    self.move_tune_selection(hw, 2);
                 } else if self.active_tab == ViewTab::Memory && in_rect(hb.mem_list_area) {
                     self.move_mem_selection(2);
                 }
@@ -580,6 +601,7 @@ impl App {
                     if in_rect(rect) {
                         match target {
                             CpuRowTarget::Param(param_idx) => {
+                                self.tune_cursor_active = true;
                                 self.tune_selected_section = None;
                                 self.tune_selected = param_idx;
                             }
@@ -606,6 +628,7 @@ impl App {
                             }
                             _ => None,
                         };
+                        self.mem_cursor_active = true;
                         self.mem_selected = row_idx;
                         if let Some(sec_id) = toggle_id {
                             self.toggle_mem_section(&sec_id);
