@@ -286,18 +286,53 @@ fn decode_pm_table_inner(
     let (apu_slow_limit_w, apu_slow_value_w) =
         read_opt_dptc_pair(layout.apu_slow_limit_w, layout.apu_slow_value_w);
 
+    let raw_ppt_limit = read_f32_sane(raw, layout.ppt_limit_w, 0.0, 2000.0);
+    let ppt_limit_w = if layout.ppt_actual_w.is_some() || layout.socket_power_w.is_some() {
+        raw_ppt_limit.filter(|&w| w > 0.0)
+    } else {
+        raw_ppt_limit
+    };
+    let raw_ppt_value = read_f32_sane(raw, layout.ppt_value_w, 0.0, 2000.0);
+    let ppt_value_w = if layout.ppt_actual_w.is_some() || layout.socket_power_w.is_some() {
+        raw_ppt_value
+            .filter(|&w| w > 0.0)
+            .or_else(|| read_f32_sane(raw, layout.ppt_actual_w, 0.001, 2000.0))
+            .or_else(|| read_f32_sane(raw, layout.socket_power_w, 0.001, 2000.0))
+            .or(raw_ppt_value)
+    } else {
+        raw_ppt_value
+    };
+
+    let raw_tctl_limit = read_f32_sane(raw, layout.tctl_limit_c, -40.0, 200.0);
+    let tctl_limit_c = if layout.thm_actual_c.is_some() {
+        raw_tctl_limit.filter(|&c| c > 0.0)
+    } else {
+        raw_tctl_limit
+    };
+    let raw_tctl_value = read_f32_sane(raw, layout.tctl_value_c, -40.0, 200.0);
+    let tctl_value_c = if layout.thm_actual_c.is_some() {
+        raw_tctl_value
+            .filter(|v| v.abs() >= 0.001)
+            .or_else(|| {
+                read_f32_sane(raw, layout.thm_actual_c, -40.0, 200.0).filter(|v| v.abs() >= 0.001)
+            })
+            .or(raw_tctl_value)
+    } else {
+        raw_tctl_value
+    };
+
     Ok(TelemetrySnapshot {
         codename,
         table_version: version,
         table_size: raw.len(),
-        ppt_limit_w: read_f32_sane(raw, layout.ppt_limit_w, 0.0, 2000.0),
-        ppt_value_w: read_f32_sane(raw, layout.ppt_value_w, 0.0, 2000.0),
+        ppt_limit_w,
+        ppt_value_w,
         tdc_limit_a: read_f32_sane(raw, layout.tdc_limit_a, 0.0, 2000.0),
         tdc_value_a,
         edc_limit_a: read_f32_sane(raw, layout.edc_limit_a, 0.0, 2000.0),
         edc_value_a,
-        tctl_limit_c: read_f32_sane(raw, layout.tctl_limit_c, -40.0, 200.0),
-        tctl_value_c: read_f32_sane(raw, layout.tctl_value_c, -40.0, 200.0),
+        tctl_limit_c,
+        tctl_value_c,
         ccd_temps_c: BTreeMap::new(),
         stapm_limit_w,
         stapm_value_w,
@@ -410,6 +445,11 @@ pub(crate) fn read_telemetry_with_cores(
         max_size,
         Some(hw.topology.physical_cores),
     )?;
+    if snapshot.tctl_value_c.is_none_or(|v| v.abs() < 0.001) {
+        if let Some(hwmon_tctl) = transport.read_tctl_temp_c() {
+            snapshot.tctl_value_c = Some(hwmon_tctl);
+        }
+    }
     snapshot.ccd_temps_c = if hw.topology.ccd_count > 1 {
         let temps = transport.read_ccd_temps_c();
         if temps.len() > 1 {

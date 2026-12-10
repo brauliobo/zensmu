@@ -727,6 +727,14 @@ impl SmuTransport for SysfsTransport {
             None
         }
     }
+
+    fn read_tctl_temp_c(&self) -> Option<f32> {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            crate::hw::hwmon::read_cpu_tctl_c()
+        } else {
+            None
+        }
+    }
 }
 
 fn read_i2c_hwmon_temp_c(dev_dir: &Path) -> Option<f32> {

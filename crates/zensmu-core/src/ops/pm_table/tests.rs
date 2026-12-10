@@ -1122,3 +1122,86 @@ fn cyan_skillfish_bc250_real_gpu_metrics_v2_2_capture_decodes_telemetry_and_core
     assert!((fb_snap.ppt_value_w.unwrap() - 39.824).abs() < 1e-3);
     assert_eq!(fb_snap.tctl_value_c, Some(60.25));
 }
+
+#[test]
+fn vermeer_0x00380905_falls_back_to_actual_power_thermal_and_hwmon_tctl() {
+    // Live Vermeer 5800X (0x00380905, SMU 56.78.0, MSI B450, issue #46) leaves
+    // 0x000/0x004 (PPT) and 0x010/0x014 (THM) at 0.0 while 0x034/0x074 (PPT_ACTUAL /
+    // SOCKET_POWER) and 0x044 (THM_ACTUAL) report live telemetry.
+    let mut raw = vec![0u8; 0x5D0];
+    write_f32(&mut raw, 0x008, 82.000); // TDC limit
+    write_f32(&mut raw, 0x00C, 6.508); // TDC value
+    write_f32(&mut raw, 0x020, 180.000); // EDC limit
+    write_f32(&mut raw, 0x024, 89.207); // EDC raw
+    write_f32(&mut raw, 0x034, 31.136); // PPT_ACTUAL
+    write_f32(&mut raw, 0x044, 27.274); // THM_ACTUAL
+    write_f32(&mut raw, 0x074, 31.136); // SOCKET_POWER
+    write_f32(&mut raw, 0x0B4, 1.062); // VDDCR_SOC
+    write_f32(&mut raw, 0x0C0, 1964.868); // FCLK
+    write_f32(&mut raw, 0x0C8, 1964.868); // UCLK
+    write_f32(&mut raw, 0x0CC, 1964.868); // MCLK
+    write_f32(&mut raw, 0x248, 0.403); // AVG_CORE_COUNT
+
+    let snap = decode_pm_table(Codename::Vermeer, 0x0038_0905, &raw).unwrap();
+    assert_eq!(snap.ppt_limit_w, None);
+    assert_eq!(snap.ppt_value_w, Some(31.136));
+    assert_eq!(snap.tdc_limit_a, Some(82.0));
+    assert_eq!(snap.tdc_value_a, Some(6.508));
+    assert_eq!(snap.edc_limit_a, Some(180.0));
+    assert_eq!(snap.tctl_limit_c, None);
+    assert_eq!(snap.tctl_value_c, Some(27.274));
+    assert_eq!(snap.fclk_mhz, Some(1964.868));
+    assert_eq!(snap.vddcr_soc_v, Some(1.062));
+
+    // When 0x034 PPT_ACTUAL is also 0.0, SOCKET_POWER (0x074) provides package power.
+    write_f32(&mut raw, 0x034, 0.0);
+    let snap2 = decode_pm_table(Codename::Vermeer, 0x0038_0905, &raw).unwrap();
+    assert_eq!(snap2.ppt_value_w, Some(31.136));
+
+    // When both 0x014 and 0x044 are 0.0, read_telemetry falls back to hwmon Tctl.
+    write_f32(&mut raw, 0x044, 0.0);
+    struct HwmonTctlTransport(Vec<u8>);
+    impl SmuTransport for HwmonTctlTransport {
+        fn read_info(&self) -> Result<crate::transport::DriverSysfsInfo> {
+            Ok(crate::transport::DriverSysfsInfo {
+                drv_version: "0.4.2".into(),
+                smu_version: "56.78.0".into(),
+                codename_id: Codename::Vermeer as u32,
+                mp1_if_version: 2,
+                has_rsmu: true,
+                has_pm_table: true,
+                pm_table_version: Some(0x0038_0905),
+                pm_table_size: Some(0x5D0),
+            })
+        }
+        fn read_pm_table(&self) -> Result<Vec<u8>> {
+            Ok(self.0.clone())
+        }
+        fn send_command(
+            &self,
+            _m: crate::types::Mailbox,
+            _op: u32,
+            _a: crate::types::SmuArgs,
+            _v: Option<u32>,
+        ) -> Result<crate::transport::MailboxResponse> {
+            unreachable!()
+        }
+        fn read_smn(&self, _addr: u32) -> Result<u32> {
+            Ok(0)
+        }
+        fn read_tctl_temp_c(&self) -> Option<f32> {
+            Some(42.5)
+        }
+    }
+    let transport = HwmonTctlTransport(raw);
+    let hw = HardwareContext {
+        driver: transport.read_info().unwrap(),
+        codename: Codename::Vermeer,
+        cpuid: None,
+        topology: CpuTopology::synthetic(1, 8, 2),
+        capabilities: capabilities_for(Codename::Vermeer).unwrap(),
+    };
+    let live = read_telemetry(&transport, &hw).unwrap();
+    assert_eq!(live.ppt_value_w, Some(31.136));
+    assert_eq!(live.tctl_value_c, Some(42.5));
+}

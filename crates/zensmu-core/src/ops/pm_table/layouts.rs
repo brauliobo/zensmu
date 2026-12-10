@@ -23,10 +23,17 @@ pub(super) struct PmTableLayout {
     pub(super) min_size: usize,
     pub(super) ppt_limit_w: Option<usize>,
     pub(super) ppt_value_w: Option<usize>,
+    /// Zen 2 / Zen 3 fallback power offsets (`PPT_ACTUAL` / `SOCKET_POWER`) used when
+    /// BIOS/SMU leaves the primary `PPT_LIMIT`/`PPT_VALUE` slots (`0x000`/`0x004`) at `0.0`.
+    pub(super) ppt_actual_w: Option<usize>,
+    pub(super) socket_power_w: Option<usize>,
     pub(super) tdc_limit_a: Option<usize>,
     pub(super) tdc_value_a: Option<usize>,
     pub(super) tctl_limit_c: Option<usize>,
     pub(super) tctl_value_c: Option<usize>,
+    /// Zen 2 / Zen 3 fallback thermal offset (`THM_ACTUAL`) used when
+    /// BIOS/SMU leaves `THM_LIMIT`/`THM_VALUE` (`0x010`/`0x014`) at `0.0`.
+    pub(super) thm_actual_c: Option<usize>,
     pub(super) edc_limit_a: Option<usize>,
     pub(super) edc_value_a: Option<usize>,
     pub(super) edc_c0_scaling: Option<EdcC0Scaling>,
@@ -276,10 +283,13 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 min_size: 0x228,
                 ppt_limit_w: Some(0x000),
                 ppt_value_w: Some(0x004),
+                ppt_actual_w: Some(0x034),
+                socket_power_w: Some(0x074),
                 tdc_limit_a: Some(0x008),
                 tdc_value_a: Some(0x00C),
                 tctl_limit_c: Some(0x010),
                 tctl_value_c: Some(0x014),
+                thm_actual_c: Some(0x044),
                 edc_limit_a: Some(0x020),
                 edc_value_a: Some(0x024),
                 vddcr_soc_v: Some(0x0B0),
@@ -293,7 +303,7 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             0x0038_0505 | 0x0038_0605 | 0x0038_0705 | 0x0038_0804 | 0x0038_0805 | 0x0038_0904
             | 0x0038_0905 => {
                 // Verified C0-residency & AVG_CORE_COUNT offsets from ryzen_monitor
-                // pm_tables.c and live 5950X (0x0038_0805, issue #11) / 5800X3D (0x0038_0905) dumps.
+                // pm_tables.c and live 5950X (0x0038_0805, issue #11) / 5800X (0x0038_0905, issue #46) dumps.
                 let edc_c0_scaling = match version {
                     0x0038_0804 => Some(EdcC0Scaling {
                         core_c0_offset: 0x464,
@@ -321,10 +331,13 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                     min_size: 0x230,
                     ppt_limit_w: Some(0x000),
                     ppt_value_w: Some(0x004),
+                    ppt_actual_w: Some(0x034),
+                    socket_power_w: Some(0x074),
                     tdc_limit_a: Some(0x008),
                     tdc_value_a: Some(0x00C),
                     tctl_limit_c: Some(0x010),
                     tctl_value_c: Some(0x014),
+                    thm_actual_c: Some(0x044),
                     edc_limit_a: Some(0x020),
                     edc_value_a: Some(0x024),
                     edc_c0_scaling,
@@ -365,10 +378,13 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                 min_size,
                 ppt_limit_w: Some(0x000),
                 ppt_value_w: Some(0x004),
+                ppt_actual_w: Some(0x034),
+                socket_power_w: Some(0x074),
                 tdc_limit_a: Some(0x008),
                 tdc_value_a: Some(0x00C),
                 tctl_limit_c: Some(0x010),
                 tctl_value_c: Some(0x014),
+                thm_actual_c: Some(0x044),
                 edc_limit_a: Some(0x020),
                 edc_value_a: Some(0x024),
                 edc_c0_scaling,

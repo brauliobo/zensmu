@@ -133,6 +133,12 @@ pub trait SmuTransport: Send + Sync {
         std::collections::BTreeMap::new()
     }
 
+    /// Read optional CPU `Tctl` temperature in °C from Linux `hwmon`
+    /// (`k10temp`/`zenpower*`) as a fallback when a PM table leaves `THM_VALUE` at `0.0`.
+    fn read_tctl_temp_c(&self) -> Option<f32> {
+        None
+    }
+
     /// Read optional unprivileged `amdgpu` `gpu_metrics` + `hwmon` telemetry
     /// (used for semi-custom APUs such as Cyan Skillfish / AMD BC-250 where SMU
     /// telemetry is served by `amdgpu` rather than a `ryzen_smu` PM table).

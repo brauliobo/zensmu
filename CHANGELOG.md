@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.12.1] - 2026-12-10
+- **Vermeer / Matisse PM table `PPT` & `Tctl` zero-slot fallbacks (`#46`):**
+  - On Vermeer (`0x002D_*`, `0x0038_*`) and Matisse (`0x0024_*`) SMU firmwares where `PPT_LIMIT` (`0x000`), `PPT_VALUE` (`0x004`), `THM_LIMIT` (`0x010`), or `THM_VALUE` (`0x014`) read `0.0` (e.g. Ryzen 7 5800X `0x00380905` on SMU `56.78.0`), `zensmu` now falls back automatically to live PM-table **`PPT_ACTUAL` (`0x034`) / `SOCKET_POWER` (`0x074`)** for package power and **`THM_ACTUAL` (`0x044`)** (and Linux `hwmon` `k10temp`/`zenpower*` `Tctl` if still absent/zero) for `Tctl` temperature, while reporting unpopulated `0.0` limit slots as unavailable (`None`) instead of `0.0 W` / `0.0 °C`.
+- Expanded [README.md](README.md) with full `v0.12.0` features, TUI/GUI controls, and CLI examples.
+
 ## [v0.12.0] - 2026-12-09
 - **Memory Timings, SPD/SMBIOS, ACPI AOD & ABL Lock Detection (`#45`):**
   - Added full memory inspection via `zensmu memory` (`--all-channels`, `--aod-params`), `zensmu memory spd`, `[3:Memory]` in `zensmu top`, and the `Memory` tab in `zensmu-gui`:

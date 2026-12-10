@@ -27,6 +27,48 @@ pub fn read_amdgpu_apu_telemetry() -> Option<AmdgpuApuTelemetry> {
     read_amdgpu_apu_telemetry_from_dirs(Path::new("/sys/class/hwmon"), Path::new("/sys/class/drm"))
 }
 
+fn sorted_hwmon_dirs(hwmon_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(hwmon_root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(u32, String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let num = name
+                .strip_prefix("hwmon")?
+                .parse::<u32>()
+                .unwrap_or(u32::MAX);
+            Some((num, name, e.path()))
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    dirs.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// Read unprivileged CPU `Tctl` temperature in °C from `/sys/class/hwmon`
+/// (`k10temp`, `zenpower`, `zenpower3`, `zenpower5`).
+pub fn read_cpu_tctl_c() -> Option<f32> {
+    read_cpu_tctl_c_from_dir(Path::new("/sys/class/hwmon"))
+}
+
+/// Deterministic directory-parameterized reader for [`read_cpu_tctl_c`].
+pub fn read_cpu_tctl_c_from_dir(hwmon_root: &Path) -> Option<f32> {
+    for dir in sorted_hwmon_dirs(hwmon_root) {
+        let Some(chip) = read_trimmed(&dir.join("name")) else {
+            continue;
+        };
+        if AMD_CPU_HWMON_CHIPS.contains(&chip.as_str()) {
+            if let Some(t) =
+                read_labeled_sensor(&dir, "temp", "_input", "tctl", 1000.0, -40.0..=200.0)
+            {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
 /// Deterministic directory-parameterized reader for [`AmdgpuApuTelemetry`].
 pub fn read_amdgpu_apu_telemetry_from_dirs(
     hwmon_root: &Path,
@@ -38,65 +80,39 @@ pub fn read_amdgpu_apu_telemetry_from_dirs(
 
     let mut out = AmdgpuApuTelemetry {
         gpu_metrics,
+        k10temp_tctl_c: read_cpu_tctl_c_from_dir(hwmon_root),
         ..Default::default()
     };
 
-    if let Ok(entries) = fs::read_dir(hwmon_root) {
-        let mut dirs: Vec<(u32, String, PathBuf)> = entries
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let num = name
-                    .strip_prefix("hwmon")?
-                    .parse::<u32>()
-                    .unwrap_or(u32::MAX);
-                Some((num, name, e.path()))
-            })
-            .collect();
-        dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-        for (_, _, dir) in dirs {
-            let Some(chip) = read_trimmed(&dir.join("name")) else {
-                continue;
-            };
-            if AMD_CPU_HWMON_CHIPS.contains(&chip.as_str()) {
-                if out.k10temp_tctl_c.is_none() {
-                    out.k10temp_tctl_c =
-                        read_labeled_sensor(&dir, "temp", "_input", "tctl", 1000.0, -40.0..=200.0);
-                }
-            } else if chip == "amdgpu" {
-                if out.amdgpu_ppt_w.is_none() {
-                    out.amdgpu_ppt_w = read_labeled_sensor(
-                        &dir,
-                        "power",
-                        "_average",
-                        "ppt",
-                        1_000_000.0,
-                        0.0..=2000.0,
-                    )
-                    .or_else(|| {
-                        read_labeled_sensor(
-                            &dir,
-                            "power",
-                            "_input",
-                            "ppt",
-                            1_000_000.0,
-                            0.0..=2000.0,
-                        )
-                    });
-                }
-                if out.amdgpu_edge_c.is_none() {
-                    out.amdgpu_edge_c =
-                        read_labeled_sensor(&dir, "temp", "_input", "edge", 1000.0, -40.0..=200.0);
-                }
-                if out.amdgpu_vddnb_v.is_none() {
-                    out.amdgpu_vddnb_v =
-                        read_labeled_sensor(&dir, "in", "_input", "vddnb", 1000.0, 0.05..=3.0);
-                }
-                if out.amdgpu_vddgfx_v.is_none() {
-                    out.amdgpu_vddgfx_v =
-                        read_labeled_sensor(&dir, "in", "_input", "vddgfx", 1000.0, 0.05..=3.0);
-                }
+    for dir in sorted_hwmon_dirs(hwmon_root) {
+        let Some(chip) = read_trimmed(&dir.join("name")) else {
+            continue;
+        };
+        if chip == "amdgpu" {
+            if out.amdgpu_ppt_w.is_none() {
+                out.amdgpu_ppt_w = read_labeled_sensor(
+                    &dir,
+                    "power",
+                    "_average",
+                    "ppt",
+                    1_000_000.0,
+                    0.0..=2000.0,
+                )
+                .or_else(|| {
+                    read_labeled_sensor(&dir, "power", "_input", "ppt", 1_000_000.0, 0.0..=2000.0)
+                });
+            }
+            if out.amdgpu_edge_c.is_none() {
+                out.amdgpu_edge_c =
+                    read_labeled_sensor(&dir, "temp", "_input", "edge", 1000.0, -40.0..=200.0);
+            }
+            if out.amdgpu_vddnb_v.is_none() {
+                out.amdgpu_vddnb_v =
+                    read_labeled_sensor(&dir, "in", "_input", "vddnb", 1000.0, 0.05..=3.0);
+            }
+            if out.amdgpu_vddgfx_v.is_none() {
+                out.amdgpu_vddgfx_v =
+                    read_labeled_sensor(&dir, "in", "_input", "vddgfx", 1000.0, 0.05..=3.0);
             }
         }
     }
@@ -329,6 +345,7 @@ mod tests {
 
         let apu = read_amdgpu_apu_telemetry_from_dirs(&hwmon, &drm).unwrap();
         assert_eq!(apu.k10temp_tctl_c, Some(60.6));
+        assert_eq!(read_cpu_tctl_c_from_dir(&hwmon), Some(60.6));
         assert_eq!(apu.amdgpu_edge_c, Some(59.0));
         assert_eq!(apu.amdgpu_ppt_w, Some(120.5));
         assert_eq!(apu.amdgpu_vddgfx_v, Some(0.693));
