@@ -45,6 +45,7 @@ impl App {
         self.refresh_mailbox(transport, hw);
         self.refresh_memory(transport, hw);
         self.refresh_persist_status(hw);
+        self.refresh_acpi_report();
         if self.mailbox_note.is_some() {
             self.set_flash("Telemetry refreshed (SMU mailbox requires sudo)");
         } else {
@@ -432,6 +433,9 @@ impl App {
                 KeyCode::Char('s') => self.save_live_profile(transport, hw),
                 KeyCode::Char('P') => self.open_persist_live_modal(),
                 KeyCode::Char('E') => self.open_toggle_service_modal(hw),
+                KeyCode::Char('F') => self.open_toggle_enforce_modal(hw),
+                KeyCode::Char('U') => self.open_unlock_cpufreq_modal(),
+                KeyCode::Char('M') => self.open_toggle_driver_modal(),
                 KeyCode::Char('C') => self.open_clear_boot_guard_modal(),
                 _ => self.handle_non_tune_key(key.code, transport, hw),
             },

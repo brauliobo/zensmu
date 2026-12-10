@@ -1,5 +1,6 @@
 //! Declarative TOML profiles, rollback/reset, boot-loop guard, and daemon cards.
 
+mod conflicts;
 mod exporter;
 mod persistence;
 mod recorder;
@@ -8,6 +9,7 @@ use crate::app::ZensmuApp;
 use crate::elevate::{CliAction, TITLE_RESET_BOOT_BASELINE, TITLE_RESET_FACTORY_STOCK};
 use crate::views::theme::*;
 use crate::views::widgets::{card_frame, cta_button, muted_pill, render_tab_header, tinted_pill};
+use conflicts::render_conflicts_card;
 use eframe::egui::{self, RichText, Ui};
 use exporter::render_exporter_card;
 use persistence::render_persistence_card;
@@ -29,6 +31,8 @@ pub fn render_system(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
     let has_hw = app.hw.is_some();
 
     render_persistence_card(app, ui, ctx, has_hw, busy);
+    ui.add_space(12.0);
+    render_conflicts_card(app, ui, ctx, has_hw, busy);
     ui.add_space(12.0);
     render_recorder_card(app, ui, ctx, has_hw);
     ui.add_space(12.0);

@@ -235,6 +235,19 @@ impl DebugReport {
             let _ = writeln!(md, "| DRM `gpu_metrics` | {summary} |");
         }
 
+        if let Some(ref acpi) = self.acpi_conflicts {
+            if !acpi.conflicts.is_empty() {
+                let items: Vec<String> = acpi
+                    .conflicts
+                    .iter()
+                    .map(|c| format!("`{}` ({})", escape_md_cell(&c.id), escape_md_cell(&c.title)))
+                    .collect();
+                let _ = writeln!(md, "| ACPI / Thermal Handlers | {} |", items.join("; "));
+            } else if let Some(ref pp) = acpi.platform_profile {
+                let _ = writeln!(md, "| ACPI `platform_profile` | `{}` |", escape_md_cell(pp));
+            }
+        }
+
         if self.driver.is_some() {
             if let Some(ref err) = self.driver_error {
                 let _ = writeln!(

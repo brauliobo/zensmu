@@ -6,7 +6,7 @@ use super::super::super::palette;
 use super::super::super::types::{format_board_cap, param_unit, FlashKind, TuneSection};
 use super::format::{
     format_live_param_display, format_stock_param_display, format_tune_param_label,
-    format_tune_value, param_base_bounds_summary,
+    format_tune_value_for, param_base_bounds_summary,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -15,26 +15,48 @@ use ratatui::widgets::{Padding, Paragraph, Wrap};
 use ratatui::Frame;
 use zensmu_core::hw::identity::HardwareContext;
 
+fn line_plain_text(line: &Line<'_>) -> String {
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+fn estimate_lines_height(lines: &[Line<'_>], inner_w: usize) -> u16 {
+    let w = inner_w.max(12);
+    lines
+        .iter()
+        .map(|l| estimate_wrapped_lines(&line_plain_text(l), w).max(1))
+        .sum::<usize>()
+        .max(1) as u16
+}
+
 pub(super) fn draw_tune_inspector_pane(
     frame: &mut Frame,
     area: Rect,
     app: &App,
     hw: &HardwareContext,
 ) {
+    let inner_w = area.width.saturating_sub(4).max(12) as usize;
+    let sel_lines = build_selected_param_lines(app, hw);
+    let sel_needed_h = estimate_lines_height(&sel_lines, inner_w) + 2;
+
     if let Some((ref msg, kind)) = app.last_alert {
-        let inner_w = area.width.saturating_sub(4).max(12) as usize;
         let alert_h = (estimate_wrapped_lines(msg, inner_w).clamp(1, 5) as u16) + 2;
-        let constraints = if area.height >= 26 {
+        let max_sel = area
+            .height
+            .saturating_sub(alert_h + 10)
+            .max(sel_needed_h.min(area.height.saturating_sub(alert_h + 6)))
+            .max(8);
+        let sel_h = sel_needed_h.min(max_sel);
+        let constraints = if area.height >= sel_h + alert_h + 10 {
             [
-                Constraint::Length(10),
+                Constraint::Length(sel_h),
                 Constraint::Length(7),
-                Constraint::Min(5),
+                Constraint::Min(4),
                 Constraint::Length(alert_h),
             ]
         } else {
             [
-                Constraint::Percentage(36),
-                Constraint::Percentage(26),
+                Constraint::Length(sel_h.min(area.height.saturating_sub(alert_h + 6))),
+                Constraint::Min(4),
                 Constraint::Min(4),
                 Constraint::Length(alert_h.min(area.height / 3).max(3)),
             ]
@@ -44,7 +66,7 @@ pub(super) fn draw_tune_inspector_pane(
             .constraints(constraints)
             .split(area);
 
-        draw_selected_param_card(frame, chunks[0], app, hw);
+        render_selected_param_card(frame, chunks[0], sel_lines);
         draw_boot_persistence_card(frame, chunks[1], app);
         draw_safety_actions_card(frame, chunks[2], app);
         draw_last_event_card(frame, chunks[3], msg, kind);
@@ -52,21 +74,23 @@ pub(super) fn draw_tune_inspector_pane(
     }
 
     let persist_h = if app.persist_status.boot_guard_tripped {
-        9
-    } else {
         8
+    } else {
+        7
     };
-    let constraints = if area.height >= 26 {
+    let max_sel = area.height.saturating_sub(persist_h + 4).max(9);
+    let sel_h = sel_needed_h.min(max_sel);
+    let constraints = if area.height >= sel_h + persist_h + 4 {
         [
-            Constraint::Length(11),
+            Constraint::Length(sel_h),
             Constraint::Length(persist_h),
-            Constraint::Min(8),
+            Constraint::Min(4),
         ]
     } else {
         [
-            Constraint::Percentage(36),
-            Constraint::Percentage(32),
-            Constraint::Percentage(32),
+            Constraint::Length(sel_h.min(area.height.saturating_sub(8))),
+            Constraint::Min(4),
+            Constraint::Min(4),
         ]
     };
     let chunks = Layout::default()
@@ -74,7 +98,7 @@ pub(super) fn draw_tune_inspector_pane(
         .constraints(constraints)
         .split(area);
 
-    draw_selected_param_card(frame, chunks[0], app, hw);
+    render_selected_param_card(frame, chunks[0], sel_lines);
     draw_boot_persistence_card(frame, chunks[1], app);
     draw_safety_actions_card(frame, chunks[2], app);
 }
@@ -100,16 +124,16 @@ pub(super) fn draw_last_event_card(frame: &mut Frame, area: Rect, msg: &str, kin
     frame.render_widget(para, inner);
 }
 
-pub(super) fn draw_selected_param_card(
-    frame: &mut Frame,
-    area: Rect,
-    app: &App,
-    hw: &HardwareContext,
-) {
+fn render_selected_param_card(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
     let block = styled_block(" Selected Parameter ", palette::CYAN).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if !lines.is_empty() {
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    }
+}
 
+fn build_selected_param_lines(app: &App, hw: &HardwareContext) -> Vec<Line<'static>> {
     let Some(param) = app.selected_tune_param(hw) else {
         if let Some(ref sec_id) = app.tune_selected_section {
             let state = if app.is_section_expanded(sec_id) {
@@ -117,7 +141,7 @@ pub(super) fn draw_selected_param_card(
             } else {
                 "Collapsed"
             };
-            let lines = vec![
+            return vec![
                 Line::from(Span::styled(
                     format!("Section Header ({state})"),
                     Style::default()
@@ -133,9 +157,8 @@ pub(super) fn draw_selected_param_card(
                     Style::default().fg(palette::DIM),
                 )),
             ];
-            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
         }
-        return;
+        return Vec::new();
     };
     let label = format_tune_param_label(param, hw);
     let live_val = app.live_param_value(param);
@@ -160,7 +183,7 @@ pub(super) fn draw_selected_param_card(
     let staged = app
         .staged
         .get(&param)
-        .map(|v| format_tune_value(param, *v))
+        .map(|v| format_tune_value_for(app, param, *v))
         .unwrap_or_else(|| "(unchanged)".to_string());
     let (fine, coarse) = App::param_steps(param);
     let base_bounds = param_base_bounds_summary(app, param, hw);
@@ -190,18 +213,14 @@ pub(super) fn draw_selected_param_card(
     };
 
     let mut lines = vec![
-        Line::from(Span::styled(
-            label,
-            Style::default()
-                .fg(palette::CYAN)
-                .add_modifier(Modifier::BOLD),
-        )),
         Line::from(vec![
-            Span::styled("Section: ", Style::default().fg(palette::MUTED)),
             Span::styled(
-                format!("{}{rank_note}", param.section().title()),
-                Style::default().fg(palette::TEAL),
+                label,
+                Style::default()
+                    .fg(palette::CYAN)
+                    .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(rank_note, Style::default().fg(palette::TEAL)),
         ]),
         Line::from({
             let mut spans = vec![
@@ -235,11 +254,19 @@ pub(super) fn draw_selected_param_card(
         Line::from(vec![
             Span::styled("Step:    ", Style::default().fg(palette::MUTED)),
             Span::styled(
-                format!("±{fine} (Shift/H/L/PgUp/Dn: ±{coarse})"),
+                format!("±{fine} (Fast: ±{coarse})"),
                 Style::default().fg(palette::MUTED),
             ),
         ]),
     ];
+
+    lines.push(Line::from(vec![
+        Span::styled("Help:    ", Style::default().fg(palette::MUTED)),
+        Span::styled(
+            App::param_help_summary(param),
+            Style::default().fg(palette::FG),
+        ),
+    ]));
 
     if let Some(sv) = app.staged.get(&param).copied() {
         if app.param_exceeds_soft_limit(param, sv, hw) && !app.allow_extreme {
@@ -270,9 +297,28 @@ pub(super) fn draw_selected_param_card(
             crate::output::format_board_vrm_note(&app.board_info),
             Style::default().fg(palette::MUTED),
         )));
+        if let Some(conflict) = app.acpi_report.conflicts.iter().find(|c| {
+            c.severity == zensmu_core::debug::ConflictSeverity::Warning
+                && c.id != "cpufreq_cap"
+                && !c.affected_params.is_empty()
+        }) {
+            let suffix = if app.persist_status.enforce_service_active {
+                "Enforced (active)"
+            } else {
+                "Press [5] then [F] to Enforce"
+            };
+            lines.push(Line::from(Span::styled(
+                format!("! {} · {suffix}", conflict.title),
+                Style::default().fg(if app.persist_status.enforce_service_active {
+                    palette::GREEN
+                } else {
+                    palette::YELLOW
+                }),
+            )));
+        }
     }
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    lines
 }
 
 pub(super) fn draw_boot_persistence_card(frame: &mut Frame, area: Rect, app: &App) {
@@ -388,12 +434,12 @@ pub(super) fn draw_safety_actions_card(frame: &mut Frame, area: Rect, app: &App)
     let extreme_span = if app.allow_extreme {
         badge_span(" ON (hard) ", palette::ORANGE)
     } else {
-        Span::styled(" OFF (soft)", Style::default().fg(palette::GREEN))
+        Span::styled(" OFF", Style::default().fg(palette::GREEN))
     };
 
     let write_span = if app.can_write() {
         Span::styled(
-            "READY (root)",
+            "READY",
             Style::default()
                 .fg(palette::GREEN)
                 .add_modifier(Modifier::BOLD),

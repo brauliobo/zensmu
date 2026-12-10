@@ -2,9 +2,10 @@
 
 use super::action::CliAction;
 use super::parse::{
-    parse_clear_guard_output, parse_cli_error, parse_co_snapshot, parse_driver_action_output,
-    parse_memory_snapshot, parse_pbo_status, parse_persist_action_output, parse_planned_ops,
-    parse_report_payload, parse_shaper_state, parse_status_payload, parse_sweep_report,
+    parse_clear_guard_output, parse_cli_error, parse_co_snapshot, parse_conflict_action_output,
+    parse_conflicts_report, parse_driver_action_output, parse_memory_snapshot, parse_pbo_status,
+    parse_persist_action_output, parse_planned_ops, parse_report_payload, parse_shaper_state,
+    parse_status_payload, parse_sweep_report,
 };
 use super::protocol::{
     build_command_spec, find_zensmu_binary, CliError, CommandSpec, ElevatedResult,
@@ -235,16 +236,33 @@ fn execute_action(zensmu_bin: &Path, is_root: bool, action: CliAction) -> Elevat
                 ),
             },
         },
-        CliAction::PersistSave { .. } | CliAction::PersistSetService { .. } => {
-            match parse_persist_action_output(first) {
-                Ok(out) => ElevatedResult::PersistUpdated {
-                    action: out.action,
-                    status: out.status,
-                    note: out.note,
-                },
-                Err(message) => ElevatedResult::Error { title, message },
-            }
-        }
+        CliAction::PersistSave { .. }
+        | CliAction::PersistSetService { .. }
+        | CliAction::PersistSetEnforce { .. } => match parse_persist_action_output(first) {
+            Ok(out) => ElevatedResult::PersistUpdated {
+                action: out.action,
+                status: out.status,
+                note: out.note,
+            },
+            Err(message) => ElevatedResult::Error { title, message },
+        },
+        CliAction::ConflictsScan { .. } => match parse_conflicts_report(first) {
+            Ok(report) => ElevatedResult::ConflictsUpdated(Box::new(report)),
+            Err(message) => ElevatedResult::Error { title, message },
+        },
+        CliAction::ConflictUnlockClocks
+        | CliAction::ConflictToggleDriver { .. }
+        | CliAction::ConflictToggleDaemon { .. }
+        | CliAction::ConflictSetPlatformProfile { .. }
+        | CliAction::ConflictSetEpp { .. }
+        | CliAction::ConflictSetBoost { .. }
+        | CliAction::ConflictSetGovernor { .. }
+        | CliAction::ConflictSetMaxFreq { .. }
+        | CliAction::ConflictSetPpdProfile { .. }
+        | CliAction::ConflictSetSmt { .. } => match parse_conflict_action_output(first) {
+            Ok(out) => ElevatedResult::ConflictActionApplied(Box::new(out)),
+            Err(message) => ElevatedResult::Error { title, message },
+        },
         CliAction::ClearBootGuard => match parse_clear_guard_output(first) {
             Ok(cleared) => ElevatedResult::GuardCleared { cleared },
             Err(message) => ElevatedResult::Error { title, message },

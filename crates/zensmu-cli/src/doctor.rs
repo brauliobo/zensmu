@@ -161,7 +161,12 @@ pub fn run_doctor(
     // 7. Conflicting tools check (/usr/bin/ruv-gui etc.)
     checks.push(check_conflicting_tools());
 
-    // 8. Live TestMessage (0x01) mailbox health checks on RSMU & MP1 (if root)
+    // 8. ACPI / platform thermal handlers & cpufreq / _PPC caps
+    let acpi_report = zensmu_core::debug::collect_platform_thermal_report();
+    checks.push(check_acpi_thermal_conflicts_with(&acpi_report));
+    checks.push(check_cpufreq_caps_with(acpi_report.cpufreq.as_ref()));
+
+    // 9. Live TestMessage (0x01) mailbox health checks on RSMU & MP1 (if root)
     check_mailbox_health_all(transport, hw_opt, is_root, &mut checks);
 
     let healthy = !checks.iter().any(|c| c.status == CheckStatus::Fail);
@@ -551,6 +556,165 @@ fn check_conflicting_tools() -> DoctorCheck {
     }
 }
 
+pub(crate) fn check_acpi_thermal_conflicts_with(
+    report: &zensmu_core::debug::PlatformThermalConflictReport,
+) -> DoctorCheck {
+    const ID: &str = "acpi_thermal_conflicts";
+    const NAME: &str = "ACPI / platform thermal handlers";
+
+    let non_freq_conflicts: Vec<&zensmu_core::debug::ThermalConflict> = report
+        .conflicts
+        .iter()
+        .filter(|c| c.id != "cpufreq_cap" && c.id != "acpi_tables_unreadable")
+        .collect();
+    let warnings: Vec<&zensmu_core::debug::ThermalConflict> = non_freq_conflicts
+        .iter()
+        .copied()
+        .filter(|c| c.severity == zensmu_core::debug::ConflictSeverity::Warning)
+        .collect();
+
+    if !warnings.is_empty() {
+        let enforce_st = zensmu_core::safety::persist::read_persist_status(
+            &zensmu_core::safety::persist::PersistPaths::default(),
+            None,
+            None,
+        );
+        let summary = warnings
+            .iter()
+            .map(|w| w.detail.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let mut cmds: Vec<String> = warnings
+            .iter()
+            .flat_map(|w| w.suggested_commands.iter().cloned())
+            .collect();
+        cmds.push("sudo zensmu conflicts".into());
+        cmds.dedup();
+        if enforce_st.enforce_service_active {
+            return DoctorCheck::pass(
+                ID,
+                NAME,
+                format!(
+                    "detected thermal handler(s) [{summary}], mitigated by active {}",
+                    enforce_st.enforce_service_name
+                ),
+            );
+        }
+        return DoctorCheck::warn(ID, NAME, summary, Some(&cmds.join("  or  ")));
+    }
+
+    if !non_freq_conflicts.is_empty() {
+        let names: Vec<&str> = non_freq_conflicts
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect();
+        return DoctorCheck::pass(
+            ID,
+            NAME,
+            format!(
+                "minor platform handlers present ({}); run `zensmu conflicts` for details",
+                names.join("; ")
+            ),
+        );
+    }
+
+    if !report.acpi_tables_accessible {
+        return DoctorCheck::skip(
+            ID,
+            NAME,
+            report
+                .acpi_scan_note
+                .clone()
+                .unwrap_or_else(|| "skipped: ACPI DSDT/SSDT tables require root to inspect".into()),
+            Some("Re-run with: sudo zensmu doctor"),
+        );
+    }
+
+    DoctorCheck::pass(
+        ID,
+        NAME,
+        format!(
+            "scanned {} ACPI table(s); no ALIB(0x0C), PMF, or competing OEM thermal handlers detected",
+            report.acpi_tables_scanned
+        ),
+    )
+}
+
+pub(crate) fn check_cpufreq_caps_with(
+    cf_opt: Option<&zensmu_core::debug::CpufreqConflictStatus>,
+) -> DoctorCheck {
+    const ID: &str = "cpufreq_caps";
+    const NAME: &str = "CPU frequency, boost & EPP limits";
+
+    let Some(cf) = cf_opt else {
+        return DoctorCheck::skip(ID, NAME, "cpufreq sysfs unavailable", None);
+    };
+
+    let hw_mhz = cf.cpuinfo_max_khz.map(|k| k / 1000).unwrap_or(0);
+    let epp_power = cf.epp.as_deref() == Some("power");
+    if cf.has_cap() || epp_power {
+        let mut notes = Vec::new();
+        let mut rem_cmds = Vec::new();
+        if cf.ppc_capped {
+            if let Some(b) = cf.bios_limit_khz {
+                notes.push(format!(
+                    "ACPI _PPC bios_limit={} MHz < hw max {} MHz (ignore_ppc={})",
+                    b / 1000,
+                    hw_mhz,
+                    cf.ignore_ppc
+                        .map(|v| if v { "1" } else { "0" })
+                        .unwrap_or("?")
+                ));
+            }
+        }
+        if cf.scaling_capped {
+            if let Some(s) = cf.scaling_max_khz {
+                if !cf.boost_disabled && cf.driver.as_deref() == Some("amd-pstate-epp") {
+                    notes.push(format!(
+                        "scaling_max_freq={} MHz < hw max {} MHz (stale amd-pstate-epp freq_qos clamp)",
+                        s / 1000,
+                        hw_mhz
+                    ));
+                } else {
+                    notes.push(format!(
+                        "scaling_max_freq={} MHz < hw max {} MHz ({} policy)",
+                        s / 1000,
+                        hw_mhz,
+                        cf.affected_policies
+                    ));
+                }
+            }
+        }
+        if cf.boost_disabled {
+            notes.push("boost=0 (disabled)".into());
+        }
+        if epp_power {
+            notes.push("EPP=power".into());
+            rem_cmds.push("sudo zensmu conflicts epp balance_performance");
+        }
+        if cf.has_cap() {
+            rem_cmds.push("sudo zensmu conflicts unlock-clocks");
+        }
+        let rem = rem_cmds.join("  |  ");
+        DoctorCheck::warn(ID, NAME, notes.join("; "), Some(&rem))
+    } else {
+        DoctorCheck::pass(
+            ID,
+            NAME,
+            format!(
+                "uncapped ({}, max {} MHz, scaling {} MHz{})",
+                cf.driver.as_deref().unwrap_or("cpufreq"),
+                hw_mhz,
+                cf.scaling_max_khz.map(|k| k / 1000).unwrap_or(hw_mhz),
+                cf.epp
+                    .as_deref()
+                    .map(|e| format!(", EPP={e}"))
+                    .unwrap_or_default()
+            ),
+        )
+    }
+}
+
 fn check_mailbox_health_all(
     transport: &dyn SmuTransport,
     hw_opt: Option<&HardwareContext>,
@@ -690,5 +854,62 @@ mod tests {
         assert!(open_pass
             .message
             .contains("Secure Boot disabled / kernel lockdown=none"));
+    }
+
+    #[test]
+    fn acpi_and_cpufreq_conflict_checks_cover_warn_pass_and_skip() {
+        use zensmu_core::debug::{
+            ConflictActionKind, ConflictSeverity, CpufreqConflictStatus,
+            PlatformThermalConflictReport, ThermalConflict,
+        };
+
+        let unreadable = PlatformThermalConflictReport {
+            acpi_tables_accessible: false,
+            acpi_scan_note: Some("requires root".into()),
+            ..Default::default()
+        };
+        let skip = check_acpi_thermal_conflicts_with(&unreadable);
+        assert_eq!(skip.status, CheckStatus::Skip);
+
+        let clean = PlatformThermalConflictReport {
+            acpi_tables_accessible: true,
+            acpi_tables_scanned: 10,
+            ..Default::default()
+        };
+        let pass = check_acpi_thermal_conflicts_with(&clean);
+        assert_eq!(pass.status, CheckStatus::Pass);
+
+        let warned = PlatformThermalConflictReport {
+            acpi_tables_accessible: true,
+            acpi_tables_scanned: 1,
+            conflicts: vec![ThermalConflict {
+                id: "acpi_alib_writer".into(),
+                severity: ConflictSeverity::Warning,
+                source: "ACPI Firmware AML".into(),
+                title: "ALIB(0x0C) overwrites limits".into(),
+                detail: "EC _QE4 -> UPTM -> MTHA calls ALIB(0x0C)".into(),
+                affected_params: vec!["tctl_c".into()],
+                suggested_commands: vec!["sudo zensmu persist save --enable --enforce".into()],
+                actions: vec![ConflictActionKind::EnableEnforceService],
+            }],
+            ..Default::default()
+        };
+        let warn = check_acpi_thermal_conflicts_with(&warned);
+        assert_eq!(warn.status, CheckStatus::Warn);
+        assert!(warn.remediation.unwrap().contains("--enforce"));
+
+        let cf_cap = CpufreqConflictStatus {
+            driver: Some("amd-pstate-epp".into()),
+            cpuinfo_max_khz: Some(4373858),
+            scaling_max_khz: Some(1801000),
+            bios_limit_khz: Some(1801000),
+            ignore_ppc: Some(false),
+            ppc_capped: true,
+            scaling_capped: true,
+            ..Default::default()
+        };
+        let cf_warn = check_cpufreq_caps_with(Some(&cf_cap));
+        assert_eq!(cf_warn.status, CheckStatus::Warn);
+        assert!(cf_warn.remediation.unwrap().contains("unlock-clocks"));
     }
 }

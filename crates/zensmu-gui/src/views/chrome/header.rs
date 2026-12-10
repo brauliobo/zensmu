@@ -289,6 +289,58 @@ pub fn render_top_bar(app: &mut ZensmuApp, ctx: &egui::Context) {
                     app.select_tab(Tab::System);
                 }
 
+                let acpi_warns = app.acpi_report.warning_count();
+                let clock_capped = app
+                    .acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .is_some_and(|c| c.has_cap());
+                if app.persist_status.enforce_service_active
+                    || acpi_warns > 0
+                    || clock_capped
+                {
+                    let (ctext, cfg, cbg, cstroke, chover) = if app
+                        .persist_status
+                        .enforce_service_active
+                        && !clock_capped
+                    {
+                        (
+                            "Enforce: ON".to_string(),
+                            ACCENT_EMERALD,
+                            tinted_bg(ACCENT_EMERALD, PILL_ALPHA_EMERALD),
+                            ACCENT_EMERALD.linear_multiply(0.55),
+                            "zensmu-enforce.service is active and restoring limits overwritten by firmware/ACPI.",
+                        )
+                    } else {
+                        let label = if acpi_warns > 0 && clock_capped {
+                            format!("Conflicts: {acpi_warns} + Clock Cap")
+                        } else if clock_capped {
+                            "Clocks Capped".to_string()
+                        } else {
+                            format!("Conflicts: {acpi_warns}")
+                        };
+                        (
+                            label,
+                            ACCENT_AMBER,
+                            tinted_bg(ACCENT_AMBER, PILL_ALPHA_AMBER),
+                            ACCENT_AMBER.linear_multiply(0.55),
+                            "Firmware ACPI/EC handlers, competing drivers, or cpufreq caps detected. Click to inspect & mitigate in System.",
+                        )
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(ctext).small().strong().color(cfg))
+                                .fill(cbg)
+                                .stroke(Stroke::new(1.0_f32, cstroke))
+                                .corner_radius(egui::CornerRadius::same(12)),
+                        )
+                        .on_hover_text(chover)
+                        .clicked()
+                    {
+                        app.select_tab(Tab::System);
+                    }
+                }
+
                 if app.recorder.is_recording() {
                     let elapsed = format_duration_mmss(app.recorder.elapsed_secs());
                     let sample_count = app.recorder.live_samples();

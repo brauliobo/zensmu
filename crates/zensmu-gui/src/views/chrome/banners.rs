@@ -1,6 +1,6 @@
 //! Actionable warning, driver, persistence, and firmware clamp banners.
 
-use crate::app::{ToastLevel, ZensmuApp};
+use crate::app::{Tab, ToastLevel, ZensmuApp};
 use crate::elevate::CliAction;
 use crate::views::theme::*;
 use crate::views::widgets::{
@@ -206,6 +206,38 @@ pub fn render_banners(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
                     },
                 );
                 ui.label(RichText::new(&clamp_msg).small().color(TEXT_PRIMARY));
+            });
+        ui.add_space(10.0);
+    }
+
+    if let Some(drift_msg) = app.live_drift_warning.clone() {
+        egui::Frame::NONE
+            .fill(tinted_bg(ACCENT_CRIMSON, BANNER_ALPHA_CRIMSON))
+            .stroke(Stroke::new(1.0_f32, ACCENT_CRIMSON))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                split_or_wrap_row(
+                    ui,
+                    "live_drift_banner_header",
+                    |ui| {
+                        ui.label(
+                            RichText::new("Firmware / ACPI Overwrote Applied SMU Limits")
+                                .strong()
+                                .color(ACCENT_CRIMSON),
+                        );
+                    },
+                    |ui| {
+                        if ui.button("Open Conflicts (System)").clicked() {
+                            app.select_tab(Tab::System);
+                        }
+                        if ui.button("Dismiss").clicked() {
+                            app.live_drift_warning = None;
+                        }
+                    },
+                );
+                ui.label(RichText::new(&drift_msg).small().color(TEXT_PRIMARY));
             });
         ui.add_space(10.0);
     }

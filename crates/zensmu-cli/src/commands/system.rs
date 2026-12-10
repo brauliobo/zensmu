@@ -148,16 +148,170 @@ pub enum PersistAction {
         /// Also enable zensmu-apply.service after saving
         #[arg(long)]
         enable: bool,
+
+        /// Also enable and start zensmu-enforce.service to restore limits overwritten by OEM EC/ALIB
+        #[arg(long)]
+        enforce: bool,
     },
 
     /// Enable zensmu-apply.service (requires a valid /etc/zensmu/active.toml)
-    Enable,
+    Enable {
+        /// Also enable and start zensmu-enforce.service to restore limits overwritten by OEM EC/ALIB
+        #[arg(long)]
+        enforce: bool,
+    },
 
-    /// Disable zensmu-apply.service (optionally removing /etc/zensmu/active.toml)
+    /// Disable zensmu-apply.service (and zensmu-enforce.service if active; optionally removing /etc/zensmu/active.toml)
     Disable {
         /// Also remove /etc/zensmu/active.toml
         #[arg(long)]
         remove_profile: bool,
+    },
+
+    /// Monitor live PM-table limits and re-apply drifted [pbo]/[apu] limits against firmware overwrites
+    Enforce {
+        /// Profile TOML path to enforce (defaults to /etc/zensmu/active.toml)
+        #[arg(long, value_name = "PATH")]
+        profile: Option<PathBuf>,
+
+        /// Poll interval between PM-table checks (e.g. 500ms, 1s; min 250ms)
+        #[arg(long, default_value = "1s", value_name = "DURATION")]
+        interval: String,
+
+        /// Run a single enforcement check pass and exit
+        #[arg(long)]
+        once: bool,
+    },
+
+    /// Enable and start zensmu-enforce.service (requires a valid /etc/zensmu/active.toml)
+    EnforceEnable,
+
+    /// Disable and stop zensmu-enforce.service
+    EnforceDisable,
+}
+
+#[derive(Debug, Args)]
+pub struct ConflictsCommand {
+    #[command(subcommand)]
+    pub action: Option<ConflictsAction>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EnforceAction {
+    /// Enable and start zensmu-enforce.service
+    Enable,
+    /// Disable and stop zensmu-enforce.service
+    Disable,
+    /// Run the limit enforcer directly in the foreground
+    Run {
+        /// Profile TOML path to enforce (defaults to /etc/zensmu/active.toml)
+        #[arg(long, value_name = "PATH")]
+        profile: Option<PathBuf>,
+
+        /// Poll interval between PM-table checks (e.g. 500ms, 1s; min 250ms)
+        #[arg(long, default_value = "1s", value_name = "DURATION")]
+        interval: String,
+
+        /// Run a single enforcement check pass and exit
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConflictsAction {
+    /// Show ACPI AML thermal handlers, competing drivers/daemons, cpufreq caps, and active GPEs
+    Status,
+
+    /// Manage continuous SMU limit enforcement (zensmu-enforce.service)
+    Enforce {
+        #[command(subcommand)]
+        action: EnforceAction,
+    },
+
+    /// Unbind a competing thermal/WMI platform driver (e.g. amd-pmf, acer-wmi, ideapad_acpi)
+    Unbind {
+        /// Driver or module name (e.g. amd-pmf, acer-wmi, asus-armoury)
+        driver: String,
+    },
+
+    /// Re-bind a previously unbound platform driver
+    Bind {
+        /// Driver or module name
+        driver: String,
+    },
+
+    /// Unlock external ACPI _PPC / cpufreq scaling_max_freq / boost clock caps
+    UnlockClocks,
+
+    #[command(about = zensmu_core::help::CPUFREQ_EPP)]
+    Epp {
+        /// Target EPP preference from energy_performance_available_preferences
+        preference: String,
+    },
+
+    #[command(about = zensmu_core::help::CPUFREQ_BOOST)]
+    Boost {
+        /// Target boost state: on / off (or 1 / 0)
+        state: String,
+    },
+
+    #[command(about = zensmu_core::help::CPUFREQ_GOVERNOR)]
+    Governor {
+        /// Target governor from scaling_available_governors
+        governor: String,
+    },
+
+    #[command(about = zensmu_core::help::CPUFREQ_MAX_MHZ)]
+    MaxFreq {
+        /// Maximum CPU frequency ceiling in MHz (e.g. 4373)
+        max_mhz: u32,
+    },
+
+    #[command(about = zensmu_core::help::CPUFREQ_PPD)]
+    PowerProfile {
+        /// Target profile name
+        profile: String,
+    },
+
+    #[command(about = zensmu_core::help::CPU_SMT)]
+    Smt {
+        /// Target SMT state: on / off (or 1 / 0)
+        state: String,
+    },
+
+    /// Stop a competing userspace power daemon (e.g. power-profiles-daemon, tuned, tlp)
+    StopDaemon {
+        /// Systemd service name (e.g. power-profiles-daemon)
+        service: String,
+    },
+
+    /// Start a previously stopped userspace power daemon
+    StartDaemon {
+        /// Systemd service name (e.g. power-profiles-daemon)
+        service: String,
+    },
+
+    #[command(about = zensmu_core::help::ACPI_PLATFORM_PROFILE)]
+    PlatformProfile {
+        /// Target profile choice (e.g. performance, balanced, low-power)
+        choice: String,
+    },
+
+    /// Mask/disable a specific ACPI GPE under /sys/firmware/acpi/interrupts (advanced)
+    DisableGpe {
+        /// GPE identifier (e.g. gpe03)
+        gpe: String,
+
+        /// Allow masking a shared Embedded Controller GPE (disables battery/AC/lid/hotkey events!)
+        #[arg(long)]
+        force_ec: bool,
+    },
+
+    /// Re-enable an ACPI GPE under /sys/firmware/acpi/interrupts
+    EnableGpe {
+        /// GPE identifier (e.g. gpe03)
+        gpe: String,
     },
 }
 

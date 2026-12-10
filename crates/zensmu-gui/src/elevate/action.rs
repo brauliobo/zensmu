@@ -14,6 +14,8 @@ pub const TITLE_PERSIST_EDITOR_ENABLE: &str = "Persist Editor TOML & Enable Boot
 pub const TITLE_PERSIST_LIVE_ENABLE: &str = "Persist Live SMU & Enable Boot Service";
 pub const TITLE_ENABLE_BOOT_SERVICE: &str = "Enable Boot Service";
 pub const TITLE_DISABLE_BOOT_SERVICE: &str = "Disable Boot Service";
+pub const TITLE_ENABLE_ENFORCE_SERVICE: &str = "Enable Limit Enforce Watchdog";
+pub const TITLE_DISABLE_ENFORCE_SERVICE: &str = "Disable Limit Enforce Watchdog";
 pub const TITLE_COLLECT_HARDWARE_REPORT: &str = "Collect Hardware Report";
 
 /// Structured representation of a `zensmu` CLI invocation requested by the GUI.
@@ -110,6 +112,30 @@ pub enum CliAction {
         remove_profile: bool,
         allow_extreme: bool,
     },
+    /// `zensmu persist enforce-enable|enforce-disable --json`
+    PersistSetEnforce { enable: bool },
+    /// `zensmu conflicts --json` (elevated when scanning DSDT/SSDT AML)
+    ConflictsScan { elevate: bool },
+    /// `zensmu conflicts unlock-clocks --yes --json`
+    ConflictUnlockClocks,
+    /// `zensmu conflicts unbind|bind <driver> --yes --json`
+    ConflictToggleDriver { driver: String, unbind: bool },
+    /// `zensmu conflicts stop-daemon|start-daemon <service> --yes --json`
+    ConflictToggleDaemon { service: String, stop: bool },
+    /// `zensmu conflicts platform-profile <choice> --yes --json`
+    ConflictSetPlatformProfile { choice: String },
+    /// `zensmu conflicts epp <preference> --yes --json`
+    ConflictSetEpp { preference: String },
+    /// `zensmu conflicts boost <on|off> --yes --json`
+    ConflictSetBoost { enable: bool },
+    /// `zensmu conflicts governor <governor> --yes --json`
+    ConflictSetGovernor { governor: String },
+    /// `zensmu conflicts max-freq <mhz> --yes --json`
+    ConflictSetMaxFreq { max_mhz: u32 },
+    /// `zensmu conflicts power-profile <profile> --yes --json`
+    ConflictSetPpdProfile { profile: String },
+    /// `zensmu conflicts smt <on|off> --yes --json`
+    ConflictSetSmt { enable: bool },
     /// `zensmu profile clear-guard --json`
     ClearBootGuard,
     /// `zensmu driver load --json`
@@ -278,6 +304,50 @@ impl CliAction {
                 (false, true) => "Disable Boot Service & Remove Profile".into(),
                 (false, false) => TITLE_DISABLE_BOOT_SERVICE.into(),
             },
+            Self::PersistSetEnforce { enable } => {
+                if *enable {
+                    TITLE_ENABLE_ENFORCE_SERVICE.into()
+                } else {
+                    TITLE_DISABLE_ENFORCE_SERVICE.into()
+                }
+            }
+            Self::ConflictsScan { .. } => "Scan ACPI & Thermal Conflicts".into(),
+            Self::ConflictUnlockClocks => "Unlock CPU Frequency / ACPI _PPC Cap".into(),
+            Self::ConflictToggleDriver { driver, unbind } => {
+                if *unbind {
+                    format!("Unbind Platform Driver ({driver})")
+                } else {
+                    format!("Re-bind Platform Driver ({driver})")
+                }
+            }
+            Self::ConflictToggleDaemon { service, stop } => {
+                if *stop {
+                    format!("Stop Power Daemon ({service})")
+                } else {
+                    format!("Start Power Daemon ({service})")
+                }
+            }
+            Self::ConflictSetPlatformProfile { choice } => {
+                format!("Set Platform Profile ({choice})")
+            }
+            Self::ConflictSetEpp { preference } => {
+                format!("Set CPU EPP ({preference})")
+            }
+            Self::ConflictSetBoost { enable } => {
+                format!("Set CPU Boost ({})", if *enable { "ON" } else { "OFF" })
+            }
+            Self::ConflictSetGovernor { governor } => {
+                format!("Set CPU Governor ({governor})")
+            }
+            Self::ConflictSetMaxFreq { max_mhz } => {
+                format!("Set CPU Max Clock ({max_mhz} MHz)")
+            }
+            Self::ConflictSetPpdProfile { profile } => {
+                format!("Set Power Profile ({profile})")
+            }
+            Self::ConflictSetSmt { enable } => {
+                format!("Set CPU SMT ({})", if *enable { "ON" } else { "OFF" })
+            }
             Self::ClearBootGuard => "Clear Boot-Loop Crash Guard".into(),
             Self::DriverLoad => "Load ryzen_smu Driver".into(),
             Self::DriverInstall { .. } => "Install ryzen_smu Driver".into(),
@@ -309,6 +379,7 @@ impl CliAction {
                 | Self::Sweep { dry_run: false, .. }
                 | Self::PersistSave { .. }
                 | Self::PersistSetService { enable: true, .. }
+                | Self::PersistSetEnforce { enable: true }
         )
     }
 
@@ -451,12 +522,24 @@ impl CliAction {
     pub fn requires_privilege(&self) -> bool {
         match self {
             Self::Status | Self::CoGet | Self::ShaperGet | Self::PboGet | Self::MemoryGet => false,
+            Self::ConflictsScan { elevate } => *elevate,
             Self::ProfileExport { .. }
             | Self::Rollback { .. }
             | Self::Reset { .. }
             | Self::PboReset { .. }
             | Self::PersistSave { .. }
             | Self::PersistSetService { .. }
+            | Self::PersistSetEnforce { .. }
+            | Self::ConflictUnlockClocks
+            | Self::ConflictToggleDriver { .. }
+            | Self::ConflictToggleDaemon { .. }
+            | Self::ConflictSetPlatformProfile { .. }
+            | Self::ConflictSetEpp { .. }
+            | Self::ConflictSetBoost { .. }
+            | Self::ConflictSetGovernor { .. }
+            | Self::ConflictSetMaxFreq { .. }
+            | Self::ConflictSetPpdProfile { .. }
+            | Self::ConflictSetSmt { .. }
             | Self::ClearBootGuard
             | Self::DriverLoad
             | Self::DriverInstall { .. }
@@ -750,6 +833,85 @@ impl CliAction {
                 args.push("--json".into());
                 vec![args]
             }
+            Self::PersistSetEnforce { enable } => vec![vec![
+                "persist".into(),
+                if *enable {
+                    "enforce-enable".into()
+                } else {
+                    "enforce-disable".into()
+                },
+                "--json".into(),
+            ]],
+            Self::ConflictsScan { .. } => vec![vec!["conflicts".into(), "--json".into()]],
+            Self::ConflictUnlockClocks => vec![vec![
+                "conflicts".into(),
+                "unlock-clocks".into(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictToggleDriver { driver, unbind } => vec![vec![
+                "conflicts".into(),
+                if *unbind { "unbind" } else { "bind" }.into(),
+                driver.clone(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictToggleDaemon { service, stop } => vec![vec![
+                "conflicts".into(),
+                if *stop { "stop-daemon" } else { "start-daemon" }.into(),
+                service.clone(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetPlatformProfile { choice } => vec![vec![
+                "conflicts".into(),
+                "platform-profile".into(),
+                choice.clone(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetEpp { preference } => vec![vec![
+                "conflicts".into(),
+                "epp".into(),
+                preference.clone(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetBoost { enable } => vec![vec![
+                "conflicts".into(),
+                "boost".into(),
+                if *enable { "on" } else { "off" }.into(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetGovernor { governor } => vec![vec![
+                "conflicts".into(),
+                "governor".into(),
+                governor.clone(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetMaxFreq { max_mhz } => vec![vec![
+                "conflicts".into(),
+                "max-freq".into(),
+                max_mhz.to_string(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetPpdProfile { profile } => vec![vec![
+                "conflicts".into(),
+                "power-profile".into(),
+                profile.clone(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::ConflictSetSmt { enable } => vec![vec![
+                "conflicts".into(),
+                "smt".into(),
+                if *enable { "on" } else { "off" }.into(),
+                "--yes".into(),
+                "--json".into(),
+            ]],
             Self::ClearBootGuard => vec![vec![
                 "profile".into(),
                 "clear-guard".into(),

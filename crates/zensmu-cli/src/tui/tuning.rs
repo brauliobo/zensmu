@@ -25,8 +25,121 @@ impl App {
         self.push_co_tune_rows(hw, honor_collapse, &mut rows);
         self.push_shaper_tune_rows(hw, honor_collapse, &mut rows);
         self.push_pbo_tune_rows(hw, honor_collapse, &mut rows);
+        self.push_cpufreq_tune_rows(honor_collapse, &mut rows);
         self.push_apu_tune_rows(hw, honor_collapse, &mut rows);
         rows
+    }
+
+    pub(super) fn discrete_options(&self, param: TuneParam) -> Vec<String> {
+        match param {
+            TuneParam::CpufreqGovernor => self
+                .acpi_report
+                .cpufreq
+                .as_ref()
+                .map(|c| c.available_governors.clone())
+                .unwrap_or_default(),
+            TuneParam::CpufreqEpp => self
+                .acpi_report
+                .cpufreq
+                .as_ref()
+                .map(|c| c.available_epp.clone())
+                .unwrap_or_default(),
+            TuneParam::PpdProfile => self
+                .acpi_report
+                .active_daemons
+                .iter()
+                .find(|d| d.service == "power-profiles-daemon.service")
+                .map(|d| d.available_profiles.clone())
+                .unwrap_or_default(),
+            TuneParam::AcpiPlatformProfile => self.acpi_report.platform_profile_choices.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn push_cpufreq_tune_rows(&self, honor_collapse: bool, rows: &mut Vec<TuneRow>) {
+        let cf = self.acpi_report.cpufreq.as_ref();
+        let has_ppd = !self.discrete_options(TuneParam::PpdProfile).is_empty();
+        let has_platform_prof = !self
+            .discrete_options(TuneParam::AcpiPlatformProfile)
+            .is_empty();
+        if cf.is_none() && !has_ppd && !has_platform_prof {
+            return;
+        }
+        let hint = cf
+            .and_then(|c| c.driver.as_deref())
+            .unwrap_or("cpufreq / profiles")
+            .to_string();
+        let sec_id = "cpu:cpufreq".to_string();
+        let expanded = !honor_collapse || self.is_section_expanded(&sec_id);
+        rows.push(TuneRow::SectionHeader {
+            section_id: sec_id,
+            expanded,
+            title: TuneSection::Cpufreq.title().to_string(),
+            hint,
+        });
+        if !expanded {
+            return;
+        }
+        if let Some(c) = cf {
+            if c.boost.is_some() {
+                rows.push(TuneRow::Param(TuneParam::CpufreqBoost));
+            }
+            if c.scaling_max_khz.is_some() && c.cpuinfo_max_khz.is_some() {
+                rows.push(TuneRow::Param(TuneParam::CpufreqMaxMhz));
+            }
+            if !c.available_governors.is_empty() {
+                rows.push(TuneRow::Param(TuneParam::CpufreqGovernor));
+            }
+            if !c.available_epp.is_empty() {
+                rows.push(TuneRow::Param(TuneParam::CpufreqEpp));
+            }
+        }
+        if has_ppd {
+            rows.push(TuneRow::Param(TuneParam::PpdProfile));
+        }
+        if has_platform_prof {
+            rows.push(TuneRow::Param(TuneParam::AcpiPlatformProfile));
+        }
+        if cf
+            .and_then(|c| c.smt_control.as_deref())
+            .is_some_and(|s| s == "on" || s == "off")
+        {
+            rows.push(TuneRow::Param(TuneParam::CpuSmt));
+        }
+    }
+
+    pub(super) fn param_help_summary(param: TuneParam) -> &'static str {
+        use zensmu_core::help;
+        match param {
+            TuneParam::CoAll => help::CO_ALL,
+            TuneParam::CoCore(_) => help::CO_CORE,
+            TuneParam::CoIgpu => help::CO_IGPU,
+            TuneParam::Shaper { .. } => help::SHAPER_TEMP_BAND,
+            TuneParam::PboPpt => help::PBO_PPT,
+            TuneParam::PboTdc => help::PBO_TDC,
+            TuneParam::PboEdc => help::PBO_EDC,
+            TuneParam::PboTctl => help::PBO_TCTL,
+            TuneParam::PboScalar => help::PBO_SCALAR,
+            TuneParam::PboFmax => help::PBO_FMAX,
+            TuneParam::ApuStapm => help::APU_STAPM,
+            TuneParam::ApuStapmTime => help::APU_STAPM_TIME,
+            TuneParam::ApuFast => help::APU_FAST,
+            TuneParam::ApuSlow => help::APU_SLOW,
+            TuneParam::ApuSlowTime => help::APU_SLOW_TIME,
+            TuneParam::ApuApuSlow => help::APU_APU_SLOW,
+            TuneParam::ApuTdcSoc => help::APU_TDC_SOC,
+            TuneParam::ApuEdcSoc => help::APU_EDC_SOC,
+            TuneParam::ApuSkinTemp => help::APU_SKIN_TEMP,
+            TuneParam::ApuDgpuSkinTemp => help::APU_DGPU_SKIN_TEMP,
+            TuneParam::ApuPowerMode => help::APU_POWER_MODE,
+            TuneParam::CpufreqBoost => help::CPUFREQ_BOOST,
+            TuneParam::CpufreqMaxMhz => help::CPUFREQ_MAX_MHZ,
+            TuneParam::CpufreqGovernor => help::CPUFREQ_GOVERNOR,
+            TuneParam::CpufreqEpp => help::CPUFREQ_EPP,
+            TuneParam::PpdProfile => help::CPUFREQ_PPD,
+            TuneParam::AcpiPlatformProfile => help::ACPI_PLATFORM_PROFILE,
+            TuneParam::CpuSmt => help::CPU_SMT,
+        }
     }
 
     pub(super) fn push_co_tune_rows(
@@ -152,6 +265,7 @@ impl App {
         if !expanded {
             return;
         }
+        self.push_section_conflict_banners(true, false, rows);
         for (supported, param) in pbo_params {
             if supported {
                 rows.push(TuneRow::Param(param));
@@ -180,6 +294,7 @@ impl App {
         if !expanded {
             return;
         }
+        self.push_section_conflict_banners(false, true, rows);
         let apu_params = [
             (true, TuneParam::ApuStapm),
             (caps.set_stapm_time.is_some(), TuneParam::ApuStapmTime),
@@ -205,6 +320,85 @@ impl App {
         for (supported, param) in apu_params {
             if supported {
                 rows.push(TuneRow::Param(param));
+            }
+        }
+    }
+
+    fn push_section_conflict_banners(&self, for_pbo: bool, for_apu: bool, rows: &mut Vec<TuneRow>) {
+        let enforced = self.persist_status.enforce_service_active;
+        let matches_section = |params: &[String]| {
+            if params.is_empty() {
+                return false;
+            }
+            if for_pbo {
+                params
+                    .iter()
+                    .any(|p| matches!(p.as_str(), "ppt_w" | "tdc_a" | "edc_a" | "tctl_c"))
+            } else if for_apu {
+                params.iter().any(|p| {
+                    matches!(
+                        p.as_str(),
+                        "stapm_w"
+                            | "fast_w"
+                            | "slow_w"
+                            | "apu_slow_w"
+                            | "tdc_soc_a"
+                            | "edc_soc_a"
+                            | "apu_skin_temp_c"
+                            | "dgpu_skin_temp_c"
+                            | "tctl_c"
+                    )
+                })
+            } else {
+                false
+            }
+        };
+
+        for c in &self.acpi_report.conflicts {
+            if c.id == "cpufreq_cap" && for_pbo {
+                if let Some(ref cf) = self.acpi_report.cpufreq {
+                    let hw_mhz = cf.cpuinfo_max_khz.map(|k| k / 1000).unwrap_or(0);
+                    let sc_mhz = cf.scaling_max_khz.map(|k| k / 1000).unwrap_or(0);
+                    rows.push(TuneRow::InfoBanner(
+                        "CPU clocks capped".to_string(),
+                        format!("{sc_mhz} MHz"),
+                        format!(
+                            "hw {hw_mhz} MHz{} ([5]->[U] Unlock)",
+                            if cf.boost_disabled { " boost=0" } else { "" }
+                        ),
+                        palette::YELLOW,
+                    ));
+                }
+                continue;
+            }
+            if c.severity == zensmu_core::debug::ConflictSeverity::Warning
+                && matches_section(&c.affected_params)
+            {
+                let (badge, color, tail) = if enforced {
+                    ("ENFORCED", palette::GREEN, "zensmu-enforce active")
+                } else {
+                    ("[5]->[F]", palette::YELLOW, "[5:Sys] -> [F] Enforce")
+                };
+                rows.push(TuneRow::InfoBanner(
+                    c.source.clone(),
+                    badge.to_string(),
+                    format!("{} · {tail}", c.title),
+                    color,
+                ));
+            }
+        }
+        if for_pbo
+            && !self.acpi_report.acpi_tables_accessible
+            && !self.acpi_report.active_gpes.is_empty()
+            && !self.acpi_report.has_aml_alib_writer()
+        {
+            if let Some(g) = self.acpi_report.active_gpes.first() {
+                rows.push(TuneRow::InfoBanner(
+                    format!("Active {} ({}ev)", g.name, g.count),
+                    "sudo".to_string(),
+                    "run sudo zensmu top for DSDT/AML scan".to_string(),
+                    palette::MUTED,
+                ));
             }
         }
     }
@@ -402,6 +596,65 @@ impl App {
             TuneParam::ApuSkinTemp => self.live_telemetry_int(|t| t.apu_skin_temp_limit_c),
             TuneParam::ApuDgpuSkinTemp => self.live_telemetry_int(|t| t.dgpu_skin_temp_limit_c),
             TuneParam::ApuPowerMode => Some(TuneValue::PowerMode(None)),
+            TuneParam::CpufreqBoost => self
+                .acpi_report
+                .cpufreq
+                .as_ref()
+                .and_then(|c| c.boost)
+                .map(|b| TuneValue::Int(i32::from(b))),
+            TuneParam::CpufreqMaxMhz => self
+                .acpi_report
+                .cpufreq
+                .as_ref()
+                .and_then(|c| c.scaling_max_khz)
+                .map(|k| TuneValue::Int((k / 1000) as i32)),
+            TuneParam::CpufreqGovernor => {
+                let cur = self
+                    .acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.governor.as_deref())?;
+                self.discrete_options(param)
+                    .iter()
+                    .position(|g| g == cur)
+                    .map(TuneValue::DiscreteIdx)
+            }
+            TuneParam::CpufreqEpp => {
+                let cur = self
+                    .acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.epp.as_deref())?;
+                self.discrete_options(param)
+                    .iter()
+                    .position(|e| e == cur)
+                    .map(TuneValue::DiscreteIdx)
+            }
+            TuneParam::PpdProfile => {
+                let cur = self
+                    .acpi_report
+                    .active_daemons
+                    .iter()
+                    .find(|d| d.service == "power-profiles-daemon.service")
+                    .and_then(|d| d.active_profile.as_deref())?;
+                self.discrete_options(param)
+                    .iter()
+                    .position(|p| p == cur)
+                    .map(TuneValue::DiscreteIdx)
+            }
+            TuneParam::AcpiPlatformProfile => {
+                let cur = self.acpi_report.platform_profile.as_deref()?;
+                self.discrete_options(param)
+                    .iter()
+                    .position(|p| p == cur)
+                    .map(TuneValue::DiscreteIdx)
+            }
+            TuneParam::CpuSmt => self
+                .acpi_report
+                .cpufreq
+                .as_ref()
+                .and_then(|c| c.smt_active)
+                .map(|a| TuneValue::Int(i32::from(a))),
         }
     }
 
@@ -444,11 +697,22 @@ impl App {
                 .and_then(|f| f.soc_tdc_a)
                 .map(|v| TuneValue::Int(v as i32)),
             TuneParam::ApuPowerMode => Some(TuneValue::PowerMode(None)),
+            TuneParam::CpufreqBoost | TuneParam::CpuSmt => Some(TuneValue::Int(1)),
+            TuneParam::CpufreqMaxMhz => self
+                .acpi_report
+                .cpufreq
+                .as_ref()
+                .and_then(|c| c.cpuinfo_max_khz)
+                .map(|k| TuneValue::Int((k / 1000) as i32)),
             TuneParam::ApuStapmTime
             | TuneParam::ApuSlowTime
             | TuneParam::ApuEdcSoc
             | TuneParam::ApuSkinTemp
-            | TuneParam::ApuDgpuSkinTemp => None,
+            | TuneParam::ApuDgpuSkinTemp
+            | TuneParam::CpufreqGovernor
+            | TuneParam::CpufreqEpp
+            | TuneParam::PpdProfile
+            | TuneParam::AcpiPlatformProfile => None,
         }
     }
 
@@ -502,6 +766,12 @@ impl App {
             TuneParam::ApuSkinTemp => TuneValue::Int(45),
             TuneParam::ApuDgpuSkinTemp => TuneValue::Int(55),
             TuneParam::ApuPowerMode => TuneValue::PowerMode(None),
+            TuneParam::CpufreqBoost | TuneParam::CpuSmt => TuneValue::Int(1),
+            TuneParam::CpufreqMaxMhz => TuneValue::Int(4000),
+            TuneParam::CpufreqGovernor
+            | TuneParam::CpufreqEpp
+            | TuneParam::PpdProfile
+            | TuneParam::AcpiPlatformProfile => TuneValue::DiscreteIdx(0),
         }
     }
 
@@ -542,6 +812,31 @@ impl App {
                 apu::APU_SKIN_TEMP_MAX_C as i32,
             ),
             TuneParam::ApuPowerMode => (0, 2),
+            TuneParam::CpufreqBoost | TuneParam::CpuSmt => (0, 1),
+            TuneParam::CpufreqMaxMhz => {
+                let lo = self
+                    .acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.cpuinfo_min_khz)
+                    .map(|k| (k / 1000) as i32)
+                    .unwrap_or(400);
+                let hi = self
+                    .acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.cpuinfo_max_khz)
+                    .map(|k| (k / 1000) as i32)
+                    .unwrap_or(6000);
+                (lo, hi.max(lo))
+            }
+            TuneParam::CpufreqGovernor
+            | TuneParam::CpufreqEpp
+            | TuneParam::PpdProfile
+            | TuneParam::AcpiPlatformProfile => {
+                let len = self.discrete_options(param).len();
+                (0, len.saturating_sub(1) as i32)
+            }
         }
     }
 
@@ -565,7 +860,14 @@ impl App {
             TuneParam::ApuSlowTime => (1, 10),
             TuneParam::ApuTdcSoc | TuneParam::ApuEdcSoc => (1, 5),
             TuneParam::ApuSkinTemp | TuneParam::ApuDgpuSkinTemp => (1, 5),
-            TuneParam::ApuPowerMode => (1, 1),
+            TuneParam::ApuPowerMode
+            | TuneParam::CpufreqBoost
+            | TuneParam::CpuSmt
+            | TuneParam::CpufreqGovernor
+            | TuneParam::CpufreqEpp
+            | TuneParam::PpdProfile
+            | TuneParam::AcpiPlatformProfile => (1, 1),
+            TuneParam::CpufreqMaxMhz => (100, 500),
         }
     }
 
@@ -602,7 +904,14 @@ impl App {
             TuneParam::ApuSkinTemp | TuneParam::ApuDgpuSkinTemp => {
                 v > apu::APU_SKIN_TEMP_SOFT_MAX_C as i32
             }
-            TuneParam::ApuPowerMode => false,
+            TuneParam::ApuPowerMode
+            | TuneParam::CpufreqBoost
+            | TuneParam::CpuSmt
+            | TuneParam::CpufreqMaxMhz
+            | TuneParam::CpufreqGovernor
+            | TuneParam::CpufreqEpp
+            | TuneParam::PpdProfile
+            | TuneParam::AcpiPlatformProfile => false,
         }
     }
 
@@ -631,13 +940,27 @@ impl App {
                     Some(ApuPowerMode::MaxPerformance) => 1,
                     Some(ApuPowerMode::PowerSaving) => 2,
                 };
-                let next_idx = (idx + delta_sign).clamp(0, 2);
+                let next_idx = (idx + delta_sign).rem_euclid(3);
                 let next_mode = match next_idx {
                     1 => Some(ApuPowerMode::MaxPerformance),
                     2 => Some(ApuPowerMode::PowerSaving),
                     _ => None,
                 };
                 TuneValue::PowerMode(next_mode)
+            }
+            (_, TuneValue::DiscreteIdx(cur_idx)) => {
+                let len = self.discrete_options(param).len();
+                if len == 0 {
+                    return;
+                }
+                let next_idx =
+                    (cur_idx as isize + delta_sign as isize).rem_euclid(len as isize) as usize;
+                TuneValue::DiscreteIdx(next_idx)
+            }
+            (TuneParam::CpufreqBoost | TuneParam::CpuSmt, TuneValue::Int(cur_int)) => {
+                let cur = if cur_int != 0 { 1i32 } else { 0 };
+                let next_v = (cur + delta_sign).rem_euclid(2);
+                TuneValue::Int(next_v)
             }
             (_, TuneValue::Int(cur_int)) => {
                 let (fine, big) = Self::param_steps(param);
@@ -693,6 +1016,7 @@ impl App {
                 "cpu:shaper" => Some(TuneSection::CurveShaper),
                 "cpu:pbo" => Some(TuneSection::Pbo),
                 "cpu:apu" => Some(TuneSection::Apu),
+                "cpu:cpufreq" => Some(TuneSection::Cpufreq),
                 _ => Some(TuneSection::CurveOptimizer),
             }
         } else {
@@ -728,6 +1052,7 @@ impl App {
                 TuneSection::CurveShaper => "cpu:shaper",
                 TuneSection::Pbo => "cpu:pbo",
                 TuneSection::Apu => "cpu:apu",
+                TuneSection::Cpufreq => "cpu:cpufreq",
             };
             self.set_section_collapsed(sec_id, false);
             self.tune_selected_section = None;

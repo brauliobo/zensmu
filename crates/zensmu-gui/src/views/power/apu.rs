@@ -81,6 +81,22 @@ pub(super) fn render_apu_dptc_card(
 
         ui.add_space(10.0);
 
+        if app.acpi_report.has_aml_alib_writer() && !app.persist_status.enforce_service_active {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Platform Notice: Firmware ACPI EC / ALIB(0x0C) may reset STAPM / Slow / Fast PPT / Tctl under load.",
+                    )
+                    .small()
+                    .color(ACCENT_AMBER),
+                );
+                if ui.button("Open System Conflicts").clicked() {
+                    app.select_tab(crate::app::Tab::System);
+                }
+            });
+            ui.add_space(6.0);
+        }
+
         egui::ScrollArea::horizontal()
             .id_salt("apu_dptc_controls_scroll")
             .auto_shrink([false, true])
@@ -378,15 +394,28 @@ pub(super) fn render_apu_dptc_card(
                     if !supported {
                         app.apu_editor.power_mode = None;
                     }
-                    ui.label(if supported {
+                    let pm_lbl = ui.label(if supported {
                         RichText::new("Power Mode")
                     } else {
                         RichText::new("Power Mode").color(TEXT_MUTED)
-                    });
+                    })
+                    .on_hover_text(zensmu_core::help::APU_POWER_MODE);
+                    if pm_lbl.hovered() {
+                        crate::views::widgets::set_bios_help(
+                            ui,
+                            "Power Mode",
+                            zensmu_core::help::APU_POWER_MODE,
+                        );
+                    }
                     ui.add_enabled_ui(supported, |ui| {
                         let selected_label = power_mode_label(app.apu_editor.power_mode);
+                        let apu_mode_w = crate::views::widgets::combo_min_width_for_items(
+                            ui,
+                            ["Keep Current", "Max Performance", "Power Saving"],
+                            140.0,
+                        );
                         egui::ComboBox::from_id_salt("apu_power_mode_combo")
-                            .width(170.0)
+                            .width(apu_mode_w)
                             .selected_text(selected_label)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(

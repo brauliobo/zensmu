@@ -336,8 +336,89 @@ fn print_debug_probe(probe: &SystemDebugProbe) {
         }
     }
 
+    if let Some(ref acpi) = probe.acpi_conflicts {
+        println!();
+        print_acpi_conflicts_summary(acpi);
+    }
+
     println!();
     print_gpu_metrics(&probe.gpu_metrics);
+}
+
+fn print_acpi_conflicts_summary(acpi: &zensmu_core::debug::PlatformThermalConflictReport) {
+    println!("ACPI & Platform Thermal Handlers");
+    if acpi.acpi_tables_accessible {
+        println!(
+            "  AML Tables     : {} scanned{}",
+            acpi.acpi_tables_scanned,
+            acpi.ec_gpe
+                .map(|g| format!(", EC0 GPE=0x{g:02X}"))
+                .unwrap_or_default()
+        );
+    } else {
+        println!(
+            "  AML Tables     : {}",
+            acpi.acpi_scan_note
+                .as_deref()
+                .unwrap_or("unreadable (requires root)")
+        );
+    }
+    if let Some(ref pp) = acpi.platform_profile {
+        println!(
+            "  Platform Prof  : {pp} ({})",
+            acpi.platform_profile_choices.join(", ")
+        );
+    }
+    if let Some(ref cf) = acpi.cpufreq {
+        let mut extra = Vec::new();
+        if let Some(b) = cf.bios_limit_khz {
+            extra.push(format!("bios_limit={} MHz", b / 1000));
+        }
+        if let Some(ig) = cf.ignore_ppc {
+            extra.push(format!("ignore_ppc={}", if ig { 1 } else { 0 }));
+        }
+        if !extra.is_empty() {
+            println!("  ACPI _PPC      : {}", extra.join(", "));
+        }
+    }
+    for m in &acpi.aml_methods {
+        println!(
+            "  AML Handler    : {}.{} [{}]: {}",
+            m.table, m.name, m.kind, m.detail
+        );
+    }
+    for tt in &acpi.thermal_tables {
+        println!(
+            "  Thermal Table  : {}.{} ({} entries): {}",
+            tt.table,
+            tt.prefix,
+            tt.entry_count,
+            zensmu_core::debug::format_thermal_table_ranges(tt)
+        );
+    }
+    for d in &acpi.competing_drivers {
+        println!(
+            "  Platform Drv   : {} [risk={}, bound={}]",
+            d.module_name,
+            d.risk_level,
+            if d.bound_devices.is_empty() {
+                "none".to_string()
+            } else {
+                d.bound_devices.join(", ")
+            }
+        );
+    }
+    for d in &acpi.active_daemons {
+        println!("  Power Daemon   : {} ({})", d.service, d.state);
+    }
+    for g in acpi.active_gpes.iter().take(5) {
+        println!(
+            "  Active GPE     : {} ({} events{})",
+            g.name,
+            g.count,
+            if g.is_ec_gpe { ", EC0" } else { "" }
+        );
+    }
 }
 
 fn print_cpufreq_summary(cf: &CpufreqSummary) {

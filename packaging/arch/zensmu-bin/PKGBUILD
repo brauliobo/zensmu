@@ -37,9 +37,13 @@ package() {
     install -Dm755 "${root}/zensmu" "${pkgdir}/usr/bin/zensmu"
     install -Dm755 "${root}/zensmu-gui" "${pkgdir}/usr/bin/zensmu-gui"
 
-    # Systemd boot apply service, user telemetry recorder & exporter services, & suspend/hibernate resume hook
+    # Systemd boot apply & enforce services, user telemetry recorder & exporter services, & suspend/hibernate resume hook
     install -Dm644 "${root}/packaging/systemd/zensmu-apply.service" \
         "${pkgdir}/usr/lib/systemd/system/zensmu-apply.service"
+    if [[ -f "${root}/packaging/systemd/zensmu-enforce.service" ]]; then
+        install -Dm644 "${root}/packaging/systemd/zensmu-enforce.service" \
+            "${pkgdir}/usr/lib/systemd/system/zensmu-enforce.service"
+    fi
     install -Dm644 "${root}/packaging/systemd/zensmu-record.service" \
         "${pkgdir}/usr/lib/systemd/user/zensmu-record.service"
     if [[ -f "${root}/packaging/systemd/zensmu-exporter.service" ]]; then

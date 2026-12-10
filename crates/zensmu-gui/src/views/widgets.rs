@@ -323,20 +323,68 @@ pub(in crate::views) struct LimitSliderRow<'a> {
     pub(in crate::views) board_cap: Option<u32>,
 }
 
+pub(in crate::views) fn set_bios_help(ui: &Ui, title: &str, summary: &'static str) {
+    let changed = ui.ctx().data_mut(|d| {
+        let cur = d.get_temp::<(String, &'static str)>(egui::Id::new("zensmu_bios_help_cur"));
+        let prev_matches = cur
+            .as_ref()
+            .is_some_and(|(t, s)| t == title && *s == summary);
+        d.insert_temp(
+            egui::Id::new("zensmu_bios_help_next"),
+            (title.to_string(), summary),
+        );
+        !prev_matches
+    });
+    if changed {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Compute minimum pixel width for an `egui::ComboBox` so the longest option renders untruncated.
+pub(in crate::views) fn combo_min_width_for_items<'a, I, S>(ui: &Ui, items: I, floor_w: f32) -> f32
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str> + 'a,
+{
+    let mut max_text_w = 0.0_f32;
+    for item in items {
+        let galley = egui::WidgetText::from(item.as_ref()).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        );
+        max_text_w = max_text_w.max(galley.size().x);
+    }
+    // Account for ComboBox internal left/right padding + dropdown arrow icon width.
+    (max_text_w + 36.0).ceil().max(floor_w)
+}
+
 pub(in crate::views) fn render_limit_slider_row(ui: &mut Ui, row: LimitSliderRow<'_>) {
     if !row.supported {
         *row.enabled = false;
     }
-    ui.add_enabled(row.supported, egui::Checkbox::new(row.enabled, row.label));
+    let help_opt = zensmu_core::help::limit_label_help(row.label);
+    let mut chk = ui.add_enabled(row.supported, egui::Checkbox::new(row.enabled, row.label));
+    if let Some(help_str) = help_opt {
+        chk = chk.on_hover_text(help_str);
+        if chk.hovered() || chk.has_focus() || chk.changed() {
+            set_bios_help(ui, row.label, help_str);
+        }
+    }
 
     let mut slider = egui::Slider::new(row.value, row.range).suffix(row.suffix);
     if let Some(step) = row.step_by {
         slider = slider.step_by(step);
     }
-    if ui
-        .add_enabled(row.supported && *row.enabled, slider)
-        .changed()
-    {
+    let mut sresp = ui.add_enabled(row.supported && *row.enabled, slider);
+    if let Some(help_str) = help_opt {
+        sresp = sresp.on_hover_text(help_str);
+        if sresp.hovered() || sresp.has_focus() || sresp.changed() {
+            set_bios_help(ui, row.label, help_str);
+        }
+    }
+    if sresp.changed() {
         if let Some(dirty) = row.dirty {
             *dirty = true;
         }

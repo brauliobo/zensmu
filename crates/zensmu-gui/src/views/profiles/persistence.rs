@@ -3,15 +3,16 @@
 use super::BOOT_GUARD_TRIPPED_LABEL;
 use crate::app::{PersistConfirmModal, PersistConfirmTarget, ToastLevel, ZensmuApp};
 use crate::elevate::{
-    CliAction, TITLE_DISABLE_BOOT_SERVICE, TITLE_ENABLE_BOOT_SERVICE, TITLE_PERSIST_EDITOR_ENABLE,
+    CliAction, TITLE_DISABLE_BOOT_SERVICE, TITLE_DISABLE_ENFORCE_SERVICE,
+    TITLE_ENABLE_BOOT_SERVICE, TITLE_ENABLE_ENFORCE_SERVICE, TITLE_PERSIST_EDITOR_ENABLE,
     TITLE_PERSIST_LIVE_ENABLE,
 };
 use crate::views::theme::*;
 use crate::views::widgets::{card_frame, cta_button, muted_pill, split_or_wrap_row, tinted_pill};
 use eframe::egui::{self, RichText, Ui};
 use zensmu_core::safety::persist::{
-    DEFAULT_ACTIVE_PROFILE_PATH, DEFAULT_MODULES_LOAD_PATH, DEFAULT_RESUME_HOOK_PATH,
-    DEFAULT_SERVICE_NAME,
+    DEFAULT_ACTIVE_PROFILE_PATH, DEFAULT_ENFORCE_SERVICE_NAME, DEFAULT_MODULES_LOAD_PATH,
+    DEFAULT_RESUME_HOOK_PATH, DEFAULT_SERVICE_NAME,
 };
 
 const DISABLE_REMOVE_PROFILE_LABEL: &str = "Disable & Remove Active Profile";
@@ -212,6 +213,41 @@ pub(super) fn render_persistence_card(
                     ui.label(RichText::new("Clean").small().strong().color(ACCENT_EMERALD));
                 }
                 ui.end_row();
+
+                // 6. Limit Enforce Watchdog (zensmu-enforce.service)
+                let enforce_name = if status.enforce_service_name.is_empty() {
+                    DEFAULT_ENFORCE_SERVICE_NAME
+                } else {
+                    status.enforce_service_name.as_str()
+                };
+                ui.label(
+                    RichText::new(format!("Limit Enforce Watchdog ({enforce_name})"))
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+                if status.enforce_service_active {
+                    ui.label(
+                        RichText::new("Active & monitoring drifted limits")
+                            .small()
+                            .strong()
+                            .color(ACCENT_EMERALD),
+                    );
+                } else if !status.enforce_service_installed {
+                    ui.label(
+                        RichText::new(format!("Not installed ({})", status.enforce_service_state))
+                            .small()
+                            .color(ACCENT_AMBER),
+                    );
+                } else if app.acpi_report.warning_count() > 0 {
+                    ui.label(
+                        RichText::new("Disabled (recommended due to firmware/EC overwrites)")
+                            .small()
+                            .color(ACCENT_AMBER),
+                    );
+                } else {
+                    ui.label(RichText::new("Disabled").small().color(TEXT_MUTED));
+                }
+                ui.end_row();
                     });
             });
 
@@ -347,6 +383,66 @@ pub(super) fn render_persistence_card(
                         allow_extreme: false,
                     }),
                 });
+            }
+
+            if status.enforce_service_enabled || status.enforce_service_active {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(TITLE_DISABLE_ENFORCE_SERVICE))
+                    .on_hover_text(
+                        "Stop and disable zensmu-enforce.service (keeps boot apply service & active.toml intact)",
+                    )
+                    .clicked()
+                {
+                    let enf = if status.enforce_service_name.is_empty() {
+                        DEFAULT_ENFORCE_SERVICE_NAME
+                    } else {
+                        status.enforce_service_name.as_str()
+                    };
+                    app.persist_confirm = Some(PersistConfirmModal {
+                        title: TITLE_DISABLE_ENFORCE_SERVICE.into(),
+                        summary: "Continuous limit re-application will stop. Firmware EC/ALIB overwrites will no longer be corrected automatically.".into(),
+                        changes: vec![format!("Run `systemctl disable --now {enf}`")],
+                        confirm_label: "Disable Watchdog".into(),
+                        is_destructive: false,
+                        target: PersistConfirmTarget::Cli(CliAction::PersistSetEnforce {
+                            enable: false,
+                        }),
+                    });
+                }
+            } else {
+                let can_enforce = has_hw
+                    && !busy
+                    && status.active_profile_exists
+                    && status.active_profile_valid != Some(false);
+                let enf_hover = if !status.active_profile_exists {
+                    "Save /etc/zensmu/active.toml first (`Persist Live SMU & Enable Service`)"
+                } else {
+                    "Enable & start zensmu-enforce.service to automatically restore [pbo]/[apu] limits overwritten by ACPI EC / ALIB / PMF"
+                };
+                if ui
+                    .add_enabled(can_enforce, egui::Button::new(TITLE_ENABLE_ENFORCE_SERVICE))
+                    .on_hover_text(enf_hover)
+                    .clicked()
+                {
+                    let enf = if status.enforce_service_name.is_empty() {
+                        DEFAULT_ENFORCE_SERVICE_NAME
+                    } else {
+                        status.enforce_service_name.as_str()
+                    };
+                    app.persist_confirm = Some(PersistConfirmModal {
+                        title: TITLE_ENABLE_ENFORCE_SERVICE.into(),
+                        summary: "Continuously monitors live PM-table limits against active.toml and selectively restores drifted PBO/APU limits when firmware overwrites them.".into(),
+                        changes: vec![
+                            format!("Validate {active_path}"),
+                            format!("Run `systemctl enable --now {enf}`"),
+                        ],
+                        confirm_label: "Enable Watchdog".into(),
+                        is_destructive: false,
+                        target: PersistConfirmTarget::Cli(CliAction::PersistSetEnforce {
+                            enable: true,
+                        }),
+                    });
+                }
             }
         });
     });

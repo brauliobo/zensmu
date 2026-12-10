@@ -618,3 +618,80 @@ fn sweep_cli_action_builds_builtin_and_custom_cmd_args() {
         ]]
     );
 }
+
+#[test]
+fn conflict_and_enforce_cli_actions_match_expected_flags() {
+    assert!(!CliAction::ConflictsScan { elevate: false }.requires_privilege());
+    assert!(CliAction::ConflictsScan { elevate: true }.requires_privilege());
+    assert_eq!(
+        CliAction::ConflictsScan { elevate: true }.to_arg_batches(),
+        vec![vec!["conflicts", "--json"]]
+    );
+    assert_eq!(
+        CliAction::PersistSetEnforce { enable: true }.to_arg_batches(),
+        vec![vec!["persist", "enforce-enable", "--json"]]
+    );
+    assert_eq!(
+        CliAction::PersistSetEnforce { enable: false }.to_arg_batches(),
+        vec![vec!["persist", "enforce-disable", "--json"]]
+    );
+    assert_eq!(
+        CliAction::ConflictUnlockClocks.to_arg_batches(),
+        vec![vec!["conflicts", "unlock-clocks", "--yes", "--json"]]
+    );
+    assert_eq!(
+        CliAction::ConflictToggleDriver {
+            driver: "amd-pmf".into(),
+            unbind: true,
+        }
+        .to_arg_batches(),
+        vec![vec!["conflicts", "unbind", "amd-pmf", "--yes", "--json"]]
+    );
+    assert_eq!(
+        CliAction::ConflictSetEpp {
+            preference: "balance_performance".into(),
+        }
+        .to_arg_batches(),
+        vec![vec![
+            "conflicts",
+            "epp",
+            "balance_performance",
+            "--yes",
+            "--json"
+        ]]
+    );
+    assert_eq!(
+        CliAction::ConflictSetBoost { enable: true }.to_arg_batches(),
+        vec![vec!["conflicts", "boost", "on", "--yes", "--json"]]
+    );
+    assert_eq!(
+        CliAction::ConflictSetGovernor {
+            governor: "performance".into(),
+        }
+        .to_arg_batches(),
+        vec![vec![
+            "conflicts",
+            "governor",
+            "performance",
+            "--yes",
+            "--json"
+        ]]
+    );
+    assert_eq!(
+        CliAction::ConflictSetMaxFreq { max_mhz: 4373 }.to_arg_batches(),
+        vec![vec!["conflicts", "max-freq", "4373", "--yes", "--json"]]
+    );
+    assert_eq!(
+        CliAction::ConflictSetPpdProfile {
+            profile: "balanced".into(),
+        }
+        .to_arg_batches(),
+        vec![vec![
+            "conflicts",
+            "power-profile",
+            "balanced",
+            "--yes",
+            "--json"
+        ]]
+    );
+}

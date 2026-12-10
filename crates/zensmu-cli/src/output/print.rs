@@ -500,6 +500,25 @@ pub fn print_persist_status(status: &PersistStatus) {
         format!("{} ({})", status.service_state, status.service_name)
     };
     println!("Boot Service         : {svc_summary}");
+    let enf_summary = if !status.enforce_service_installed {
+        format!("not installed ({})", status.enforce_service_name)
+    } else if status.enforce_service_active {
+        format!(
+            "active / {} ({})",
+            if status.enforce_service_enabled {
+                "enabled"
+            } else {
+                "transient"
+            },
+            status.enforce_service_name
+        )
+    } else {
+        format!(
+            "{} ({})",
+            status.enforce_service_state, status.enforce_service_name
+        )
+    };
+    println!("Enforce Watchdog     : {enf_summary}");
     println!(
         "Suspend Resume Hook  : {} ({})",
         if status.resume_hook_installed {

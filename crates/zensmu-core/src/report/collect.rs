@@ -31,6 +31,7 @@ pub fn collect_debug_report(transport: &dyn SmuTransport, opts: &ReportOptions) 
     let hwmon_reference = scan_hwmon_dir(Path::new("/sys/class/hwmon"));
     let secure_boot = Some(detect_secure_boot());
     let gpu_metrics = crate::debug::scan_drm_gpu_metrics(Path::new("/sys/class/drm"), false);
+    let acpi_conflicts = Some(crate::debug::collect_platform_thermal_report());
 
     let mut report = collect_debug_report_inner(
         transport,
@@ -42,6 +43,7 @@ pub fn collect_debug_report(transport: &dyn SmuTransport, opts: &ReportOptions) 
         secure_boot,
     );
     report.gpu_metrics = gpu_metrics;
+    report.acpi_conflicts = acpi_conflicts;
     report
 }
 
@@ -289,6 +291,7 @@ pub(super) fn collect_debug_report_inner(
         user_note,
         secure_boot,
         gpu_metrics: Vec::new(),
+        acpi_conflicts: None,
     }
 }
 

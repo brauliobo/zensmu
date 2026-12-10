@@ -11,7 +11,10 @@ pub use monitoring::{
     ExportAction, ExportCommand, ExportServiceAction, RecordAction, RecordCommand, RecordFormatArg,
     RecordServiceAction, SweepCommand, TelemetryAction, TestCommand,
 };
-pub use system::{DebugAction, DriverAction, PersistAction, PersistCommand, ProfileAction};
+pub use system::{
+    ConflictsAction, ConflictsCommand, DebugAction, DriverAction, EnforceAction, PersistAction,
+    PersistCommand, ProfileAction,
+};
 pub use tuning::{ApuAction, CoAction, MemoryAction, PboAction, ShaperAction};
 
 #[cfg(test)]
@@ -90,6 +93,10 @@ pub enum Command {
 
     /// Run safety diagnostics on ryzen_smu, permissions, CPUID, PM table, boot guard, and mailboxes
     Doctor,
+
+    /// Inspect ACPI/EC thermal handlers, conflicting drivers/daemons, clock caps, and mitigation actions
+    #[command(visible_alias = "acpi")]
+    Conflicts(ConflictsCommand),
 
     /// Inspect, load, or install the ryzen_smu DKMS kernel driver
     Driver {

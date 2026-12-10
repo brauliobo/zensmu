@@ -47,7 +47,32 @@ pub(super) fn format_tune_param_label(param: TuneParam, hw: &HardwareContext) ->
         TuneParam::ApuSkinTemp => "APU Skin Temp (°C)".to_string(),
         TuneParam::ApuDgpuSkinTemp => "dGPU Skin Temp (°C)".to_string(),
         TuneParam::ApuPowerMode => "Power Mode".to_string(),
+        TuneParam::CpufreqBoost => "CPU Boost (sysfs)".to_string(),
+        TuneParam::CpufreqMaxMhz => "CPU Max Clock (MHz)".to_string(),
+        TuneParam::CpufreqGovernor => "CPU Governor".to_string(),
+        TuneParam::CpufreqEpp => "CPU EPP Profile".to_string(),
+        TuneParam::PpdProfile => "PPD Power Profile".to_string(),
+        TuneParam::AcpiPlatformProfile => "ACPI Platform Profile".to_string(),
+        TuneParam::CpuSmt => "CPU SMT (Threads)".to_string(),
     }
+}
+
+pub(super) fn format_tune_value_for(app: &App, param: TuneParam, val: TuneValue) -> String {
+    if let TuneValue::DiscreteIdx(idx) = val {
+        return app
+            .discrete_options(param)
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| "—".to_string());
+    }
+    if matches!(param, TuneParam::CpufreqBoost | TuneParam::CpuSmt) {
+        return match val.as_int() {
+            Some(1) => "on (1)".to_string(),
+            Some(0) => "off (0)".to_string(),
+            _ => "—".to_string(),
+        };
+    }
+    format_tune_value(param, val)
 }
 
 pub(super) fn format_tune_value(param: TuneParam, val: TuneValue) -> String {
@@ -74,14 +99,16 @@ pub(super) fn format_tune_value(param: TuneParam, val: TuneValue) -> String {
             TuneValue::Int(v),
         ) => format!("{v} °C"),
         (TuneParam::PboScalar, TuneValue::Int(v)) => format!("{v}x"),
-        (TuneParam::PboFmax, TuneValue::Int(v)) => format!("{v} MHz"),
+        (TuneParam::PboFmax | TuneParam::CpufreqMaxMhz, TuneValue::Int(v)) => {
+            format!("{v} MHz")
+        }
         (TuneParam::ApuPowerMode, TuneValue::PowerMode(mode)) => match mode {
             None => "auto".to_string(),
             Some(ApuPowerMode::MaxPerformance) => "max-performance".to_string(),
             Some(ApuPowerMode::PowerSaving) => "power-saving".to_string(),
         },
         (_, TuneValue::Int(v)) => v.to_string(),
-        (_, TuneValue::PowerMode(_)) => "—".to_string(),
+        (_, TuneValue::PowerMode(_)) | (_, TuneValue::DiscreteIdx(_)) => "—".to_string(),
     }
 }
 
@@ -98,13 +125,13 @@ pub(super) fn format_live_param_display(app: &App, param: TuneParam) -> String {
         return "—".to_string();
     }
     app.live_param_value(param)
-        .map(|v| format_tune_value(param, v))
+        .map(|v| format_tune_value_for(app, param, v))
         .unwrap_or_else(|| "—".to_string())
 }
 
 pub(super) fn format_stock_param_display(app: &App, param: TuneParam) -> String {
     app.stock_param_value(param)
-        .map(|v| format_tune_value(param, v))
+        .map(|v| format_tune_value_for(app, param, v))
         .unwrap_or_else(|| "—".to_string())
 }
 
@@ -212,6 +239,27 @@ pub(super) fn param_base_bounds_summary(
             "°C",
         ),
         TuneParam::ApuPowerMode => "auto / max-performance / power-saving".to_string(),
+        TuneParam::CpufreqBoost | TuneParam::CpuSmt => "off (0) / on (1)".to_string(),
+        TuneParam::CpufreqMaxMhz => {
+            if let Some(ref cf) = app.acpi_report.cpufreq {
+                let lo = cf.cpuinfo_min_khz.map(|k| k / 1000).unwrap_or(400);
+                let hi = cf.cpuinfo_max_khz.map(|k| k / 1000).unwrap_or(6000);
+                format!("{lo}..={hi} MHz (sysfs scaling_max_freq)")
+            } else {
+                "sysfs scaling_max_freq".to_string()
+            }
+        }
+        TuneParam::CpufreqGovernor
+        | TuneParam::CpufreqEpp
+        | TuneParam::PpdProfile
+        | TuneParam::AcpiPlatformProfile => {
+            let opts = app.discrete_options(param);
+            if opts.is_empty() {
+                "—".to_string()
+            } else {
+                opts.join(" / ")
+            }
+        }
     }
 }
 
@@ -268,8 +316,24 @@ pub(super) fn tune_param_live_style(param: TuneParam, live: Option<TuneValue>) -
             };
             Style::default().fg(col).add_modifier(Modifier::BOLD)
         }
-        (TuneParam::PboFmax, Some(_)) => Style::default()
+        (TuneParam::PboFmax | TuneParam::CpufreqMaxMhz, Some(_)) => Style::default()
             .fg(palette::GREEN)
+            .add_modifier(Modifier::BOLD),
+        (TuneParam::CpufreqBoost | TuneParam::CpuSmt, Some(TuneValue::Int(v))) => Style::default()
+            .fg(if v == 1 {
+                palette::GREEN
+            } else {
+                palette::YELLOW
+            })
+            .add_modifier(Modifier::BOLD),
+        (
+            TuneParam::CpufreqGovernor
+            | TuneParam::CpufreqEpp
+            | TuneParam::PpdProfile
+            | TuneParam::AcpiPlatformProfile,
+            Some(_),
+        ) => Style::default()
+            .fg(palette::CYAN)
             .add_modifier(Modifier::BOLD),
         _ => Style::default().fg(palette::MUTED),
     }
@@ -304,8 +368,11 @@ pub(super) fn format_staged_cell(
         } else {
             palette::ORANGE
         };
-        Cell::from(format!("→ {}{suffix}", format_tune_value(param, sv)))
-            .style(Style::default().fg(col).add_modifier(Modifier::BOLD))
+        Cell::from(format!(
+            "→ {}{suffix}",
+            format_tune_value_for(app, param, sv)
+        ))
+        .style(Style::default().fg(col).add_modifier(Modifier::BOLD))
     } else if let Some(&cap) = app.board_caps.get(&param) {
         Cell::from(format!("· {}", format_board_cap(param, cap))).style(
             Style::default()

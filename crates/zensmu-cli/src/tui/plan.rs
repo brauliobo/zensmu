@@ -2,7 +2,9 @@
 
 use super::app::App;
 use super::format::format_signed_margin;
-use super::types::{ConfirmAction, ConfirmModal, FlashKind, MailboxState, TuneParam, TuneValue};
+use super::types::{
+    ConfirmAction, ConfirmModal, FlashKind, MailboxState, SysfsTuneRequest, TuneParam, TuneValue,
+};
 use zensmu_core::error::Error;
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::apu::{self, ApuSetRequest};
@@ -243,6 +245,7 @@ impl App {
         let shaper_tiers = self.collect_staged_shaper_tiers(hw);
         let pbo_req = self.collect_staged_pbo_request();
         let apu_req = self.collect_staged_apu_request();
+        let sysfs_req = self.collect_staged_sysfs_request();
 
         // Check Fmax soft delta in dry-run (since pbo::set_pbo skips live get_fmax in dry_run)
         if let Some(fmax) = pbo_req.as_ref().and_then(|r| r.fmax_mhz) {
@@ -274,12 +277,25 @@ impl App {
             apu_req.as_ref(),
             allow_extreme,
         ) {
-            Ok(ops) if ops.is_empty() => {
-                self.set_flash_kind("No SMU operations to apply", FlashKind::Warn);
-            }
-            Ok(ops) => {
+            Ok(mut ops) => {
+                if let Some(ref sr) = sysfs_req {
+                    match self.plan_sysfs_ops(sr) {
+                        Ok(sys_ops) => ops.extend(sys_ops),
+                        Err(err) => {
+                            self.set_flash_kind(
+                                format!("Sysfs plan error: {err}"),
+                                FlashKind::Error,
+                            );
+                            return;
+                        }
+                    }
+                }
+                if ops.is_empty() {
+                    self.set_flash_kind("No operations to apply", FlashKind::Warn);
+                    return;
+                }
                 let subtitle = format!(
-                    "{} SMU operation(s) validated · dry-run passed · zero writes sent yet",
+                    "{} operation(s) validated · dry-run passed · zero writes sent yet",
                     ops.len()
                 );
                 self.confirm_modal = Some(ConfirmModal::ops_modal(
@@ -292,6 +308,7 @@ impl App {
                         shaper_tiers,
                         pbo: pbo_req,
                         apu: apu_req,
+                        sysfs: sysfs_req,
                     },
                     ops,
                     allow_extreme,
@@ -468,6 +485,134 @@ impl App {
         }
     }
 
+    pub(super) fn collect_staged_sysfs_request(&self) -> Option<SysfsTuneRequest> {
+        let discrete = |p: TuneParam| -> Option<String> {
+            let idx = self.staged.get(&p)?.as_discrete_idx()?;
+            self.discrete_options(p).get(idx).cloned()
+        };
+        let req = SysfsTuneRequest {
+            boost: self.staged_int(TuneParam::CpufreqBoost).map(|v| v != 0),
+            max_mhz: self.staged_u32(TuneParam::CpufreqMaxMhz),
+            governor: discrete(TuneParam::CpufreqGovernor),
+            epp: discrete(TuneParam::CpufreqEpp),
+            ppd_profile: discrete(TuneParam::PpdProfile),
+            acpi_platform_profile: discrete(TuneParam::AcpiPlatformProfile),
+            smt: self.staged_int(TuneParam::CpuSmt).map(|v| v != 0),
+        };
+        (!req.is_empty()).then_some(req)
+    }
+
+    pub(super) fn plan_sysfs_ops(
+        &self,
+        req: &SysfsTuneRequest,
+    ) -> zensmu_core::Result<Vec<PlannedOp>> {
+        use zensmu_core::safety::conflicts;
+        let mut ops = Vec::new();
+        let push_sysfs =
+            |ops: &mut Vec<PlannedOp>, desc: &str, current: Option<String>, target: String| {
+                ops.push(PlannedOp {
+                    mailbox: zensmu_core::types::Mailbox::Mp1,
+                    opcode: 0,
+                    args: [0; 6],
+                    description: desc.to_string(),
+                    current,
+                    target,
+                    readback_unavailable: false,
+                    rollback_target: None,
+                });
+            };
+        if let Some(b) = req.boost {
+            let _ = conflicts::set_cpufreq_boost(b, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set cpufreq boost (sysfs)",
+                self.acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.boost)
+                    .map(|v| if v { "on (1)".into() } else { "off (0)".into() }),
+                if b { "on (1)".into() } else { "off (0)".into() },
+            );
+        }
+        if let Some(mhz) = req.max_mhz {
+            let _ = conflicts::set_cpufreq_max_freq_mhz(mhz, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set cpufreq scaling_max_freq",
+                self.acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.scaling_max_khz)
+                    .map(|k| format!("{} MHz", k / 1000)),
+                format!("{mhz} MHz"),
+            );
+        }
+        if let Some(ref gov) = req.governor {
+            let _ = conflicts::set_cpufreq_governor(gov, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set cpufreq scaling_governor",
+                self.acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.governor.clone()),
+                gov.clone(),
+            );
+        }
+        if let Some(ref epp) = req.epp {
+            let _ = conflicts::set_cpufreq_epp(epp, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set energy_performance_preference (EPP)",
+                self.acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.epp.clone()),
+                epp.clone(),
+            );
+        }
+        if let Some(ref ppd) = req.ppd_profile {
+            let _ = conflicts::set_ppd_profile(ppd, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set power-profiles-daemon profile",
+                self.acpi_report
+                    .active_daemons
+                    .iter()
+                    .find(|d| d.service == "power-profiles-daemon.service")
+                    .and_then(|d| d.active_profile.clone()),
+                ppd.clone(),
+            );
+        }
+        if let Some(ref plat) = req.acpi_platform_profile {
+            let _ = conflicts::set_acpi_platform_profile(plat, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set ACPI platform_profile",
+                self.acpi_report.platform_profile.clone(),
+                plat.clone(),
+            );
+        }
+        if let Some(smt) = req.smt {
+            let _ = conflicts::set_cpu_smt(smt, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set CPU SMT (Threads)",
+                self.acpi_report
+                    .cpufreq
+                    .as_ref()
+                    .and_then(|c| c.smt_active)
+                    .map(|a| if a { "on (1)".into() } else { "off (0)".into() }),
+                if smt {
+                    "on (1)".into()
+                } else {
+                    "off (0)".into()
+                },
+            );
+        }
+        Ok(ops)
+    }
+
     pub(super) fn persist_enable_steps(&self, profile_step: String) -> Vec<(String, String)> {
         vec![
             ("1. Profile".to_string(), profile_step),
@@ -605,5 +750,156 @@ impl App {
             steps,
             false,
         ));
+    }
+
+    pub(super) fn open_toggle_enforce_modal(&mut self, hw: &HardwareContext) {
+        if self.persist_status.enforce_service_enabled || self.persist_status.enforce_service_active
+        {
+            let steps = vec![
+                (
+                    "1. Service".to_string(),
+                    format!(
+                        "Disable and stop {} via systemctl",
+                        self.persist_paths.enforce_service_name
+                    ),
+                ),
+                (
+                    "2. Profile".to_string(),
+                    format!(
+                        "Keep {} intact on disk",
+                        self.persist_paths.active_profile.display()
+                    ),
+                ),
+            ];
+            self.confirm_modal = Some(ConfirmModal::steps_modal(
+                " Confirm — Disable Limit Enforce Watchdog ",
+                format!(
+                    "Stop automatically restoring drifted limits via {}",
+                    self.persist_paths.enforce_service_name
+                ),
+                ConfirmAction::ToggleEnforceService { enable: false },
+                steps,
+                false,
+            ));
+            return;
+        }
+
+        let needs_save = !self.persist_status.active_profile_exists
+            || self.persist_status.active_profile_valid == Some(false);
+        let first_step = if needs_save {
+            format!(
+                "Capture & save live SMU state → {}",
+                self.persist_paths.active_profile.display()
+            )
+        } else {
+            format!(
+                "Validate {} for {}",
+                self.persist_paths.active_profile.display(),
+                hw.codename.display_name()
+            )
+        };
+        let steps = vec![
+            ("1. Profile".to_string(), first_step),
+            (
+                "2. Watch".to_string(),
+                format!(
+                    "Enable & start {} (re-applies drifted [pbo]/[apu] limits every 1s)",
+                    self.persist_paths.enforce_service_name
+                ),
+            ),
+        ];
+        self.confirm_modal = Some(ConfirmModal::steps_modal(
+            " Confirm — Enable SMU Limit Enforce Watchdog ",
+            "Continuously restore [pbo]/[apu] limits overwritten by ACPI EC / ALIB / PMF",
+            ConfirmAction::ToggleEnforceService { enable: true },
+            steps,
+            self.allow_extreme,
+        ));
+    }
+
+    pub(super) fn open_unlock_cpufreq_modal(&mut self) {
+        match zensmu_core::safety::conflicts::unlock_cpufreq_caps(true) {
+            Ok(preview)
+                if preview
+                    .steps
+                    .iter()
+                    .any(|s| s.starts_with("Write") || s.starts_with("Restore")) =>
+            {
+                let steps: Vec<(String, String)> = preview
+                    .steps
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| (format!("{}. Sysfs", i + 1), s))
+                    .collect();
+                self.confirm_modal = Some(ConfirmModal::steps_modal(
+                    " Confirm — Unlock CPU Frequency Cap ",
+                    "Enable boost, clear any _PPC / stale amd-pstate-epp clamp, and restore scaling_max_freq",
+                    ConfirmAction::UnlockCpufreq,
+                    steps,
+                    false,
+                ));
+            }
+            Ok(_) => {
+                self.set_flash("No external cpufreq or ACPI _PPC clock caps detected");
+            }
+            Err(err) => {
+                self.set_flash_kind(format!("Unlock plan failed: {err}"), FlashKind::Error);
+            }
+        }
+    }
+
+    pub(super) fn open_toggle_driver_modal(&mut self) {
+        let Some(drv) = self
+            .acpi_report
+            .competing_drivers
+            .iter()
+            .find(|d| d.can_unbind && d.sysfs_driver.is_some())
+            .or_else(|| {
+                self.acpi_report
+                    .competing_drivers
+                    .iter()
+                    .find(|d| d.sysfs_driver.is_some())
+            })
+            .cloned()
+        else {
+            self.set_flash("No bindable conflicting thermal/WMI driver detected");
+            return;
+        };
+        let Some(sysfs_drv) = drv.sysfs_driver else {
+            return;
+        };
+        let unbind = drv.can_unbind;
+        let verb = if unbind { "Unbind" } else { "Re-bind" };
+        let preview_res = if unbind {
+            zensmu_core::safety::conflicts::unbind_platform_driver(&sysfs_drv, true)
+        } else {
+            zensmu_core::safety::conflicts::bind_platform_driver(&sysfs_drv, true)
+        };
+        match preview_res {
+            Ok(preview) => {
+                let steps: Vec<(String, String)> = preview
+                    .steps
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| (format!("{}. Driver", i + 1), s))
+                    .collect();
+                let subtitle = preview
+                    .warning
+                    .unwrap_or_else(|| format!("{verb} conflicting platform driver {sysfs_drv}"));
+                self.confirm_modal = Some(ConfirmModal::steps_modal(
+                    format!(" Confirm — {verb} Platform Driver ({sysfs_drv}) "),
+                    subtitle,
+                    ConfirmAction::TogglePlatformDriver {
+                        driver: sysfs_drv,
+                        unbind,
+                    },
+                    steps,
+                    false,
+                ));
+            }
+            Err(err) => {
+                self.set_flash_kind(format!("Driver action failed: {err}"), FlashKind::Error);
+            }
+        }
     }
 }

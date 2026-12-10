@@ -14,9 +14,14 @@ use std::process::Command;
 pub const DEFAULT_ACTIVE_PROFILE_PATH: &str = "/etc/zensmu/active.toml";
 pub const DEFAULT_MODULES_LOAD_PATH: &str = "/etc/modules-load.d/ryzen_smu.conf";
 pub const DEFAULT_SERVICE_NAME: &str = "zensmu-apply.service";
+pub const DEFAULT_ENFORCE_SERVICE_NAME: &str = "zensmu-enforce.service";
 pub const SYSTEM_SERVICE_PATHS: [&str; 2] = [
     "/usr/lib/systemd/system/zensmu-apply.service",
     "/etc/systemd/system/zensmu-apply.service",
+];
+pub const ENFORCE_SERVICE_PATHS: [&str; 2] = [
+    "/usr/lib/systemd/system/zensmu-enforce.service",
+    "/etc/systemd/system/zensmu-enforce.service",
 ];
 pub const DEFAULT_RESUME_HOOK_PATH: &str = "/usr/lib/systemd/system-sleep/zensmu-resume";
 
@@ -35,6 +40,20 @@ pub struct PersistStatus {
     pub service_state: String,
     pub resume_hook_installed: bool,
     pub boot_guard_tripped: bool,
+    #[serde(default = "default_enforce_service_name")]
+    pub enforce_service_name: String,
+    #[serde(default)]
+    pub enforce_service_installed: bool,
+    #[serde(default)]
+    pub enforce_service_enabled: bool,
+    #[serde(default)]
+    pub enforce_service_active: bool,
+    #[serde(default)]
+    pub enforce_service_state: String,
+}
+
+fn default_enforce_service_name() -> String {
+    DEFAULT_ENFORCE_SERVICE_NAME.to_string()
 }
 
 /// Configurable paths for persistence operations (supports testing in temp dirs).
@@ -45,6 +64,7 @@ pub struct PersistPaths {
     pub guard_path: PathBuf,
     pub resume_hook: PathBuf,
     pub service_name: String,
+    pub enforce_service_name: String,
 }
 
 impl Default for PersistPaths {
@@ -55,6 +75,7 @@ impl Default for PersistPaths {
             guard_path: PathBuf::from(DEFAULT_GUARD_PATH),
             resume_hook: PathBuf::from(DEFAULT_RESUME_HOOK_PATH),
             service_name: DEFAULT_SERVICE_NAME.to_string(),
+            enforce_service_name: DEFAULT_ENFORCE_SERVICE_NAME.to_string(),
         }
     }
 }
@@ -98,6 +119,26 @@ pub fn read_persist_status(
 
     let service_installed = SYSTEM_SERVICE_PATHS.iter().any(|p| Path::new(p).exists());
     let (service_enabled, service_state) = query_systemd_enabled(&paths.service_name);
+    let enforce_installed_file = ENFORCE_SERVICE_PATHS.iter().any(|p| Path::new(p).exists());
+    let (enforce_service_enabled, enforce_enabled_state) =
+        query_systemd_enabled(&paths.enforce_service_name);
+    let (enforce_active_ok, enforce_active_state) = run_systemctl_query(
+        &["is-active", &paths.enforce_service_name],
+        "active",
+        "inactive",
+    );
+    let enforce_service_active =
+        enforce_active_ok && matches!(enforce_active_state.as_str(), "active" | "activating");
+    let enforce_service_installed = enforce_installed_file
+        || !matches!(
+            enforce_enabled_state.as_str(),
+            "not-found" | "systemctl-unavailable"
+        );
+    let enforce_service_state = if enforce_service_active {
+        "active".to_string()
+    } else {
+        enforce_enabled_state
+    };
     let resume_hook_installed = paths.resume_hook.exists();
     let boot_guard_tripped = BootLoopGuard::new(paths.guard_path.clone()).is_tripped();
 
@@ -118,6 +159,11 @@ pub fn read_persist_status(
         service_state,
         resume_hook_installed,
         boot_guard_tripped,
+        enforce_service_name: paths.enforce_service_name.clone(),
+        enforce_service_installed,
+        enforce_service_enabled,
+        enforce_service_active,
+        enforce_service_state,
     }
 }
 
@@ -254,6 +300,59 @@ pub fn set_service_enabled(
         return Err(Error::InvalidInput(format!(
             "systemctl {verb} {} failed: {msg}",
             paths.service_name
+        )));
+    }
+
+    Ok(if enable {
+        "enabled".to_string()
+    } else {
+        "disabled".to_string()
+    })
+}
+
+/// Enable (`enable --now`) or disable (`disable --now`) `zensmu-enforce.service` via `systemctl`.
+pub fn set_enforce_service_enabled(
+    paths: &PersistPaths,
+    enable: bool,
+    host_codename: Codename,
+    host_physical_cores: usize,
+    allow_extreme: bool,
+) -> Result<String> {
+    if enable {
+        validate_active_profile_for_enable(
+            paths,
+            host_codename,
+            host_physical_cores,
+            allow_extreme,
+        )?;
+        ensure_modules_load_conf(&paths.modules_load)?;
+    }
+
+    let verb = if enable { "enable" } else { "disable" };
+    let out = Command::new("systemctl")
+        .args([verb, "--now", &paths.enforce_service_name])
+        .output()
+        .map_err(|source| Error::Io {
+            path: "systemctl".into(),
+            source,
+        })?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        let lower = msg.to_ascii_lowercase();
+        if lower.contains("permission denied")
+            || lower.contains("access denied")
+            || lower.contains("authentication")
+        {
+            return Err(Error::PermissionDenied {
+                path: format!("systemctl {verb} --now {}", paths.enforce_service_name),
+            });
+        }
+        return Err(Error::InvalidInput(format!(
+            "systemctl {verb} --now {} failed: {msg}",
+            paths.enforce_service_name
         )));
     }
 
@@ -478,6 +577,7 @@ mod tests {
                 .path()
                 .join("usr/lib/systemd/system-sleep/zensmu-resume"),
             service_name: DEFAULT_SERVICE_NAME.to_string(),
+            enforce_service_name: DEFAULT_ENFORCE_SERVICE_NAME.to_string(),
         };
 
         let profile = Profile {
@@ -521,6 +621,7 @@ mod tests {
             guard_path: dir.path().join("applying.lock"),
             resume_hook: dir.path().join("resume"),
             service_name: DEFAULT_SERVICE_NAME.to_string(),
+            enforce_service_name: DEFAULT_ENFORCE_SERVICE_NAME.to_string(),
         };
 
         let err = set_service_enabled(&paths, true, Codename::GraniteRidge, 8, false).unwrap_err();

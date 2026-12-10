@@ -114,6 +114,7 @@ pub(super) enum TuneSection {
     CurveShaper,
     Pbo,
     Apu,
+    Cpufreq,
 }
 
 impl TuneSection {
@@ -123,6 +124,7 @@ impl TuneSection {
             Self::CurveShaper => "Curve Shaper (Zen 5)",
             Self::Pbo => "PBO Limits & Boost",
             Self::Apu => "APU DPTC Controls",
+            Self::Cpufreq => "CPU Clocks, Boost & EPP (sysfs)",
         }
     }
 }
@@ -150,6 +152,13 @@ pub(super) enum TuneParam {
     ApuSkinTemp,
     ApuDgpuSkinTemp,
     ApuPowerMode,
+    CpufreqBoost,
+    CpufreqMaxMhz,
+    CpufreqGovernor,
+    CpufreqEpp,
+    PpdProfile,
+    AcpiPlatformProfile,
+    CpuSmt,
 }
 
 impl TuneParam {
@@ -174,6 +183,13 @@ impl TuneParam {
             | Self::ApuSkinTemp
             | Self::ApuDgpuSkinTemp
             | Self::ApuPowerMode => TuneSection::Apu,
+            Self::CpufreqBoost
+            | Self::CpufreqMaxMhz
+            | Self::CpufreqGovernor
+            | Self::CpufreqEpp
+            | Self::PpdProfile
+            | Self::AcpiPlatformProfile
+            | Self::CpuSmt => TuneSection::Cpufreq,
         }
     }
 
@@ -207,6 +223,13 @@ impl TuneParam {
             Self::ApuSkinTemp => (18, 0, 0),
             Self::ApuDgpuSkinTemp => (19, 0, 0),
             Self::ApuPowerMode => (20, 0, 0),
+            Self::CpufreqBoost => (21, 0, 0),
+            Self::CpufreqMaxMhz => (22, 0, 0),
+            Self::CpufreqGovernor => (23, 0, 0),
+            Self::CpufreqEpp => (24, 0, 0),
+            Self::PpdProfile => (25, 0, 0),
+            Self::AcpiPlatformProfile => (26, 0, 0),
+            Self::CpuSmt => (27, 0, 0),
         }
     }
 }
@@ -252,12 +275,18 @@ pub(super) fn param_unit(param: TuneParam) -> &'static str {
         TuneParam::PboTctl | TuneParam::ApuSkinTemp | TuneParam::ApuDgpuSkinTemp => "°C",
         TuneParam::ApuStapmTime | TuneParam::ApuSlowTime => "s",
         TuneParam::PboScalar => "x",
-        TuneParam::PboFmax => "MHz",
+        TuneParam::PboFmax | TuneParam::CpufreqMaxMhz => "MHz",
         TuneParam::CoAll
         | TuneParam::CoCore(_)
         | TuneParam::CoIgpu
         | TuneParam::Shaper { .. }
-        | TuneParam::ApuPowerMode => "",
+        | TuneParam::ApuPowerMode
+        | TuneParam::CpufreqBoost
+        | TuneParam::CpufreqGovernor
+        | TuneParam::CpufreqEpp
+        | TuneParam::PpdProfile
+        | TuneParam::AcpiPlatformProfile
+        | TuneParam::CpuSmt => "",
     }
 }
 
@@ -274,21 +303,52 @@ pub(super) fn format_board_cap(param: TuneParam, cap: u32) -> String {
 pub(super) enum TuneValue {
     Int(i32),
     PowerMode(Option<ApuPowerMode>),
+    DiscreteIdx(usize),
 }
 
 impl TuneValue {
     pub(super) fn as_int(self) -> Option<i32> {
         match self {
             Self::Int(v) => Some(v),
-            Self::PowerMode(_) => None,
+            Self::PowerMode(_) | Self::DiscreteIdx(_) => None,
         }
     }
 
     pub(super) fn as_power_mode(self) -> Option<ApuPowerMode> {
         match self {
             Self::PowerMode(m) => m,
-            Self::Int(_) => None,
+            Self::Int(_) | Self::DiscreteIdx(_) => None,
         }
+    }
+
+    pub(super) fn as_discrete_idx(self) -> Option<usize> {
+        match self {
+            Self::DiscreteIdx(idx) => Some(idx),
+            Self::Int(_) | Self::PowerMode(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct SysfsTuneRequest {
+    pub(super) boost: Option<bool>,
+    pub(super) max_mhz: Option<u32>,
+    pub(super) governor: Option<String>,
+    pub(super) epp: Option<String>,
+    pub(super) ppd_profile: Option<String>,
+    pub(super) acpi_platform_profile: Option<String>,
+    pub(super) smt: Option<bool>,
+}
+
+impl SysfsTuneRequest {
+    pub(super) fn is_empty(&self) -> bool {
+        self.boost.is_none()
+            && self.max_mhz.is_none()
+            && self.governor.is_none()
+            && self.epp.is_none()
+            && self.ppd_profile.is_none()
+            && self.acpi_platform_profile.is_none()
+            && self.smt.is_none()
     }
 }
 
@@ -313,6 +373,7 @@ pub(super) enum ConfirmAction {
         shaper_tiers: Vec<(FreqTier, ShaperTierMargins)>,
         pbo: Option<PboSetRequest>,
         apu: Option<ApuSetRequest>,
+        sysfs: Option<SysfsTuneRequest>,
     },
     Rollback(SmuStateSnapshot),
     ResetBootBaseline(SmuStateSnapshot),
@@ -322,7 +383,15 @@ pub(super) enum ConfirmAction {
     ToggleBootService {
         enable: bool,
     },
+    ToggleEnforceService {
+        enable: bool,
+    },
     ClearBootGuard,
+    UnlockCpufreq,
+    TogglePlatformDriver {
+        driver: String,
+        unbind: bool,
+    },
     RunSweep {
         config: SweepConfig,
         keep_last_passed: bool,
@@ -337,7 +406,12 @@ impl ConfirmAction {
     pub(super) fn is_persist_action(&self) -> bool {
         matches!(
             self,
-            Self::PersistLiveAndEnable | Self::ToggleBootService { .. } | Self::ClearBootGuard
+            Self::PersistLiveAndEnable
+                | Self::ToggleBootService { .. }
+                | Self::ToggleEnforceService { .. }
+                | Self::ClearBootGuard
+                | Self::UnlockCpufreq
+                | Self::TogglePlatformDriver { .. }
         )
     }
 
@@ -351,6 +425,7 @@ impl ConfirmAction {
                 | Self::MemorySet { .. }
                 | Self::PersistLiveAndEnable
                 | Self::ToggleBootService { enable: true }
+                | Self::ToggleEnforceService { enable: true }
         )
     }
 }

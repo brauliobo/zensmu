@@ -545,6 +545,27 @@ impl ZensmuApp {
             match msg {
                 TelemetryMsg::Sample(sample) => {
                     let sample = *sample;
+                    let drifted = self.tracked_limits.check_drift(&sample.snapshot);
+                    if !drifted.is_empty() {
+                        let cause = if self.acpi_report.has_aml_alib_writer() {
+                            "EC / ACPI ALIB(0x0C)"
+                        } else if self
+                            .acpi_report
+                            .competing_drivers
+                            .iter()
+                            .any(|d| d.module_name == "amd_pmf")
+                        {
+                            "amd_pmf / ACPI"
+                        } else {
+                            "Firmware / ACPI handler"
+                        };
+                        let msg = format!(
+                            "{cause} overwrote applied SMU limits ({}) — enable Limit Enforce Watchdog in System tab.",
+                            drifted.join(", ")
+                        );
+                        self.live_drift_warning = Some(msg.clone());
+                        self.set_toast(ToastLevel::Warning, msg);
+                    }
                     if let Err(err) = self.recorder.write_snapshot(&sample.snapshot) {
                         let _ = self.recorder.stop();
                         self.set_toast(
@@ -562,6 +583,30 @@ impl ZensmuApp {
                         self.samples.pop_front();
                     }
                     self.samples.push_back(sample);
+                    #[cfg(not(test))]
+                    if self.samples.len().is_multiple_of(4) {
+                        let prev_cf = self.acpi_report.cpufreq.clone();
+                        let prev_ppd = self
+                            .acpi_report
+                            .active_daemons
+                            .iter()
+                            .find(|d| d.service == "power-profiles-daemon.service")
+                            .and_then(|d| d.active_profile.clone());
+                        let prev_plat = self.acpi_report.platform_profile.clone();
+                        self.acpi_report.refresh_runtime();
+                        let new_ppd = self
+                            .acpi_report
+                            .active_daemons
+                            .iter()
+                            .find(|d| d.service == "power-profiles-daemon.service")
+                            .and_then(|d| d.active_profile.clone());
+                        if self.acpi_report.cpufreq != prev_cf
+                            || new_ppd != prev_ppd
+                            || self.acpi_report.platform_profile != prev_plat
+                        {
+                            self.cpufreq_draft.sync_from_report(&self.acpi_report);
+                        }
+                    }
                 }
                 TelemetryMsg::Error {
                     message,

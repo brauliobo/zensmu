@@ -48,6 +48,8 @@ pub(in crate::views) fn render_power_boost_section(
         Some(format_board_caps_summary(&app.board_caps))
     };
 
+    render_cpufreq_controls_card(app, ui, ctx, busy);
+
     collapsible_card(
         ui,
         "pbo_controls_card",
@@ -130,6 +132,49 @@ pub(in crate::views) fn render_power_boost_section(
                 None => BOARD_CAP_DISCLAIMER.into(),
             };
             ui.label(RichText::new(board_notice).small().color(TEXT_MUTED));
+            if let Some(ref drift) = app.live_drift_warning {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Live Overwrite Warning: {drift}"))
+                        .small()
+                        .strong()
+                        .color(ACCENT_CRIMSON),
+                );
+            } else if app.acpi_report.warning_count() > 0
+                && !app.persist_status.enforce_service_active
+            {
+                let first_title = app
+                    .acpi_report
+                    .conflicts
+                    .iter()
+                    .find(|c| c.severity == zensmu_core::debug::ConflictSeverity::Warning)
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| "Platform thermal/clock conflict detected".to_string());
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Platform Notice: {first_title} — configure mitigation in System tab."
+                        ))
+                        .small()
+                        .color(ACCENT_AMBER),
+                    );
+                    if ui.button("Open System Conflicts").clicked() {
+                        app.select_tab(crate::app::Tab::System);
+                    }
+                    if app
+                        .acpi_report
+                        .cpufreq
+                        .as_ref()
+                        .is_some_and(|c| c.has_cap())
+                        && ui
+                            .add_enabled(!busy, egui::Button::new("Unlock Clocks").small())
+                            .clicked()
+                    {
+                        app.dispatch_cli(CliAction::ConflictUnlockClocks, ctx);
+                    }
+                });
+            }
             if let Some(ref learned) = learned_caps_summary {
                 ui.add_space(4.0);
                 ui.label(
@@ -490,4 +535,485 @@ pub(in crate::views) fn render_power_boost_section(
             },
         );
     }
+}
+
+fn render_cpufreq_controls_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context, busy: bool) {
+    let report = app.acpi_report.clone();
+    let Some(ref cf) = report.cpufreq else {
+        if report.platform_profile_choices.is_empty() {
+            return;
+        }
+        return;
+    };
+    if !app.cpufreq_draft.initialized {
+        app.cpufreq_draft.sync_from_report(&report);
+    }
+
+    collapsible_card(
+        ui,
+        "cpufreq_sysfs_card",
+        "CPU Clocks, Boost, Governor & EPP (sysfs)",
+        true,
+        |ui| {
+            split_or_wrap_row(
+                ui,
+                "cpufreq_sysfs_hdr",
+                |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Driver: {} · Adjust boost, frequency ceiling, governor, EPP & power profile",
+                            cf.driver.as_deref().unwrap_or("cpufreq")
+                        ))
+                        .small()
+                        .color(TEXT_MUTED),
+                    );
+                },
+                |ui| {
+                    if ui.button("Sync Live").clicked() {
+                        app.acpi_report = zensmu_core::debug::collect_platform_thermal_report();
+                        app.cpufreq_draft.sync_from_report(&app.acpi_report);
+                    }
+                    if cf.has_cap()
+                        && ui
+                            .add_enabled(!busy, cta_button("Unlock Clocks", CTA_EMERALD))
+                            .on_hover_text(
+                                "Enable boost=1, ignore_ppc=1, and restore scaling_max_freq to hardware maximum",
+                            )
+                            .clicked()
+                    {
+                        app.dispatch_cli(CliAction::ConflictUnlockClocks, ctx);
+                    }
+                },
+            );
+            ui.add_space(8.0);
+
+            egui::ScrollArea::horizontal()
+                .id_salt("cpufreq_sysfs_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("cpufreq_sysfs_grid")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            grid_header_row(ui, &["Control", "Target", "Action / Live"]);
+
+                            if let Some(live_boost) = cf.boost {
+                                let lbl = ui
+                                    .label("CPU Boost (sysfs)")
+                                    .on_hover_text(zensmu_core::help::CPUFREQ_BOOST);
+                                if lbl.hovered() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "CPU Boost",
+                                        zensmu_core::help::CPUFREQ_BOOST,
+                                    );
+                                }
+                                let boost_label = if app.cpufreq_draft.boost {
+                                    "ON (1)"
+                                } else {
+                                    "OFF (0)"
+                                };
+                                ui.horizontal(|ui| {
+                                    let r = ui
+                                        .checkbox(&mut app.cpufreq_draft.boost, boost_label)
+                                        .on_hover_text(zensmu_core::help::CPUFREQ_BOOST);
+                                    if r.hovered() || r.changed() {
+                                        crate::views::widgets::set_bios_help(
+                                            ui,
+                                            "CPU Boost",
+                                            zensmu_core::help::CPUFREQ_BOOST,
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(if live_boost {
+                                            "Live: ON"
+                                        } else {
+                                            "Live: OFF"
+                                        })
+                                        .small()
+                                        .color(
+                                            if live_boost {
+                                                ACCENT_EMERALD
+                                            } else {
+                                                ACCENT_AMBER
+                                            },
+                                        ),
+                                    );
+                                    let apply_btn = ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new("Apply Boost").small(),
+                                        )
+                                        .on_hover_text(zensmu_core::help::CPUFREQ_BOOST);
+                                    if apply_btn.hovered() {
+                                        crate::views::widgets::set_bios_help(
+                                            ui,
+                                            "CPU Boost",
+                                            zensmu_core::help::CPUFREQ_BOOST,
+                                        );
+                                    }
+                                    if apply_btn.clicked() {
+                                        app.dispatch_cli(
+                                            CliAction::ConflictSetBoost {
+                                                enable: app.cpufreq_draft.boost,
+                                            },
+                                            ctx,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if let (Some(hw_min_khz), Some(hw_max_khz)) =
+                                (cf.cpuinfo_min_khz, cf.cpuinfo_max_khz)
+                            {
+                                let lo = (hw_min_khz / 1000).max(400);
+                                let hi = (hw_max_khz / 1000).max(lo);
+                                app.cpufreq_draft.max_mhz = app.cpufreq_draft.max_mhz.clamp(lo, hi);
+                                let lbl = ui
+                                    .label("Max Clock Ceiling (MHz)")
+                                    .on_hover_text(zensmu_core::help::CPUFREQ_MAX_MHZ);
+                                let sr = ui
+                                    .add(
+                                        egui::Slider::new(&mut app.cpufreq_draft.max_mhz, lo..=hi)
+                                            .suffix(" MHz"),
+                                    )
+                                    .on_hover_text(zensmu_core::help::CPUFREQ_MAX_MHZ);
+                                if lbl.hovered() || sr.hovered() || sr.changed() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "CPU Max Clock",
+                                        zensmu_core::help::CPUFREQ_MAX_MHZ,
+                                    );
+                                }
+                                ui.horizontal(|ui| {
+                                    let live_mhz =
+                                        cf.scaling_max_khz.map(|k| k / 1000).unwrap_or(hi);
+                                    ui.label(
+                                        RichText::new(format!("Live: {live_mhz} / {hi} MHz"))
+                                            .small()
+                                            .color(if cf.scaling_capped {
+                                                ACCENT_AMBER
+                                            } else {
+                                                TEXT_MUTED
+                                            }),
+                                    );
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("Apply Max").small())
+                                        .clicked()
+                                    {
+                                        app.dispatch_cli(
+                                            CliAction::ConflictSetMaxFreq {
+                                                max_mhz: app.cpufreq_draft.max_mhz,
+                                            },
+                                            ctx,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if !cf.available_governors.is_empty() {
+                                let lbl = ui
+                                    .label("Scaling Governor")
+                                    .on_hover_text(zensmu_core::help::CPUFREQ_GOVERNOR);
+                                let gov_combo_w = crate::views::widgets::combo_min_width_for_items(
+                                    ui,
+                                    cf.available_governors.iter().map(String::as_str),
+                                    130.0,
+                                );
+                                let cb = egui::ComboBox::from_id_salt("cpufreq_gov_combo")
+                                    .width(gov_combo_w)
+                                    .selected_text(&app.cpufreq_draft.governor)
+                                    .show_ui(ui, |ui| {
+                                        for g in &cf.available_governors {
+                                            ui.selectable_value(
+                                                &mut app.cpufreq_draft.governor,
+                                                g.clone(),
+                                                g,
+                                            );
+                                        }
+                                    });
+                                if lbl.hovered() || cb.response.hovered() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "Scaling Governor",
+                                        zensmu_core::help::CPUFREQ_GOVERNOR,
+                                    );
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Live: {}",
+                                            cf.governor.as_deref().unwrap_or("—")
+                                        ))
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !busy && !app.cpufreq_draft.governor.is_empty(),
+                                            egui::Button::new("Apply Gov").small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.dispatch_cli(
+                                            CliAction::ConflictSetGovernor {
+                                                governor: app.cpufreq_draft.governor.clone(),
+                                            },
+                                            ctx,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if !cf.available_epp.is_empty() {
+                                let lbl = ui
+                                    .label("EPP Preference")
+                                    .on_hover_text(zensmu_core::help::CPUFREQ_EPP);
+                                let epp_combo_w = crate::views::widgets::combo_min_width_for_items(
+                                    ui,
+                                    cf.available_epp.iter().map(String::as_str),
+                                    140.0,
+                                );
+                                let cb = egui::ComboBox::from_id_salt("cpufreq_epp_combo")
+                                    .width(epp_combo_w)
+                                    .selected_text(&app.cpufreq_draft.epp)
+                                    .show_ui(ui, |ui| {
+                                        for e in &cf.available_epp {
+                                            ui.selectable_value(
+                                                &mut app.cpufreq_draft.epp,
+                                                e.clone(),
+                                                e,
+                                            );
+                                        }
+                                    });
+                                if lbl.hovered() || cb.response.hovered() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "EPP Preference",
+                                        zensmu_core::help::CPUFREQ_EPP,
+                                    );
+                                }
+                                ui.horizontal(|ui| {
+                                    let live_epp = cf.epp.as_deref().unwrap_or("—");
+                                    ui.label(
+                                        RichText::new(format!("Live: {live_epp}")).small().color(
+                                            if live_epp == "power" {
+                                                ACCENT_AMBER
+                                            } else {
+                                                TEXT_MUTED
+                                            },
+                                        ),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !busy && !app.cpufreq_draft.epp.is_empty(),
+                                            egui::Button::new("Apply EPP").small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.dispatch_cli(
+                                            CliAction::ConflictSetEpp {
+                                                preference: app.cpufreq_draft.epp.clone(),
+                                            },
+                                            ctx,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if let Some(ppd) = report.active_daemons.iter().find(|d| {
+                                d.service == "power-profiles-daemon.service"
+                                    && !d.available_profiles.is_empty()
+                            }) {
+                                let lbl = ui
+                                    .label("Power Profiles Daemon")
+                                    .on_hover_text(zensmu_core::help::CPUFREQ_PPD);
+                                let ppd_combo_w = crate::views::widgets::combo_min_width_for_items(
+                                    ui,
+                                    ppd.available_profiles.iter().map(String::as_str),
+                                    130.0,
+                                );
+                                let cb = egui::ComboBox::from_id_salt("cpufreq_ppd_combo")
+                                    .width(ppd_combo_w)
+                                    .selected_text(&app.cpufreq_draft.ppd_profile)
+                                    .show_ui(ui, |ui| {
+                                        for p in &ppd.available_profiles {
+                                            ui.selectable_value(
+                                                &mut app.cpufreq_draft.ppd_profile,
+                                                p.clone(),
+                                                p,
+                                            );
+                                        }
+                                    });
+                                if lbl.hovered() || cb.response.hovered() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "PPD Profile",
+                                        zensmu_core::help::CPUFREQ_PPD,
+                                    );
+                                }
+                                ui.horizontal(|ui| {
+                                    let live_ppd =
+                                        ppd.active_profile.as_deref().unwrap_or("active");
+                                    ui.label(
+                                        RichText::new(format!("Live: {live_ppd}")).small().color(
+                                            if live_ppd == "power-saver" {
+                                                ACCENT_AMBER
+                                            } else {
+                                                TEXT_MUTED
+                                            },
+                                        ),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !busy && !app.cpufreq_draft.ppd_profile.is_empty(),
+                                            egui::Button::new("Apply PPD").small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.dispatch_cli(
+                                            CliAction::ConflictSetPpdProfile {
+                                                profile: app.cpufreq_draft.ppd_profile.clone(),
+                                            },
+                                            ctx,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if !report.platform_profile_choices.is_empty() {
+                                let lbl = ui
+                                    .label("ACPI Platform Profile")
+                                    .on_hover_text(zensmu_core::help::ACPI_PLATFORM_PROFILE);
+                                let plat_combo_w = crate::views::widgets::combo_min_width_for_items(
+                                    ui,
+                                    report.platform_profile_choices.iter().map(String::as_str),
+                                    130.0,
+                                );
+                                let cb = egui::ComboBox::from_id_salt("cpufreq_plat_prof_combo")
+                                    .width(plat_combo_w)
+                                    .selected_text(&app.cpufreq_draft.platform_profile)
+                                    .show_ui(ui, |ui| {
+                                        for c in &report.platform_profile_choices {
+                                            ui.selectable_value(
+                                                &mut app.cpufreq_draft.platform_profile,
+                                                c.clone(),
+                                                c,
+                                            );
+                                        }
+                                    });
+                                if lbl.hovered() || cb.response.hovered() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "ACPI Platform Profile",
+                                        zensmu_core::help::ACPI_PLATFORM_PROFILE,
+                                    );
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Live: {}",
+                                            report.platform_profile.as_deref().unwrap_or("—")
+                                        ))
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !busy && !app.cpufreq_draft.platform_profile.is_empty(),
+                                            egui::Button::new("Apply Platform").small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.dispatch_cli(
+                                            CliAction::ConflictSetPlatformProfile {
+                                                choice: app.cpufreq_draft.platform_profile.clone(),
+                                            },
+                                            ctx,
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            if let Some(ref smt_ctrl) = cf.smt_control {
+                                if smt_ctrl == "on" || smt_ctrl == "off" {
+                                    let lbl = ui
+                                        .label("CPU SMT (Threads)")
+                                        .on_hover_text(zensmu_core::help::CPU_SMT);
+                                    if lbl.hovered() {
+                                        crate::views::widgets::set_bios_help(
+                                            ui,
+                                            "CPU SMT",
+                                            zensmu_core::help::CPU_SMT,
+                                        );
+                                    }
+                                    let smt_label = if app.cpufreq_draft.smt {
+                                        "ON (2T/core)"
+                                    } else {
+                                        "OFF (1T/core)"
+                                    };
+                                    ui.horizontal(|ui| {
+                                        let r = ui
+                                            .checkbox(&mut app.cpufreq_draft.smt, smt_label)
+                                            .on_hover_text(zensmu_core::help::CPU_SMT);
+                                        if r.hovered() || r.changed() {
+                                            crate::views::widgets::set_bios_help(
+                                                ui,
+                                                "CPU SMT",
+                                                zensmu_core::help::CPU_SMT,
+                                            );
+                                        }
+                                    });
+                                    let live_smt = cf.smt_active.unwrap_or(true);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(if live_smt {
+                                                "Live: ON"
+                                            } else {
+                                                "Live: OFF"
+                                            })
+                                            .small()
+                                            .color(
+                                                if live_smt { ACCENT_CYAN } else { ACCENT_AMBER },
+                                            ),
+                                        );
+                                        let apply_btn = ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new("Apply SMT").small(),
+                                            )
+                                            .on_hover_text(zensmu_core::help::CPU_SMT);
+                                        if apply_btn.hovered() {
+                                            crate::views::widgets::set_bios_help(
+                                                ui,
+                                                "CPU SMT",
+                                                zensmu_core::help::CPU_SMT,
+                                            );
+                                        }
+                                        if apply_btn.clicked() {
+                                            app.dispatch_cli(
+                                                CliAction::ConflictSetSmt {
+                                                    enable: app.cpufreq_draft.smt,
+                                                },
+                                                ctx,
+                                            );
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                });
+        },
+    );
+    ui.add_space(12.0);
 }

@@ -46,6 +46,17 @@ impl ZensmuApp {
             self.disclaimer_modal = Some(action);
             return;
         }
+        if matches!(
+            action,
+            CliAction::PboSet { dry_run: false, .. }
+                | CliAction::ApuSet { dry_run: false, .. }
+                | CliAction::ProfileApply { dry_run: false, .. }
+                | CliAction::Rollback { dry_run: false }
+                | CliAction::Reset { dry_run: false }
+                | CliAction::ResetStock { dry_run: false }
+        ) {
+            self.last_dispatched_write = Some(action.clone());
+        }
         self.runner.dispatch(action, ctx.clone());
     }
 
@@ -456,6 +467,17 @@ impl ZensmuApp {
                 ElevatedResult::Applied { title, ops } => {
                     self.cleanup_staging_profile();
                     self.clamp_warning = None;
+                    self.live_drift_warning = None;
+                    if let Some(last_act) = self.last_dispatched_write.take() {
+                        match last_act {
+                            CliAction::PboSet { req, .. } => self.tracked_limits.record_pbo(&req),
+                            CliAction::ApuSet { req, .. } => self.tracked_limits.record_apu(&req),
+                            CliAction::Rollback { .. }
+                            | CliAction::Reset { .. }
+                            | CliAction::ResetStock { .. } => self.tracked_limits.clear(),
+                            _ => {}
+                        }
+                    }
                     self.pbo_editor.clear_dirty();
                     self.apu_editor.clear_dirty();
                     self.refresh_safety_files();
@@ -551,6 +573,42 @@ impl ZensmuApp {
                         ),
                     );
                     self.probe_hardware(ctx);
+                }
+                ElevatedResult::ConflictsUpdated(report) => {
+                    let count = report.conflicts.len();
+                    let warns = report.warning_count();
+                    let aml_ok = report.acpi_tables_accessible;
+                    self.acpi_report = *report;
+                    self.cpufreq_draft.sync_from_report(&self.acpi_report);
+                    self.set_toast(
+                        if warns > 0 {
+                            ToastLevel::Warning
+                        } else {
+                            ToastLevel::Success
+                        },
+                        if aml_ok {
+                            format!(
+                                "Scanned {} ACPI table(s): {count} handler/conflict item(s) ({warns} warning(s)).",
+                                self.acpi_report.acpi_tables_scanned
+                            )
+                        } else {
+                            format!("Refreshed thermal conflicts: {count} item(s).")
+                        },
+                    );
+                }
+                ElevatedResult::ConflictActionApplied(out) => {
+                    self.acpi_report.refresh_runtime();
+                    self.cpufreq_draft.sync_from_report(&self.acpi_report);
+                    let summary = out.steps.first().map(String::as_str).unwrap_or("completed");
+                    let level = if out.warning.is_some() {
+                        ToastLevel::Warning
+                    } else {
+                        ToastLevel::Success
+                    };
+                    self.set_toast(level, format!("{} ({}): {summary}", out.action, out.target));
+                    if self.is_root {
+                        self.dispatch_cli(CliAction::ConflictsScan { elevate: false }, ctx);
+                    }
                 }
                 ElevatedResult::SweepFinished(report) => {
                     let (level, summary) = if report.cancelled {

@@ -220,8 +220,22 @@ sudo zensmu reset --stock                      # reset CO/Shaper=0, Scalar=1x, f
 
 sudo zensmu persist status                     # unprivileged status check
 sudo zensmu persist save --enable              # write /etc/zensmu/active.toml + enable boot & resume hooks
+sudo zensmu persist save --enable --enforce    # also enable continuous limit-enforce watchdog (zensmu-enforce.service)
+sudo zensmu persist enforce --interval 1s      # foreground watchdog restoring drifted limits from /etc/zensmu/active.toml
 sudo zensmu persist disable --remove-profile
 sudo zensmu profile clear-guard                # clear tripped boot-loop sentinel after recovery
+```
+
+### Laptop ACPI / Thermal Conflict Detection & Mitigations
+
+Laptop firmware Embedded Controllers (`DSDT`/`SSDT` `ALIB(0x0C)`), `amd_pmf`, OEM WMI drivers, power daemons, and ACPI `_PPC` frequency caps can overwrite runtime PBO/APU limits or cap max clocks under load:
+
+```bash
+sudo zensmu doctor                             # flags active ACPI EC/ALIB, driver, and _PPC clock conflicts
+sudo zensmu conflicts                          # inspect DSDT/SSDT handlers, SMUF targets, OEM tables, drivers, GPEs
+sudo zensmu conflicts enforce enable           # enable zensmu-enforce.service watchdog to re-apply drifted limits
+sudo zensmu conflicts unlock-clocks            # set ignore_ppc=1 and restore scaling_max_freq when _PPC caps clocks
+sudo zensmu conflicts unbind amd-pmf           # temporarily unbind a competing thermal/WMI driver (--dry-run first)
 ```
 
 ### Hardware Bring-up & Low-Level Debug

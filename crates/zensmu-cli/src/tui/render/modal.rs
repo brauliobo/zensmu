@@ -341,13 +341,25 @@ pub(super) fn draw_confirm_modal_ops_table(
             .add_modifier(Modifier::BOLD),
     );
 
+    let cur_tgt_w = modal
+        .ops
+        .iter()
+        .skip(start)
+        .take(visible_items)
+        .map(|op| {
+            let cur = op.current.as_deref().unwrap_or("—");
+            format!("{cur} → {}", op.target).chars().count()
+        })
+        .max()
+        .unwrap_or(0)
+        .clamp(13, 24) as u16;
     let widths = if area.width < 72 {
         [
             Constraint::Length(2),
             Constraint::Length(4),
             Constraint::Length(6),
             Constraint::Length(10),
-            Constraint::Length(13),
+            Constraint::Length(cur_tgt_w.min(18)),
             Constraint::Min(14),
         ]
     } else {
@@ -356,8 +368,8 @@ pub(super) fn draw_confirm_modal_ops_table(
             Constraint::Length(4),
             Constraint::Length(6),
             Constraint::Length(10),
-            Constraint::Length(16),
-            Constraint::Min(28),
+            Constraint::Length(cur_tgt_w.max(16)),
+            Constraint::Min(22),
         ]
     };
 

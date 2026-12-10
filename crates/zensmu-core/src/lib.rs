@@ -6,6 +6,7 @@ pub mod debug;
 pub mod driver;
 pub mod error;
 pub mod fmt;
+pub mod help;
 pub mod hw;
 pub mod metrics;
 pub mod ops;

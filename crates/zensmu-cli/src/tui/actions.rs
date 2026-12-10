@@ -1,7 +1,9 @@
 //! Safe execution of confirmed tuning, persistence, and profile-save actions on `App`.
 
 use super::app::App;
-use super::types::{tune_param_from_clamped_field, ConfirmAction, FlashKind, TuneParam};
+use super::types::{
+    tune_param_from_clamped_field, ConfirmAction, FlashKind, SysfsTuneRequest, TuneParam,
+};
 use std::path::PathBuf;
 use zensmu_core::config::profile::Profile;
 use zensmu_core::error::Error;
@@ -117,6 +119,97 @@ impl App {
                     }
                 }
             }
+            ConfirmAction::ToggleEnforceService { enable } => {
+                let enable = *enable;
+                let needs_save = enable
+                    && (!self.persist_paths.active_profile.exists()
+                        || self.persist_status.active_profile_valid == Some(false));
+                let res = (if needs_save {
+                    self.persist_live_profile_now(transport, hw)
+                } else {
+                    Ok(())
+                })
+                .and_then(|()| {
+                    persist::set_enforce_service_enabled(
+                        &self.persist_paths,
+                        enable,
+                        hw.codename,
+                        hw.topology.physical_cores,
+                        true,
+                    )
+                });
+                self.refresh_persist_status(hw);
+                if enable {
+                    self.sync_tracked_from_active_profile();
+                }
+                match res {
+                    Ok(_) => self.set_flash_kind(
+                        if enable {
+                            format!(
+                                "Enabled & started {}",
+                                self.persist_paths.enforce_service_name
+                            )
+                        } else {
+                            format!(
+                                "Disabled & stopped {}",
+                                self.persist_paths.enforce_service_name
+                            )
+                        },
+                        FlashKind::Success,
+                    ),
+                    Err(err) => {
+                        self.set_flash_kind(
+                            format!("Enforce toggle failed: {err}"),
+                            FlashKind::Error,
+                        );
+                    }
+                }
+            }
+            ConfirmAction::UnlockCpufreq => {
+                match zensmu_core::safety::conflicts::unlock_cpufreq_caps(false) {
+                    Ok(out) => {
+                        self.refresh_acpi_report();
+                        self.set_flash_kind(
+                            format!(
+                                "Unlocked CPU clocks: {}",
+                                out.steps.first().map(String::as_str).unwrap_or("done")
+                            ),
+                            FlashKind::Success,
+                        );
+                    }
+                    Err(err) => {
+                        self.set_flash_kind(
+                            format!("Unlock clocks failed: {err}"),
+                            FlashKind::Error,
+                        );
+                    }
+                }
+            }
+            ConfirmAction::TogglePlatformDriver { driver, unbind, .. } => {
+                let res = if *unbind {
+                    zensmu_core::safety::conflicts::unbind_platform_driver(driver, false)
+                } else {
+                    zensmu_core::safety::conflicts::bind_platform_driver(driver, false)
+                };
+                self.refresh_acpi_report();
+                match res {
+                    Ok(out) => self.set_flash_kind(
+                        format!(
+                            "{} {} ({})",
+                            out.action,
+                            out.target,
+                            out.steps.first().map(String::as_str).unwrap_or("done")
+                        ),
+                        FlashKind::Success,
+                    ),
+                    Err(err) => {
+                        self.set_flash_kind(
+                            format!("Driver toggle failed: {err}"),
+                            FlashKind::Error,
+                        );
+                    }
+                }
+            }
             ConfirmAction::ApplyStaged { .. }
             | ConfirmAction::Rollback(_)
             | ConfirmAction::ResetBootBaseline(_)
@@ -186,6 +279,64 @@ impl App {
             applied.extend(apu::set_apu(transport, hw, req, allow_extreme, false)?);
         }
         Ok(applied)
+    }
+
+    pub(super) fn apply_staged_sysfs(
+        req: &SysfsTuneRequest,
+    ) -> zensmu_core::Result<Vec<PlannedOp>> {
+        use zensmu_core::safety::conflicts;
+        let mut ops = Vec::new();
+        let make_op = |desc: &str, target: String| PlannedOp {
+            mailbox: zensmu_core::types::Mailbox::Mp1,
+            opcode: 0,
+            args: [0; 6],
+            description: desc.to_string(),
+            current: None,
+            target,
+            readback_unavailable: false,
+            rollback_target: None,
+        };
+        if let Some(ref ppd) = req.ppd_profile {
+            conflicts::set_ppd_profile(ppd, false)?;
+            ops.push(make_op("Set power-profiles-daemon profile", ppd.clone()));
+        }
+        if let Some(ref plat) = req.acpi_platform_profile {
+            conflicts::set_acpi_platform_profile(plat, false)?;
+            ops.push(make_op("Set ACPI platform_profile", plat.clone()));
+        }
+        if let Some(b) = req.boost {
+            conflicts::set_cpufreq_boost(b, false)?;
+            ops.push(make_op(
+                "Set cpufreq boost (sysfs)",
+                if b { "on (1)" } else { "off (0)" }.into(),
+            ));
+        }
+        if let Some(mhz) = req.max_mhz {
+            conflicts::set_cpufreq_max_freq_mhz(mhz, false)?;
+            ops.push(make_op(
+                "Set cpufreq scaling_max_freq",
+                format!("{mhz} MHz"),
+            ));
+        }
+        if let Some(ref gov) = req.governor {
+            conflicts::set_cpufreq_governor(gov, false)?;
+            ops.push(make_op("Set cpufreq scaling_governor", gov.clone()));
+        }
+        if let Some(ref epp) = req.epp {
+            conflicts::set_cpufreq_epp(epp, false)?;
+            ops.push(make_op(
+                "Set energy_performance_preference (EPP)",
+                epp.clone(),
+            ));
+        }
+        if let Some(smt) = req.smt {
+            conflicts::set_cpu_smt(smt, false)?;
+            ops.push(make_op(
+                "Set CPU SMT (Threads)",
+                if smt { "on (1)" } else { "off (0)" }.into(),
+            ));
+        }
+        Ok(ops)
     }
 
     pub(super) fn apply_reset_co_zero(
@@ -268,18 +419,25 @@ impl App {
                 shaper_tiers,
                 pbo,
                 apu,
-            } => Self::apply_staged_tuning(
-                transport,
-                hw,
-                *co_all,
-                co_cores,
-                *co_igpu,
-                shaper_tiers,
-                pbo.as_ref(),
-                apu.as_ref(),
-                &mut limits,
-                modal.allow_extreme,
-            ),
+                sysfs,
+            } => (|| -> zensmu_core::Result<Vec<PlannedOp>> {
+                let mut all = Self::apply_staged_tuning(
+                    transport,
+                    hw,
+                    *co_all,
+                    co_cores,
+                    *co_igpu,
+                    shaper_tiers,
+                    pbo.as_ref(),
+                    apu.as_ref(),
+                    &mut limits,
+                    modal.allow_extreme,
+                )?;
+                if let Some(ref sr) = sysfs {
+                    all.extend(Self::apply_staged_sysfs(sr)?);
+                }
+                Ok(all)
+            })(),
             ConfirmAction::Rollback(snap) | ConfirmAction::ResetBootBaseline(snap) => {
                 session::apply_snapshot(transport, hw, snap, true, false)
             }
@@ -297,7 +455,10 @@ impl App {
             })(),
             ConfirmAction::PersistLiveAndEnable
             | ConfirmAction::ToggleBootService { .. }
+            | ConfirmAction::ToggleEnforceService { .. }
             | ConfirmAction::ClearBootGuard
+            | ConfirmAction::UnlockCpufreq
+            | ConfirmAction::TogglePlatformDriver { .. }
             | ConfirmAction::RunSweep { .. } => Ok(Vec::new()),
         };
 
@@ -314,14 +475,30 @@ impl App {
             }
         });
 
-        // Always refresh live mailbox + telemetry + memory right after write attempts
+        // Always refresh live mailbox + telemetry + memory + cpufreq/ACPI right after write attempts
         self.refresh_mailbox(transport, hw);
         self.refresh_memory(transport, hw);
         self.poll_telemetry(transport, hw);
+        self.refresh_acpi_report();
 
         match exec_res {
             Ok(ops) => {
-                match modal.action {
+                match &modal.action {
+                    ConfirmAction::ApplyStaged { pbo, apu, .. } => {
+                        if let Some(req) = pbo {
+                            self.tracked_limits.record_pbo(req);
+                        }
+                        if let Some(req) = apu {
+                            self.tracked_limits.record_apu(req);
+                        }
+                        self.staged.clear();
+                    }
+                    ConfirmAction::Rollback(_)
+                    | ConfirmAction::ResetBootBaseline(_)
+                    | ConfirmAction::ResetStock => {
+                        self.tracked_limits.clear();
+                        self.staged.clear();
+                    }
                     ConfirmAction::ResetCoZero => {
                         self.staged.retain(|p, _| {
                             !matches!(

@@ -112,11 +112,22 @@ pub(super) fn render_curve_optimizer_section(
 
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label("All-Core Margin:");
-                ui.add(
-                    egui::Slider::new(&mut app.co_editor.all_core, bounds.min..=bounds.max)
-                        .show_value(true),
-                );
+                let lbl = ui
+                    .label("All-Core Margin:")
+                    .on_hover_text(zensmu_core::help::CO_ALL);
+                let sr = ui
+                    .add(
+                        egui::Slider::new(&mut app.co_editor.all_core, bounds.min..=bounds.max)
+                            .show_value(true),
+                    )
+                    .on_hover_text(zensmu_core::help::CO_ALL);
+                if lbl.hovered() || sr.hovered() || sr.changed() {
+                    crate::views::widgets::set_bios_help(
+                        ui,
+                        "CO All-Core",
+                        zensmu_core::help::CO_ALL,
+                    );
+                }
 
                 if ui.button("Copy to All Per-Core Sliders").clicked() {
                     app.co_editor.per_core.fill(app.co_editor.all_core);
@@ -314,7 +325,16 @@ pub(super) fn render_curve_optimizer_section(
                                     } else {
                                         format!("Core {}", core.index)
                                     };
-                                    ui.label(RichText::new(core_label).monospace());
+                                    let clbl = ui
+                                        .label(RichText::new(core_label.clone()).monospace())
+                                        .on_hover_text(zensmu_core::help::CO_CORE);
+                                    if clbl.hovered() {
+                                        crate::views::widgets::set_bios_help(
+                                            ui,
+                                            &core_label,
+                                            zensmu_core::help::CO_CORE,
+                                        );
+                                    }
                                     ui.label(RichText::new(cpus).small().color(TEXT_MUTED));
                                     ui.label(
                                         RichText::new(current_str)
@@ -336,7 +356,19 @@ pub(super) fn render_curve_optimizer_section(
 
                                     if let Some(val) = app.co_editor.per_core.get_mut(idx) {
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::Slider::new(val, bounds.min..=bounds.max));
+                                            let sr = ui
+                                                .add(egui::Slider::new(
+                                                    val,
+                                                    bounds.min..=bounds.max,
+                                                ))
+                                                .on_hover_text(zensmu_core::help::CO_CORE);
+                                            if sr.hovered() || sr.changed() {
+                                                crate::views::widgets::set_bios_help(
+                                                    ui,
+                                                    &core_label,
+                                                    zensmu_core::help::CO_CORE,
+                                                );
+                                            }
                                             if *val < bounds.soft_min {
                                                 ui.label(
                                                     RichText::new("extreme")
@@ -369,11 +401,22 @@ pub(super) fn render_curve_optimizer_section(
                 ui.add_space(6.0);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("iGPU Margin:");
-                ui.add(egui::Slider::new(
-                    &mut app.co_editor.igpu,
-                    IGPU_CO_MIN..=IGPU_CO_MAX,
-                ));
+                let ilbl = ui
+                    .label("iGPU Margin:")
+                    .on_hover_text(zensmu_core::help::CO_IGPU);
+                let isr = ui
+                    .add(egui::Slider::new(
+                        &mut app.co_editor.igpu,
+                        IGPU_CO_MIN..=IGPU_CO_MAX,
+                    ))
+                    .on_hover_text(zensmu_core::help::CO_IGPU);
+                if ilbl.hovered() || isr.hovered() || isr.changed() {
+                    crate::views::widgets::set_bios_help(
+                        ui,
+                        "iGPU Curve Optimizer",
+                        zensmu_core::help::CO_IGPU,
+                    );
+                }
                 let can_igpu = !busy
                     && (app.co_editor.igpu >= IGPU_CO_SOFT_MIN || app.co_editor.allow_extreme);
                 if ui

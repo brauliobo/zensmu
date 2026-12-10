@@ -16,10 +16,10 @@ pub use helpers::{
 };
 pub use prefs::GuiPrefs;
 pub use state::{
-    BenchUiState, DryRunModal, MemTestUiState, PersistConfirmModal, PersistConfirmTarget,
-    ProfileEditorState, RecorderUiState, ReportModalState, StatusToast, SweepUiState, Tab,
-    TelemetrySample, ToastLevel, POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY,
-    UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN, UI_ZOOM_STEP,
+    BenchUiState, CpufreqUiDraft, DryRunModal, MemTestUiState, PersistConfirmModal,
+    PersistConfirmTarget, ProfileEditorState, RecorderUiState, ReportModalState, StatusToast,
+    SweepUiState, Tab, TelemetrySample, ToastLevel, POLL_INTERVAL_OPTIONS_MS,
+    TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN, UI_ZOOM_STEP,
 };
 pub use tuning::{
     ApuEditorState, CoEditorState, MemoryEditorState, PboEditorState, ShaperEditorState,
@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zensmu_core::debug::{collect_platform_thermal_report, PlatformThermalConflictReport};
 use zensmu_core::driver::{inspect_driver_status, DriverStatus};
 use zensmu_core::hw::identity::{detect_hardware, HardwareContext};
 use zensmu_core::metrics::{read_exporter_service_status, ExporterServiceStatus};
@@ -45,6 +46,7 @@ use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::SystemBoardInfo;
 use zensmu_core::safety::disclaimer;
+use zensmu_core::safety::enforce::AppliedLimitsTracker;
 use zensmu_core::safety::guard::BootLoopGuard;
 use zensmu_core::safety::persist::{read_persist_status, PersistPaths, PersistStatus};
 use zensmu_core::safety::snapshot::SnapshotStore;
@@ -106,6 +108,11 @@ pub struct ZensmuApp {
     // Unprivileged boot/resume persistence status & confirmation modal
     pub persist_status: PersistStatus,
     pub persist_confirm: Option<PersistConfirmModal>,
+    pub acpi_report: PlatformThermalConflictReport,
+    pub cpufreq_draft: CpufreqUiDraft,
+    pub tracked_limits: AppliedLimitsTracker,
+    pub live_drift_warning: Option<String>,
+    pub(super) last_dispatched_write: Option<crate::elevate::CliAction>,
     staging_persist_path: Option<PathBuf>,
     staging_profile_path: Option<PathBuf>,
 
@@ -126,6 +133,9 @@ impl ZensmuApp {
         let runner = CommandRunner::new(is_root);
         let prefs = GuiPrefs::load_default();
 
+        let acpi_report = collect_platform_thermal_report();
+        let mut cpufreq_draft = CpufreqUiDraft::default();
+        cpufreq_draft.sync_from_report(&acpi_report);
         let mut app = Self {
             is_root,
             hw: None,
@@ -172,6 +182,11 @@ impl ZensmuApp {
             sweep: SweepUiState::default(),
             persist_status: read_persist_status(&PersistPaths::default(), None, None),
             persist_confirm: None,
+            acpi_report,
+            cpufreq_draft,
+            tracked_limits: AppliedLimitsTracker::default(),
+            live_drift_warning: None,
+            last_dispatched_write: None,
             staging_persist_path: None,
             staging_profile_path: None,
             disclaimer_accepted: disclaimer::is_acknowledged(),
@@ -272,6 +287,9 @@ impl ZensmuApp {
             self.refresh_persist_status();
             self.refresh_record_daemon_status();
             self.refresh_exporter_daemon_status();
+            if !self.acpi_report.acpi_tables_accessible {
+                self.acpi_report = collect_platform_thermal_report();
+            }
         }
         self.save_prefs();
     }
@@ -445,6 +463,16 @@ impl ZensmuApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
+        ctx.data_mut(|d| {
+            let next = d.get_temp::<(String, &'static str)>(egui::Id::new("zensmu_bios_help_next"));
+            d.remove::<(String, &'static str)>(egui::Id::new("zensmu_bios_help_next"));
+            if let Some(val) = next {
+                d.insert_temp(egui::Id::new("zensmu_bios_help_cur"), val);
+            } else {
+                d.remove::<(String, &'static str)>(egui::Id::new("zensmu_bios_help_cur"));
+            }
+        });
+
         views::render_top_bar(self, ctx);
         views::render_bottom_bar(self, ctx);
         views::render_sidebar(self, ctx);
@@ -582,8 +610,19 @@ impl ZensmuApp {
                 service_state: "disabled".into(),
                 resume_hook_installed: true,
                 boot_guard_tripped: false,
+                enforce_service_name: zensmu_core::safety::persist::DEFAULT_ENFORCE_SERVICE_NAME
+                    .into(),
+                enforce_service_installed: true,
+                enforce_service_enabled: false,
+                enforce_service_active: false,
+                enforce_service_state: "disabled".into(),
             },
             persist_confirm: None,
+            acpi_report: PlatformThermalConflictReport::default(),
+            cpufreq_draft: CpufreqUiDraft::default(),
+            tracked_limits: AppliedLimitsTracker::default(),
+            live_drift_warning: None,
+            last_dispatched_write: None,
             staging_persist_path: None,
             staging_profile_path: None,
             disclaimer_accepted: true,

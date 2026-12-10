@@ -6,12 +6,14 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use zensmu_core::bench::sweep::SweepReport;
+use zensmu_core::debug::PlatformThermalConflictReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::CoSnapshot;
 use zensmu_core::ops::memory::MemorySnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::DebugReport;
+use zensmu_core::safety::conflicts::ConflictActionOutput;
 use zensmu_core::safety::persist::PersistStatus;
 use zensmu_core::types::{CurveShaperState, PlannedOp};
 
@@ -209,6 +211,8 @@ pub enum ElevatedResult {
         cleared: bool,
     },
     DriverLoaded(Box<DriverActionOutput>),
+    ConflictsUpdated(Box<PlatformThermalConflictReport>),
+    ConflictActionApplied(Box<ConflictActionOutput>),
     SweepFinished(Box<SweepReport>),
     HardwareClamped {
         message: String,

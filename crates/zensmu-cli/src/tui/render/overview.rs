@@ -529,7 +529,7 @@ pub(super) fn draw_clocks_voltages_summary(frame: &mut Frame, area: Rect, app: &
     let mclk = snap.and_then(|s| s.mclk_mhz);
 
     let ratio_badge = format_clock_ratio(uclk, mclk).unwrap_or("");
-    let rows = vec![
+    let mut rows = vec![
         Row::new(vec![
             Cell::from("FCLK").style(Style::default().fg(palette::MUTED)),
             Cell::from(format_opt_f32(fclk, 0, "MHz")).style(
@@ -590,6 +590,29 @@ pub(super) fn draw_clocks_voltages_summary(frame: &mut Frame, area: Rect, app: &
                 .style(Style::default().fg(palette::FG)),
         ]),
     ];
+    if let Some(ref cf) = app.acpi_report.cpufreq {
+        let boost_str = cf
+            .boost
+            .map(|b| if b { "on" } else { "OFF" })
+            .unwrap_or("—");
+        let epp_str = cf.epp.as_deref().unwrap_or("—");
+        rows.push(Row::new(vec![
+            Cell::from("Boost").style(Style::default().fg(palette::MUTED)),
+            Cell::from(boost_str.to_string()).style(Style::default().fg(
+                if cf.boost == Some(false) {
+                    palette::YELLOW
+                } else {
+                    palette::GREEN
+                },
+            )),
+            Cell::from("EPP").style(Style::default().fg(palette::MUTED)),
+            Cell::from(epp_str.to_string()).style(Style::default().fg(if epp_str == "power" {
+                palette::YELLOW
+            } else {
+                palette::CYAN
+            })),
+        ]));
+    }
 
     let compact_cv = inner.width < 40;
     let widths = if compact_cv {
@@ -629,8 +652,45 @@ pub(super) fn draw_co_pbo_summary(frame: &mut Frame, area: Rect, app: &App, hw: 
     lines.push(build_pbo_summary_line(app, hw));
     build_co_summary_lines(app, hw, &mut lines);
     lines.push(build_shaper_summary_line(app, hw));
+    if let Some(conflict_line) = build_acpi_conflict_summary_line(app) {
+        lines.push(conflict_line);
+    }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+}
+
+fn build_acpi_conflict_summary_line(app: &App) -> Option<Line<'static>> {
+    let warns = app.acpi_report.warning_count();
+    let cap = app.acpi_report.cpufreq.as_ref().filter(|c| c.has_cap());
+    if warns == 0 && cap.is_none() && !app.persist_status.enforce_service_active {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if app.acpi_report.has_aml_alib_writer() {
+        parts.push("EC ALIB(0x0C)".to_string());
+    } else if warns > 0 {
+        parts.push(format!("{warns} platform warn"));
+    }
+    if let Some(cf) = cap {
+        let sc = cf.scaling_max_khz.map(|k| k / 1000).unwrap_or(0);
+        let hw = cf.cpuinfo_max_khz.map(|k| k / 1000).unwrap_or(0);
+        parts.push(format!("Clocks {sc}/{hw}MHz"));
+    }
+    let (status_tag, color) = if app.persist_status.enforce_service_active {
+        ("ENFORCED", palette::GREEN)
+    } else {
+        ("[5:System]", palette::YELLOW)
+    };
+    if parts.is_empty() {
+        parts.push("Limit Watchdog".to_string());
+    }
+    Some(Line::from(vec![
+        Span::styled("Conflicts: ", Style::default().fg(palette::MUTED)),
+        Span::styled(
+            format!("{} · {status_tag}", parts.join(" · ")),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+    ]))
 }
 
 pub(super) fn draw_locked_mailbox_banner(frame: &mut Frame, area: Rect, note: &str) {

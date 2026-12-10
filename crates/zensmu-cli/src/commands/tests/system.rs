@@ -185,10 +185,16 @@ fn parses_persist_subcommands() {
     let save_live = Cli::try_parse_from(["zensmu", "persist", "save"]).unwrap();
     match save_live.command {
         Command::Persist(PersistCommand {
-            action: PersistAction::Save { from, enable },
+            action:
+                PersistAction::Save {
+                    from,
+                    enable,
+                    enforce,
+                },
         }) => {
             assert_eq!(from, None);
             assert!(!enable);
+            assert!(!enforce);
         }
         other => panic!("unexpected command: {other:?}"),
     }
@@ -200,16 +206,23 @@ fn parses_persist_subcommands() {
         "--from",
         "/tmp/daily.toml",
         "--enable",
+        "--enforce",
         "--dry-run",
     ])
     .unwrap();
     assert!(save_from_enable.dry_run);
     match save_from_enable.command {
         Command::Persist(PersistCommand {
-            action: PersistAction::Save { from, enable },
+            action:
+                PersistAction::Save {
+                    from,
+                    enable,
+                    enforce,
+                },
         }) => {
             assert_eq!(from, Some(PathBuf::from("/tmp/daily.toml")));
             assert!(enable);
+            assert!(enforce);
         }
         other => panic!("unexpected command: {other:?}"),
     }
@@ -219,7 +232,7 @@ fn parses_persist_subcommands() {
     assert!(matches!(
         enable.command,
         Command::Persist(PersistCommand {
-            action: PersistAction::Enable
+            action: PersistAction::Enable { enforce: false }
         })
     ));
 
@@ -241,6 +254,32 @@ fn parses_persist_subcommands() {
         }) => assert!(remove_profile),
         other => panic!("unexpected command: {other:?}"),
     }
+
+    let enforce = Cli::try_parse_from([
+        "zensmu",
+        "persist",
+        "enforce",
+        "--interval",
+        "500ms",
+        "--once",
+    ])
+    .unwrap();
+    assert!(matches!(
+        enforce.command,
+        Command::Persist(PersistCommand {
+            action: PersistAction::Enforce { once: true, .. }
+        })
+    ));
+
+    let conflicts =
+        Cli::try_parse_from(["zensmu", "acpi", "unbind", "amd-pmf", "--dry-run"]).unwrap();
+    assert!(conflicts.dry_run);
+    assert!(matches!(
+        conflicts.command,
+        Command::Conflicts(ConflictsCommand {
+            action: Some(ConflictsAction::Unbind { .. })
+        })
+    ));
 }
 
 #[test]

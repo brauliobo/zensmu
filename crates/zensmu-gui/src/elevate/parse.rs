@@ -2,12 +2,14 @@
 
 use super::protocol::{CliError, PersistActionOutput, ReportPayload, StatusPayload};
 use zensmu_core::bench::sweep::SweepReport;
+use zensmu_core::debug::PlatformThermalConflictReport;
 use zensmu_core::driver::DriverActionOutput;
 use zensmu_core::ops::co::{CoSnapshot, CoreCoMargin};
 use zensmu_core::ops::memory::MemorySnapshot;
 use zensmu_core::ops::pbo::PboStatus;
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::DebugReport;
+use zensmu_core::safety::conflicts::ConflictActionOutput;
 use zensmu_core::safety::snapshot::SmuStateSnapshot;
 use zensmu_core::types::{CurveShaperState, PlannedOp};
 
@@ -444,6 +446,34 @@ pub fn parse_sweep_report(json: &str) -> Result<SweepReport, String> {
     }
     serde_json::from_value(val)
         .map_err(|e| format!("Failed to decode undervolt sweep report from zensmu: {e}"))
+}
+
+/// Parse `PlatformThermalConflictReport` from `zensmu conflicts --json`.
+pub fn parse_conflicts_report(json: &str) -> Result<PlatformThermalConflictReport, String> {
+    let val: serde_json::Value = serde_json::from_str(json.trim())
+        .map_err(|e| format!("Invalid conflicts JSON from zensmu: {e}"))?;
+    if let Some(err) = extract_error_field(&val) {
+        return Err(err);
+    }
+    if let Some(inner) = val.get("conflicts") {
+        if inner.is_object() {
+            return serde_json::from_value(inner.clone())
+                .map_err(|e| format!("Failed to decode conflicts field from zensmu: {e}"));
+        }
+    }
+    serde_json::from_value(val)
+        .map_err(|e| format!("Failed to decode conflicts report from zensmu: {e}"))
+}
+
+/// Parse `ConflictActionOutput` from `zensmu conflicts <action> --yes --json`.
+pub fn parse_conflict_action_output(json: &str) -> Result<ConflictActionOutput, String> {
+    let val: serde_json::Value = serde_json::from_str(json.trim())
+        .map_err(|e| format!("Invalid conflict action JSON from zensmu: {e}"))?;
+    if let Some(err) = extract_error_field(&val) {
+        return Err(err);
+    }
+    serde_json::from_value(val)
+        .map_err(|e| format!("Failed to decode conflict action output from zensmu: {e}"))
 }
 
 fn extract_error_field(val: &serde_json::Value) -> Option<String> {

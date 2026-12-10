@@ -75,6 +75,11 @@ contents:
     file_info:
       mode: 0644
 
+  - src: packaging/systemd/zensmu-enforce.service
+    dst: /usr/lib/systemd/system/zensmu-enforce.service
+    file_info:
+      mode: 0644
+
   - src: packaging/systemd/zensmu-record.service
     dst: /usr/lib/systemd/user/zensmu-record.service
     file_info:

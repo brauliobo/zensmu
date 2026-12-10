@@ -492,12 +492,12 @@ fn draw_umc_timings_left(
             .add_modifier(Modifier::BOLD),
     );
 
-    let mut widths = vec![Constraint::Length(18)];
+    let mut widths = vec![Constraint::Length(19)];
     for _ in chs {
-        widths.push(Constraint::Min(9));
+        widths.push(Constraint::Min(11));
     }
     if jedec_stock.is_some() {
-        widths.push(Constraint::Min(8));
+        widths.push(Constraint::Min(13));
     }
     let table = Table::new(rows, widths)
         .header(header)
@@ -536,10 +536,39 @@ fn draw_memory_editor_right(
         return;
     }
 
-    let inner_rect = block.inner(area);
-    let inner_h = inner_rect.height.saturating_sub(1).max(1) as usize;
+    let inner_outer = block.inner(area);
+    frame.render_widget(block, area);
     let total = all_rows.len();
     let sel = app.mem_selected.min(total.saturating_sub(1));
+    let selected_help = match all_rows.get(sel) {
+        Some(MemEditRow::AodParam(p_idx)) => snap
+            .aod
+            .as_ref()
+            .and_then(|a| a.parameters.get(*p_idx))
+            .map(|p| zensmu_core::help::memory_param_help(&p.name)),
+        Some(MemEditRow::SmnField { scoped_key, .. }) => {
+            Some(zensmu_core::help::memory_param_help(scoped_key))
+        }
+        Some(MemEditRow::Section { title, .. }) => {
+            Some(zensmu_core::help::memory_param_help(title))
+        }
+        None => None,
+    };
+    let help_h = selected_help
+        .map(|h| {
+            crate::tui::format::estimate_wrapped_lines(
+                &format!(" Help: {h}"),
+                inner_outer.width.max(12) as usize,
+            )
+            .clamp(1, 3) as u16
+        })
+        .unwrap_or(0);
+    let mem_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(help_h)])
+        .split(inner_outer);
+    let inner_rect = mem_chunks[0];
+    let inner_h = inner_rect.height.saturating_sub(1).max(1) as usize;
     let start = sel
         .saturating_sub(inner_h / 2)
         .min(total.saturating_sub(inner_h));
@@ -668,16 +697,74 @@ fn draw_memory_editor_right(
             .fg(palette::MUTED)
             .add_modifier(Modifier::BOLD),
     );
+    let val_w = all_rows
+        .iter()
+        .skip(start)
+        .take(inner_h)
+        .map(|entry| match entry {
+            MemEditRow::AodParam(p_idx) => {
+                let p = &snap.aod.as_ref().unwrap().parameters[*p_idx];
+                match app.mem_staged.get(&p.name).copied() {
+                    Some(v) => format!("{} → {v}", p.current).chars().count(),
+                    None => p.current.to_string().chars().count(),
+                }
+            }
+            MemEditRow::SmnField {
+                scoped_key, live, ..
+            } => match app.mem_smn_staged.get(scoped_key).copied() {
+                Some(v) => format!("{live} → {v}").chars().count(),
+                None => live.to_string().chars().count(),
+            },
+            MemEditRow::Section { .. } => 0,
+        })
+        .max()
+        .unwrap_or(0)
+        .max("Live / Staged".chars().count()) as u16;
+    let bounds_w = all_rows
+        .iter()
+        .skip(start)
+        .take(inner_h)
+        .map(|entry| match entry {
+            MemEditRow::AodParam(p_idx) => {
+                let p = &snap.aod.as_ref().unwrap().parameters[*p_idx];
+                match &p.bounds {
+                    AodBounds::Range { min, max, step } => {
+                        format!("{min}..{max} ({step})").chars().count()
+                    }
+                    AodBounds::Discrete { options } => {
+                        format!("[{} opts]", options.len()).chars().count()
+                    }
+                }
+            }
+            MemEditRow::SmnField {
+                max_val,
+                reg_offset,
+                ..
+            } => format!("0..={max_val} [0x{:X}]", reg_offset & 0xFFF)
+                .chars()
+                .count(),
+            MemEditRow::Section { .. } => 0,
+        })
+        .max()
+        .unwrap_or(0)
+        .max("Bounds / Reg".chars().count()) as u16;
     let widths = [
-        Constraint::Min(22),
-        Constraint::Length(14),
-        Constraint::Length(17),
+        Constraint::Min(18),
+        Constraint::Length(val_w),
+        Constraint::Length(bounds_w),
     ];
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(block)
-        .column_spacing(1);
-    frame.render_widget(table, area);
+    let table = Table::new(rows, widths).header(header).column_spacing(1);
+    frame.render_widget(table, mem_chunks[0]);
+    if let Some(help_text) = selected_help {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" Help: ", Style::default().fg(palette::MUTED)),
+                Span::styled(help_text, Style::default().fg(palette::FG)),
+            ]))
+            .wrap(Wrap { trim: true }),
+            mem_chunks[1],
+        );
+    }
 }
 
 fn draw_dimm_spd_card(
@@ -726,6 +813,9 @@ fn draw_dimm_spd_card(
     }
 
     if !snap.smbios_slots.is_empty() {
+        let mut slot_w = 10usize;
+        let mut cap_w = 10usize;
+        let mut spd_w = 9usize;
         let rows: Vec<Row<'_>> = snap
             .smbios_slots
             .iter()
@@ -737,6 +827,7 @@ fn draw_dimm_spd_card(
                 } else {
                     s.device_locator.clone()
                 };
+                slot_w = slot_w.max(slot.chars().count());
                 if s.is_populated() {
                     let speed = s
                         .configured_speed_mts
@@ -744,10 +835,12 @@ fn draw_dimm_spd_card(
                         .map(|m| format!("{m} MT/s"))
                         .unwrap_or_else(|| "—".into());
                     let rank = s.rank.map(|r| format!("{r}R")).unwrap_or_default();
+                    let cap = format!("{} GiB {} {rank}", s.size_mb / 1024, s.memory_type);
+                    cap_w = cap_w.max(cap.chars().count());
+                    spd_w = spd_w.max(speed.chars().count());
                     Row::new(vec![
                         Cell::from(slot).style(Style::default().fg(palette::CYAN)),
-                        Cell::from(format!("{} GiB {} {rank}", s.size_mb / 1024, s.memory_type))
-                            .style(Style::default().fg(palette::FG)),
+                        Cell::from(cap).style(Style::default().fg(palette::FG)),
                         Cell::from(speed).style(Style::default().fg(palette::TEAL)),
                         Cell::from(format!("{} {}", s.manufacturer, s.part_number))
                             .style(Style::default().fg(palette::FG)),
@@ -764,10 +857,10 @@ fn draw_dimm_spd_card(
             .collect();
 
         let widths = [
-            Constraint::Length(22),
-            Constraint::Length(16),
-            Constraint::Length(12),
-            Constraint::Min(18),
+            Constraint::Length(slot_w.min(28) as u16),
+            Constraint::Length(cap_w.min(20) as u16),
+            Constraint::Length(spd_w.min(14) as u16),
+            Constraint::Min(16),
         ];
         let table = Table::new(rows, widths).block(block).column_spacing(1);
         frame.render_widget(table, area);

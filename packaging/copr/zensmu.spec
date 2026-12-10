@@ -52,6 +52,8 @@ install -Dm755 target/release/zensmu-gui %{buildroot}%{_bindir}/zensmu-gui
 # Systemd units and suspend/hibernate resume hook
 install -Dm644 packaging/systemd/zensmu-apply.service \
     %{buildroot}%{_unitdir}/zensmu-apply.service
+install -Dm644 packaging/systemd/zensmu-enforce.service \
+    %{buildroot}%{_unitdir}/zensmu-enforce.service
 install -Dm644 packaging/systemd/zensmu-record.service \
     %{buildroot}%{_userunitdir}/zensmu-record.service
 install -Dm644 packaging/systemd/zensmu-exporter.service \
@@ -93,21 +95,21 @@ fi
 desktop-file-validate %{buildroot}%{_datadir}/applications/zensmu-gui.desktop
 
 %post
-%systemd_post zensmu-apply.service
+%systemd_post zensmu-apply.service zensmu-enforce.service
 %systemd_user_post zensmu-record.service zensmu-exporter.service
 if [ -x %{_bindir}/zensmu ]; then
     %{_bindir}/zensmu driver sync --hook || true
 fi
 
 %preun
-%systemd_preun zensmu-apply.service
+%systemd_preun zensmu-apply.service zensmu-enforce.service
 %systemd_user_preun zensmu-record.service zensmu-exporter.service
 if [ "$1" -eq 0 ] && [ -x %{_bindir}/zensmu ]; then
     %{_bindir}/zensmu driver uninstall --hook || true
 fi
 
 %postun
-%systemd_postun zensmu-apply.service
+%systemd_postun zensmu-apply.service zensmu-enforce.service
 %systemd_user_postun zensmu-record.service zensmu-exporter.service
 
 %files
@@ -116,6 +118,7 @@ fi
 %{_bindir}/zensmu
 %{_bindir}/zensmu-gui
 %{_unitdir}/zensmu-apply.service
+%{_unitdir}/zensmu-enforce.service
 %{_userunitdir}/zensmu-record.service
 %{_userunitdir}/zensmu-exporter.service
 %{_prefix}/lib/systemd/system-sleep/zensmu-resume

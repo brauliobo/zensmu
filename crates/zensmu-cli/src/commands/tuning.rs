@@ -1,6 +1,7 @@
 //! Tuning subcommand definitions (`co`, `shaper`, `pbo`, `apu`).
 
 use clap::{Subcommand, ValueEnum};
+use zensmu_core::help;
 use zensmu_core::types::ApuPowerMode;
 
 #[derive(Debug, Subcommand)]
@@ -10,16 +11,13 @@ pub enum CoAction {
 
     /// Set all-core, per-core, and/or iGPU Curve Optimizer margins
     Set {
-        /// Set an all-core Curve Optimizer margin (e.g. -20)
-        #[arg(long, allow_hyphen_values = true, value_name = "MARGIN")]
+        #[arg(long, allow_hyphen_values = true, value_name = "MARGIN", help = help::CO_ALL)]
         all: Option<i32>,
 
-        /// Set per-core margins (repeatable), e.g. --core 0=-25 --core 2..7=-20
-        #[arg(long = "core", allow_hyphen_values = true, value_name = "SPEC")]
+        #[arg(long = "core", allow_hyphen_values = true, value_name = "SPEC", help = help::CO_CORE)]
         cores: Vec<String>,
 
-        /// Set iGPU Curve Optimizer margin (e.g. -15)
-        #[arg(long, allow_hyphen_values = true, value_name = "MARGIN")]
+        #[arg(long, allow_hyphen_values = true, value_name = "MARGIN", help = help::CO_IGPU)]
         igpu: Option<i32>,
     },
 
@@ -34,16 +32,13 @@ pub enum ShaperAction {
 
     /// Set Curve Shaper margins for a specific frequency tier or across all tiers
     Set {
-        /// Frequency tier: min, low, med, high, or max
-        #[arg(long, value_name = "TIER")]
+        #[arg(long, value_name = "TIER", help = help::SHAPER_FREQ_TIER)]
         freq: Option<String>,
 
-        /// Temperature band spec, e.g. low=-10,med=-15,high=-5 or all=-10
-        #[arg(long, allow_hyphen_values = true, value_name = "SPEC")]
+        #[arg(long, allow_hyphen_values = true, value_name = "SPEC", help = help::SHAPER_TEMP_BAND)]
         temp: Option<String>,
 
-        /// Set all 15 Curve Shaper points (5 tiers x 3 bands) to a single margin
-        #[arg(long, allow_hyphen_values = true, value_name = "MARGIN")]
+        #[arg(long, allow_hyphen_values = true, value_name = "MARGIN", help = help::SHAPER_ALL)]
         all: Option<i32>,
     },
 
@@ -58,28 +53,22 @@ pub enum PboAction {
 
     /// Set PBO power/current/thermal limits, scalar, and/or Fmax boost clock
     Set {
-        /// Package Power Tracking limit (e.g. 142, 142W, 142000mW)
-        #[arg(long, value_name = "WATTS")]
+        #[arg(long, value_name = "WATTS", help = help::PBO_PPT)]
         ppt: Option<String>,
 
-        /// Thermal Design Current limit (e.g. 110, 110A, 110000mA)
-        #[arg(long, value_name = "AMPS")]
+        #[arg(long, value_name = "AMPS", help = help::PBO_TDC)]
         tdc: Option<String>,
 
-        /// Electrical Design Current limit (e.g. 170, 170A, 170000mA)
-        #[arg(long, value_name = "AMPS")]
+        #[arg(long, value_name = "AMPS", help = help::PBO_EDC)]
         edc: Option<String>,
 
-        /// Thermal throttle limit Tctl/TjMax (e.g. 85, 85C)
-        #[arg(long, alias = "tjmax", value_name = "CELSIUS")]
+        #[arg(long, alias = "tjmax", value_name = "CELSIUS", help = help::PBO_TCTL)]
         tctl: Option<String>,
 
-        /// PBO scalar multiplier (1..=10)
-        #[arg(long, value_name = "1..=10")]
+        #[arg(long, value_name = "1..=10", help = help::PBO_SCALAR)]
         scalar: Option<u32>,
 
-        /// Fmax boost clock ceiling (e.g. 5550, 5550MHz, 5.55GHz)
-        #[arg(long, value_name = "FREQ")]
+        #[arg(long, value_name = "FREQ", help = help::PBO_FMAX)]
         fmax: Option<String>,
     },
 
@@ -91,48 +80,37 @@ pub enum PboAction {
 pub enum ApuAction {
     /// Set mobile APU DPTC power, current, thermal skin, and power mode parameters
     Set {
-        /// Sustained power limit STAPM (e.g. 28, 28W)
-        #[arg(long, value_name = "WATTS")]
+        #[arg(long, value_name = "WATTS", help = help::APU_STAPM)]
         stapm: Option<String>,
 
-        /// STAPM time constant in seconds (e.g. 120, 120s)
-        #[arg(long, value_name = "SECS")]
+        #[arg(long, value_name = "SECS", help = help::APU_STAPM_TIME)]
         stapm_time: Option<String>,
 
-        /// Fast PPT boost power limit (e.g. 45, 45W)
-        #[arg(long, value_name = "WATTS")]
+        #[arg(long, value_name = "WATTS", help = help::APU_FAST)]
         fast: Option<String>,
 
-        /// Slow PPT sustained power limit (e.g. 35, 35W)
-        #[arg(long, value_name = "WATTS")]
+        #[arg(long, value_name = "WATTS", help = help::APU_SLOW)]
         slow: Option<String>,
 
-        /// Slow PPT time constant in seconds (e.g. 10, 10s)
-        #[arg(long, value_name = "SECS")]
+        #[arg(long, value_name = "SECS", help = help::APU_SLOW_TIME)]
         slow_time: Option<String>,
 
-        /// APU-only slow PPT power limit (e.g. 30, 30W)
-        #[arg(long, value_name = "WATTS")]
+        #[arg(long, value_name = "WATTS", help = help::APU_APU_SLOW)]
         apu_slow: Option<String>,
 
-        /// SoC TDC current limit (e.g. 30, 30A)
-        #[arg(long, value_name = "AMPS")]
+        #[arg(long, value_name = "AMPS", help = help::APU_TDC_SOC)]
         tdc_soc: Option<String>,
 
-        /// SoC EDC current limit (e.g. 50, 50A)
-        #[arg(long, value_name = "AMPS")]
+        #[arg(long, value_name = "AMPS", help = help::APU_EDC_SOC)]
         edc_soc: Option<String>,
 
-        /// APU skin temperature target (e.g. 45, 45C)
-        #[arg(long, alias = "apu-skin-temp", value_name = "CELSIUS")]
+        #[arg(long, alias = "apu-skin-temp", value_name = "CELSIUS", help = help::APU_SKIN_TEMP)]
         apu_skin: Option<String>,
 
-        /// dGPU skin temperature target (e.g. 60, 60C)
-        #[arg(long, alias = "dgpu-skin-temp", value_name = "CELSIUS")]
+        #[arg(long, alias = "dgpu-skin-temp", value_name = "CELSIUS", help = help::APU_DGPU_SKIN_TEMP)]
         dgpu_skin: Option<String>,
 
-        /// APU power/performance mode
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, help = help::APU_POWER_MODE)]
         mode: Option<ApuModeArg>,
     },
 }
@@ -159,60 +137,46 @@ pub enum MemoryAction {
         #[arg(long = "param", value_name = "KEY=VALUE")]
         params: Vec<String>,
 
-        /// CAS Latency (tCL, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TCL)]
         tcl: Option<u32>,
 
-        /// RAS-to-CAS Delay (tRCD / tRCDRD, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TRCD)]
         trcd: Option<u32>,
 
-        /// Row Precharge Time (tRP, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TRP)]
         trp: Option<u32>,
 
-        /// Active-to-Precharge Delay (tRAS, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TRAS)]
         tras: Option<u32>,
 
-        /// Row Cycle Time (tRC, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TRC)]
         trc: Option<u32>,
 
-        /// Write Recovery Time (tWR, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TWR)]
         twr: Option<u32>,
 
-        /// Refresh Cycle Time (tRFC / tRFC1, clocks)
-        #[arg(long, alias = "trfc1", value_name = "CLK")]
+        #[arg(long, alias = "trfc1", value_name = "CLK", help = help::MEM_TRFC)]
         trfc: Option<u32>,
 
-        /// Same-bank Refresh Cycle Time (tRFCsb, DDR5 clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TRFCSB)]
         trfcsb: Option<u32>,
 
-        /// Refresh Interval (tREFI, clocks)
-        #[arg(long, value_name = "CLK")]
+        #[arg(long, value_name = "CLK", help = help::MEM_TREFI)]
         trefi: Option<u32>,
 
-        /// Memory VDDIO voltage (mV, e.g. 1100 or 1250)
-        #[arg(long, value_name = "MV")]
+        #[arg(long, value_name = "MV", help = help::MEM_VDDIO)]
         vddio: Option<u32>,
 
-        /// DIMM VDDQ voltage (mV, e.g. 1100 or 1250)
-        #[arg(long, value_name = "MV")]
+        #[arg(long, value_name = "MV", help = help::MEM_VDDQ)]
         vddq: Option<u32>,
 
-        /// Memory VPP voltage (mV, e.g. 1800)
-        #[arg(long, value_name = "MV")]
+        #[arg(long, value_name = "MV", help = help::MEM_VPP)]
         vpp: Option<u32>,
 
-        /// Target memory clock (MCLK, MHz)
-        #[arg(long, value_name = "MHZ")]
+        #[arg(long, value_name = "MHZ", help = help::MEM_MCLK)]
         mclk: Option<u32>,
 
-        /// Target Infinity Fabric clock (FCLK, MHz)
-        #[arg(long, value_name = "MHZ")]
+        #[arg(long, value_name = "MHZ", help = help::MEM_FCLK)]
         fclk: Option<u32>,
 
         /// Experimental: attempt direct UMC SMN register writes instead of ACPI AOD WMI

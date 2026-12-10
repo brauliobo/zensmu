@@ -111,6 +111,7 @@ jobs:
           cp target/release/zensmu target/release/zensmu-gui "${STAGE}/"
           cp \
             packaging/systemd/zensmu-apply.service \
+            packaging/systemd/zensmu-enforce.service \
             packaging/systemd/zensmu-record.service \
             packaging/systemd/zensmu-exporter.service \
             packaging/systemd/zensmu-resume \

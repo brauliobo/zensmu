@@ -1055,6 +1055,7 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
                 user_note: None,
                 secure_boot: None,
                 gpu_metrics: Vec::new(),
+                acpi_conflicts: None,
             }));
             let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
             let close = find_text(&texts, "Close");
@@ -1114,4 +1115,91 @@ fn first_write_disclaimer_gates_live_tuning_only() {
         allow_extreme: false,
     }
     .requires_tuning_disclaimer());
+}
+
+#[test]
+fn system_tab_renders_acpi_conflicts_and_drift_without_overlap() {
+    use zensmu_core::debug::{
+        ConflictActionKind, ConflictSeverity, PlatformThermalConflictReport, ThermalConflict,
+    };
+
+    let ctx = egui::Context::default();
+    configure_dark_cockpit_theme(&ctx);
+    let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+    app.active_tab = Tab::System;
+    app.live_drift_warning = Some("EC / ACPI ALIB(0x0C) overwrote Tctl 75 -> 85°C".into());
+    app.acpi_report = PlatformThermalConflictReport {
+        acpi_tables_scanned: 1,
+        acpi_tables_accessible: true,
+        conflicts: vec![ThermalConflict {
+            id: "acpi_alib_writer".into(),
+            severity: ConflictSeverity::Warning,
+            source: "ACPI Firmware AML".into(),
+            title: "Firmware ACPI EC / ALIB(0x0C) dynamically overwrites SMU limits".into(),
+            detail: "EC query _QE4 -> UPTM -> MTHA/MTHB writes STAPM/Fast/Slow/Tctl".into(),
+            affected_params: vec!["tctl_c".into()],
+            suggested_commands: vec!["sudo zensmu persist save --enable --enforce".into()],
+            actions: vec![
+                ConflictActionKind::EnableEnforceService,
+                ConflictActionKind::UnlockCpufreq,
+            ],
+        }],
+        ..Default::default()
+    };
+
+    let texts = render_settled_texts(&mut app, &ctx, Vec2::new(1280.0, 860.0), 1.0, 5);
+    assert!(texts
+        .iter()
+        .any(|t| t.text.contains("Platform ACPI, Thermal")));
+    assert!(texts
+        .iter()
+        .any(|t| t.text.contains("Live Overwrite Detected")));
+    assert!(texts.iter().any(|t| t.text.contains("Unlock CPU Clocks")));
+}
+
+#[test]
+fn cpu_tab_renders_cpufreq_boost_governor_epp_and_ppd_controls_without_overlap() {
+    use zensmu_core::debug::{CpufreqConflictStatus, PowerDaemonStatus};
+
+    let ctx = egui::Context::default();
+    configure_dark_cockpit_theme(&ctx);
+    let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+    app.active_tab = Tab::Cpu;
+    app.acpi_report.cpufreq = Some(CpufreqConflictStatus {
+        driver: Some("amd-pstate-epp".into()),
+        governor: Some("powersave".into()),
+        available_governors: vec!["powersave".into(), "performance".into()],
+        epp: Some("power".into()),
+        available_epp: vec![
+            "performance".into(),
+            "balance_performance".into(),
+            "power".into(),
+        ],
+        cpuinfo_min_khz: Some(400_000),
+        cpuinfo_max_khz: Some(4_373_858),
+        scaling_max_khz: Some(1_801_000),
+        boost: Some(false),
+        boost_disabled: true,
+        scaling_capped: true,
+        ..Default::default()
+    });
+    app.acpi_report.active_daemons = vec![PowerDaemonStatus {
+        service: "power-profiles-daemon.service".into(),
+        active: true,
+        state: "active".into(),
+        active_profile: Some("power-saver".into()),
+        available_profiles: vec![
+            "power-saver".into(),
+            "balanced".into(),
+            "performance".into(),
+        ],
+    }];
+    app.cpufreq_draft.sync_from_report(&app.acpi_report);
+
+    let texts = render_settled_texts(&mut app, &ctx, Vec2::new(1280.0, 3400.0), 1.0, 5);
+    assert!(texts
+        .iter()
+        .any(|t| t.text.contains("CPU Clocks, Boost, Governor & EPP")));
+    assert!(texts.iter().any(|t| t.text.contains("Apply EPP")));
+    assert!(texts.iter().any(|t| t.text.contains("Apply Boost")));
 }

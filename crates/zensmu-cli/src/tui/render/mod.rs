@@ -265,6 +265,10 @@ fn build_tabs_spans(app: &App, tier: u8) -> TabsBuild {
         tab_span(l5, app.active_tab == ViewTab::System),
         Some(Some(ViewTab::System)),
     );
+    let warn_n = app.acpi_report.warning_count();
+    if warn_n > 0 && !app.persist_status.enforce_service_active {
+        push(badge_span(format!(" !{warn_n} "), palette::YELLOW), None);
+    }
 
     push(Span::raw(sep), None);
     push(tab_span(lh, app.show_help), Some(None));
@@ -489,8 +493,9 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         }
     } else if app.active_tab == ViewTab::System {
         push_cap(None, "P", "Persist+Svc");
-        push_cap(None, "E", "Toggle Svc");
-        push_cap(None, "s", "Save TOML");
+        push_cap(None, "E", "Svc");
+        push_cap(None, "F", "Enforce");
+        push_cap(None, "s", "Save");
         push_cap(None, "R/B/Z/D", "Reset");
         push_cap(Some(ClickAction::ToggleRecord), "w/W", "Rec/Fmt");
         push_cap(None, "Tab/1-5", "Views");

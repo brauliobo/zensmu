@@ -380,6 +380,43 @@ pub struct SweepUiState {
     pub error: Option<String>,
 }
 
+/// Interactive sysfs CPU frequency, boost, governor, EPP & power-profile editor drafts.
+#[derive(Debug, Clone, Default)]
+pub struct CpufreqUiDraft {
+    pub boost: bool,
+    pub max_mhz: u32,
+    pub governor: String,
+    pub epp: String,
+    pub ppd_profile: String,
+    pub platform_profile: String,
+    pub smt: bool,
+    pub initialized: bool,
+}
+
+impl CpufreqUiDraft {
+    pub fn sync_from_report(&mut self, report: &zensmu_core::debug::PlatformThermalConflictReport) {
+        if let Some(ref cf) = report.cpufreq {
+            self.boost = cf.boost.unwrap_or(true);
+            self.max_mhz = cf
+                .scaling_max_khz
+                .or(cf.cpuinfo_max_khz)
+                .map(|k| k / 1000)
+                .unwrap_or(4000);
+            self.governor = cf.governor.clone().unwrap_or_default();
+            self.epp = cf.epp.clone().unwrap_or_default();
+            self.smt = cf.smt_active.unwrap_or(true);
+        }
+        self.ppd_profile = report
+            .active_daemons
+            .iter()
+            .find(|d| d.service == "power-profiles-daemon.service")
+            .and_then(|d| d.active_profile.clone())
+            .unwrap_or_default();
+        self.platform_profile = report.platform_profile.clone().unwrap_or_default();
+        self.initialized = true;
+    }
+}
+
 impl Default for SweepUiState {
     fn default() -> Self {
         Self {

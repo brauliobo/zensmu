@@ -108,11 +108,20 @@ pub(super) fn render_curve_shaper_section(app: &mut ZensmuApp, ui: &mut Ui, ctx:
                                 let cur = app.shaper_state.map(|s| s.tier(tier));
                                 let margins = app.shaper_editor.draft.tier_mut(tier);
 
-                                ui.label(
-                                    RichText::new(tier.label().to_uppercase())
-                                        .strong()
-                                        .monospace(),
-                                );
+                                let tlbl = ui
+                                    .label(
+                                        RichText::new(tier.label().to_uppercase())
+                                            .strong()
+                                            .monospace(),
+                                    )
+                                    .on_hover_text(zensmu_core::help::SHAPER_TEMP_BAND);
+                                if tlbl.hovered() {
+                                    crate::views::widgets::set_bios_help(
+                                        ui,
+                                        "Curve Shaper",
+                                        zensmu_core::help::SHAPER_TEMP_BAND,
+                                    );
+                                }
 
                                 shaper_cell(ui, &mut margins.low, cur.map(|c| c.low));
                                 shaper_cell(ui, &mut margins.med, cur.map(|c| c.med));
@@ -201,11 +210,20 @@ fn shaper_cell(ui: &mut Ui, val: &mut i8, current: Option<i8>) {
     };
 
     ui.horizontal(|ui| {
-        ui.add(
-            egui::DragValue::new(val)
-                .range(SHAPER_MIN..=SHAPER_MAX)
-                .speed(0.5),
-        );
+        let dr = ui
+            .add(
+                egui::DragValue::new(val)
+                    .range(SHAPER_MIN..=SHAPER_MAX)
+                    .speed(0.5),
+            )
+            .on_hover_text(zensmu_core::help::SHAPER_TEMP_BAND);
+        if dr.hovered() || dr.changed() {
+            crate::views::widgets::set_bios_help(
+                ui,
+                "Curve Shaper",
+                zensmu_core::help::SHAPER_TEMP_BAND,
+            );
+        }
         ui.label(
             RichText::new(format!("{:+}", *val))
                 .small()

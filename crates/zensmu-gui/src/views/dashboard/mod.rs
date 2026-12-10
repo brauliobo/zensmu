@@ -649,6 +649,52 @@ fn render_monitor_active_smu_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::
             });
         }
 
+        let acpi_warns = app.acpi_report.warning_count();
+        let has_clock_cap = app
+            .acpi_report
+            .cpufreq
+            .as_ref()
+            .is_some_and(|c| c.has_cap());
+        if acpi_warns > 0
+            || has_clock_cap
+            || !app.acpi_report.competing_drivers.is_empty()
+            || !app.acpi_report.active_gpes.is_empty()
+            || app.persist_status.enforce_service_active
+        {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Platform / ACPI:")
+                        .small()
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                if app.acpi_report.has_aml_alib_writer() {
+                    tinted_pill(ui, "EC ALIB(0x0C) writer", ACCENT_AMBER, PILL_ALPHA_AMBER);
+                } else if !app.acpi_report.acpi_tables_accessible
+                    && !app.acpi_report.active_gpes.is_empty()
+                {
+                    muted_pill(ui, "EC GPE active (scan AML in System)");
+                }
+                if let Some(cf) = app.acpi_report.cpufreq.as_ref().filter(|c| c.has_cap()) {
+                    let sc = cf.scaling_max_khz.map(|k| k / 1000).unwrap_or(0);
+                    let hw = cf.cpuinfo_max_khz.map(|k| k / 1000).unwrap_or(0);
+                    tinted_pill(
+                        ui,
+                        &format!("Clocks capped: {sc}/{hw} MHz"),
+                        ACCENT_AMBER,
+                        PILL_ALPHA_AMBER,
+                    );
+                }
+                if app.persist_status.enforce_service_active {
+                    tinted_pill(ui, "Enforce Active", ACCENT_EMERALD, PILL_ALPHA_EMERALD);
+                }
+                if ui.button("Inspect in System").clicked() {
+                    app.select_tab(Tab::System);
+                }
+            });
+        }
+
         if let (Some(hw), Some(shaper)) = (&app.hw, &app.shaper_state) {
             if hw.capabilities.set_curve_shaper.is_some() {
                 ui.add_space(8.0);

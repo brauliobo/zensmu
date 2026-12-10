@@ -153,6 +153,11 @@ fn parse_persist_action_and_clear_guard_decode_json_responses() {
         service_state: "enabled".into(),
         resume_hook_installed: true,
         boot_guard_tripped: false,
+        enforce_service_name: "zensmu-enforce.service".into(),
+        enforce_service_installed: true,
+        enforce_service_enabled: false,
+        enforce_service_active: false,
+        enforce_service_state: "disabled".into(),
     };
 
     let payload = serde_json::json!({
@@ -233,6 +238,7 @@ fn parse_report_payload_decodes_cli_wrapper_and_bare_report() {
         user_note: Some("Checking VRM caps".into()),
         secure_boot: None,
         gpu_metrics: Vec::new(),
+        acpi_conflicts: None,
     };
 
     let expected = ReportPayload::from_report(report.clone());
@@ -365,4 +371,45 @@ fn parse_sweep_report_decodes_passed_failed_and_error_json() {
     assert!(parse_sweep_report(err_json)
         .unwrap_err()
         .contains("CO step out of bounds"));
+}
+
+#[test]
+fn parse_conflicts_and_action_decode_cli_json() {
+    use zensmu_core::debug::{ConflictSeverity, PlatformThermalConflictReport, ThermalConflict};
+    use zensmu_core::safety::conflicts::ConflictActionOutput;
+
+    let report = PlatformThermalConflictReport {
+        acpi_tables_scanned: 1,
+        acpi_tables_accessible: true,
+        conflicts: vec![ThermalConflict {
+            id: "acpi_alib_writer".into(),
+            severity: ConflictSeverity::Warning,
+            source: "ACPI Firmware AML".into(),
+            title: "ALIB(0x0C)".into(),
+            detail: "_QE4 -> UPTM -> MTHA".into(),
+            affected_params: vec!["tctl_c".into()],
+            suggested_commands: vec!["sudo zensmu persist save --enable --enforce".into()],
+            actions: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let wrapped = serde_json::json!({
+        "conflicts": report,
+        "enforce_service": { "name": "zensmu-enforce.service" }
+    })
+    .to_string();
+    let decoded = parse_conflicts_report(&wrapped).unwrap();
+    assert_eq!(decoded.conflicts.len(), 1);
+    assert_eq!(decoded.acpi_tables_scanned, 1);
+
+    let act = ConflictActionOutput {
+        action: "unlock-clocks".into(),
+        target: "cpufreq".into(),
+        dry_run: false,
+        changed: true,
+        steps: vec!["Write '1' -> ignore_ppc".into()],
+        warning: None,
+    };
+    let act_json = serde_json::to_string(&act).unwrap();
+    assert_eq!(parse_conflict_action_output(&act_json).unwrap(), act);
 }

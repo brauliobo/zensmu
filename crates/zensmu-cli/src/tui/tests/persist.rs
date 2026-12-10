@@ -24,6 +24,7 @@ fn tune_persist_and_service_modal_transitions_and_rendering() {
             .path()
             .join("usr/lib/systemd/system-sleep/zensmu-resume"),
         service_name: "zensmu-apply.service".to_string(),
+        enforce_service_name: "zensmu-enforce.service".to_string(),
     };
     app.persist_status = default_persist_status(&app.persist_paths);
     app.poll_telemetry(&transport, &hw);
@@ -309,6 +310,266 @@ fn tune_hardware_clamped_records_board_caps_and_renders_untruncated_warning() {
                 && text.contains("120 A")
                 && text.contains("BIOS PBO Limits"),
             "expected full board-cap warning without truncation at {w}x{h}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn tui_detects_live_limit_drift_and_renders_acpi_conflicts_on_system_tab() {
+    use zensmu_core::debug::{
+        AcpiMethodSummary, ConflictActionKind, ConflictSeverity, CpufreqConflictStatus,
+        PlatformThermalConflictReport, ThermalConflict,
+    };
+    use zensmu_core::ops::pbo::{self, PboSetRequest};
+
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.acpi_report = PlatformThermalConflictReport {
+        acpi_tables_scanned: 15,
+        acpi_tables_accessible: true,
+        aml_methods: vec![AcpiMethodSummary {
+            table: "DSDT".into(),
+            name: "MTHA".into(),
+            kind: "ALIB(0x0C) Thermal/Power Writer".into(),
+            calls_alib_0c: true,
+            smuf_targets: vec!["Tctl Max (0x03)".into()],
+            callers: vec!["UPTM".into()],
+            callees: Vec::new(),
+            detail: "calls ALIB(0x0C)".into(),
+        }],
+        cpufreq: Some(CpufreqConflictStatus {
+            cpuinfo_max_khz: Some(4373858),
+            scaling_max_khz: Some(1801000),
+            boost_disabled: true,
+            scaling_capped: true,
+            ..Default::default()
+        }),
+        conflicts: vec![
+            ThermalConflict {
+                id: "acpi_alib_writer".into(),
+                severity: ConflictSeverity::Warning,
+                source: "ACPI Firmware AML".into(),
+                title: "EC ALIB(0x0C) overwrites limits".into(),
+                detail: "_QE4 -> UPTM -> MTHA".into(),
+                affected_params: vec!["tctl_c".into(), "ppt_w".into()],
+                suggested_commands: vec!["sudo zensmu persist save --enable --enforce".into()],
+                actions: vec![ConflictActionKind::EnableEnforceService],
+            },
+            ThermalConflict {
+                id: "cpufreq_cap".into(),
+                severity: ConflictSeverity::Warning,
+                source: "CPU Frequency / ACPI _PPC".into(),
+                title: "CPU clock capped".into(),
+                detail: "1801 MHz < 4373 MHz".into(),
+                affected_params: vec!["max_clock_mhz".into()],
+                suggested_commands: vec!["sudo zensmu conflicts unlock-clocks".into()],
+                actions: vec![ConflictActionKind::UnlockCpufreq],
+            },
+        ],
+        ..Default::default()
+    };
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.tracked_limits.record_pbo(&PboSetRequest {
+        tctl_c: Some(75),
+        ..Default::default()
+    });
+
+    pbo::set_pbo(
+        &transport,
+        &hw,
+        &PboSetRequest {
+            tctl_c: Some(85),
+            ..Default::default()
+        },
+        false,
+        false,
+    )
+    .unwrap();
+    app.poll_telemetry(&transport, &hw);
+    let (flash, kind) = app.active_flash().expect("drift alert flash");
+    assert_eq!(kind, FlashKind::Warn);
+    assert!(flash.contains("Tctl 75 -> 85°C"), "{flash}");
+
+    // 1. Monitor shows Conflicts summary line + !2 badge
+    app.active_tab = ViewTab::Monitor;
+    let backend = TestBackend::new(120, 36);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let mon_text = buffer_text(&terminal);
+    assert!(mon_text.contains("Conflicts:"), "{mon_text}");
+    assert!(mon_text.contains("EC ALIB(0x0C)"), "{mon_text}");
+
+    // 2. CPU shows [CONFLICT:2] and inline PBO conflict banner when scrolled to PBO
+    app.active_tab = ViewTab::Cpu;
+    app.jump_tune_section(&hw, true);
+    app.jump_tune_section(&hw, true);
+    app.move_tune_selection(&hw, 1);
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let cpu_text = buffer_text(&terminal);
+    assert!(cpu_text.contains("[CONFLICT:2]"), "{cpu_text}");
+    assert!(
+        cpu_text.contains("EC ALIB(0x0C)") && cpu_text.contains("CPU clocks capped"),
+        "{cpu_text}"
+    );
+
+    // 3. System shows dedicated ACPI, Thermal & Clock Conflicts card
+    app.active_tab = ViewTab::System;
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let text = buffer_text(&terminal);
+    assert!(text.contains("Enforce:"), "{text}");
+    assert!(text.contains("ACPI, Thermal & Clock Conflicts"), "{text}");
+    assert!(text.contains("ALIB(0x0C)"), "{text}");
+    assert!(text.contains("1801 / 4373 MHz"), "{text}");
+}
+
+#[test]
+fn tui_cpu_tab_exposes_and_stages_cpufreq_boost_governor_epp_and_ppd_controls() {
+    use zensmu_core::debug::{CpufreqConflictStatus, PowerDaemonStatus};
+
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.acpi_report.cpufreq = Some(CpufreqConflictStatus {
+        driver: Some("amd-pstate-epp".into()),
+        governor: Some("powersave".into()),
+        available_governors: vec!["powersave".into(), "performance".into()],
+        epp: Some("power".into()),
+        available_epp: vec![
+            "power".into(),
+            "balance_performance".into(),
+            "performance".into(),
+        ],
+        cpuinfo_min_khz: Some(400_000),
+        cpuinfo_max_khz: Some(4_373_858),
+        scaling_max_khz: Some(1_801_000),
+        boost: Some(false),
+        ..Default::default()
+    });
+    app.acpi_report.active_daemons = vec![PowerDaemonStatus {
+        service: "power-profiles-daemon.service".into(),
+        active: true,
+        state: "active".into(),
+        active_profile: Some("power-saver".into()),
+        available_profiles: vec![
+            "power-saver".into(),
+            "balanced".into(),
+            "performance".into(),
+        ],
+    }];
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+
+    app.active_tab = ViewTab::Cpu;
+    app.jump_tune_section(&hw, false);
+    assert_eq!(app.selected_tune_param(&hw), Some(TuneParam::CpufreqBoost));
+    // Live boost=false (0): pressing Left wraps to on (1), Right wraps back to off (0 -> unstages), Right again -> 1
+    app.adjust_selected_param(&hw, -1, false);
+    assert_eq!(
+        app.staged.get(&TuneParam::CpufreqBoost),
+        Some(&TuneValue::Int(1))
+    );
+    app.adjust_selected_param(&hw, 1, false);
+    assert_eq!(app.staged.get(&TuneParam::CpufreqBoost), None);
+    app.adjust_selected_param(&hw, 1, false);
+    assert_eq!(
+        app.staged.get(&TuneParam::CpufreqBoost),
+        Some(&TuneValue::Int(1))
+    );
+
+    app.move_tune_selection(&hw, 1);
+    assert_eq!(app.selected_tune_param(&hw), Some(TuneParam::CpufreqMaxMhz));
+    app.move_tune_selection(&hw, 1);
+    assert_eq!(
+        app.selected_tune_param(&hw),
+        Some(TuneParam::CpufreqGovernor)
+    );
+    app.move_tune_selection(&hw, 1);
+    assert_eq!(app.selected_tune_param(&hw), Some(TuneParam::CpufreqEpp));
+    // Live EPP is index 0 ("power"): Left wraps to last ("performance"), Right wraps to "power", Right -> "balance_performance"
+    app.adjust_selected_param(&hw, -1, false);
+    assert_eq!(
+        app.staged.get(&TuneParam::CpufreqEpp),
+        Some(&TuneValue::DiscreteIdx(2))
+    );
+    app.adjust_selected_param(&hw, 1, false);
+    assert_eq!(app.staged.get(&TuneParam::CpufreqEpp), None);
+    app.adjust_selected_param(&hw, 1, false);
+    assert_eq!(
+        app.staged.get(&TuneParam::CpufreqEpp),
+        Some(&TuneValue::DiscreteIdx(1))
+    );
+
+    let req = app.collect_staged_sysfs_request().unwrap();
+    assert_eq!(req.boost, Some(true));
+    assert_eq!(req.epp.as_deref(), Some("balance_performance"));
+
+    let backend = TestBackend::new(120, 36);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let text = buffer_text(&terminal);
+    assert!(text.contains("CPU EPP Profile"), "{text}");
+    assert!(text.contains("balance_performance"), "{text}");
+
+    // Verify long Live values (`performance` & `balance_performance`) render untruncated in Live column
+    // even though `CPU Clocks, Boost & EPP (sysfs)` section title is wider than value labels.
+    app.staged.clear();
+    if let Some(ref mut cf) = app.acpi_report.cpufreq {
+        cf.governor = Some("performance".into());
+        cf.epp = Some("balance_performance".into());
+    }
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let live_text = buffer_text(&terminal);
+    assert!(
+        live_text.contains("performance") && live_text.contains("balance_performance"),
+        "expected full live governor and EPP without truncation:\n{live_text}"
+    );
+}
+
+#[test]
+fn tui_selected_param_omits_section_and_wraps_full_help_with_board_and_conflict_notes() {
+    use zensmu_core::debug::{ConflictActionKind, ConflictSeverity, ThermalConflict};
+
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.board_info = SystemBoardInfo {
+        board_vendor: Some("Acer".into()),
+        board_name: Some("LN Calla_LC".into()),
+        bios_version: Some("V1.52".into()),
+        ..Default::default()
+    };
+    app.acpi_report.conflicts.push(ThermalConflict {
+        id: "acpi_alib_writer".into(),
+        severity: ConflictSeverity::Warning,
+        source: "ACPI Firmware AML".into(),
+        title: "Firmware ACPI EC / ALIB(0x0C) dynamically overwrites SMU limits".into(),
+        detail: "_QE4 -> UPTM -> MTHA".into(),
+        affected_params: vec!["tctl_c".into()],
+        suggested_commands: vec!["sudo zensmu persist save --enable --enforce".into()],
+        actions: vec![ConflictActionKind::EnableEnforceService],
+    });
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_mailbox(&transport, &hw);
+    app.active_tab = ViewTab::Cpu;
+    let params = app.tune_params(&hw);
+    app.tune_selected = params
+        .iter()
+        .position(|p| *p == TuneParam::PboTctl)
+        .unwrap();
+
+    for (w, h) in [(120u16, 36u16), (100, 30)] {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(
+            !text.contains("Section:"),
+            "redundant Section row should be omitted at {w}x{h}:\n{text}"
+        );
+        assert!(
+            text.contains("Maximum CPU junction")
+                && text.contains("before SMU thermal")
+                && text.contains("throttling engages."),
+            "full BIOS help summary should not truncate at {w}x{h}:\n{text}"
         );
     }
 }

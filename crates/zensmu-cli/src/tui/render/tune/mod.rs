@@ -17,7 +17,7 @@ use super::super::palette;
 use super::super::types::{CpuRowTarget, FlashKind, TuneRow, UiHitboxes};
 use format::{
     format_live_param_display, format_staged_cell, format_stock_param_display,
-    format_tune_param_label, locate_selected_row_and_scroll,
+    format_tune_param_label, format_tune_value_for, locate_selected_row_and_scroll,
     param_bounds_summary as format_param_bounds_summary, tune_param_live_style,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -43,13 +43,17 @@ pub(super) fn draw_tune_tab(frame: &mut Frame, area: Rect, app: &App, hw: &Hardw
         draw_tune_param_list(frame, cols[0], app, hw);
         inspector::draw_tune_inspector_pane(frame, cols[1], app, hw);
     } else {
+        let inner_w = rows[1].width.saturating_sub(4).max(12) as usize;
+        let sel_help_lines = app
+            .selected_tune_param(hw)
+            .map(|p| estimate_wrapped_lines(App::param_help_summary(p), inner_w).clamp(1, 2))
+            .unwrap_or(0);
         let compact_h = if let Some((ref msg, _)) = app.last_alert {
-            let inner_w = rows[1].width.saturating_sub(4).max(12) as usize;
             let alert_lines =
                 estimate_wrapped_lines(&format!("Last Event: {msg}"), inner_w).clamp(1, 4) as u16;
-            (4 + alert_lines).min(rows[1].height.saturating_sub(5).max(4))
+            (4 + sel_help_lines as u16 + alert_lines).min(rows[1].height.saturating_sub(5).max(4))
         } else {
-            4
+            (4 + sel_help_lines as u16).min(rows[1].height.saturating_sub(5).max(4))
         };
         let split = Layout::default()
             .direction(Direction::Vertical)
@@ -97,6 +101,21 @@ pub(super) fn build_tune_strip_title(app: &App, hw: &HardwareContext) -> Line<'s
         title_spans.push(Span::styled(
             "[STOCK] ",
             Style::default().fg(palette::GREEN),
+        ));
+    }
+    if app.persist_status.enforce_service_active {
+        title_spans.push(Span::styled(
+            "[ENFORCE:ON] ",
+            Style::default()
+                .fg(palette::GREEN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if app.acpi_report.warning_count() > 0 {
+        title_spans.push(Span::styled(
+            format!("[CONFLICT:{}] ", app.acpi_report.warning_count()),
+            Style::default()
+                .fg(palette::YELLOW)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     if app.persist_status.boot_guard_tripped {
@@ -324,6 +343,48 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         visible_rows,
     );
 
+    // Measure minimum required column widths from value rows so values like
+    // `performance` / `balance_performance` / `≠4373 MHz` never truncate, and keep
+    // section header width bounded so it never steals width from value columns.
+    let mut param_value_w: usize = "  Parameter".chars().count();
+    let mut section_max_w: usize = 0;
+    let mut live_w: usize = "Live".chars().count();
+    let mut stock_w: usize = "Stock".chars().count();
+    let mut staged_min_w: usize = "Staged Target".chars().count();
+    for row in &tune_rows {
+        match row {
+            TuneRow::Param(param) => {
+                let lbl_w = 2 + format_tune_param_label(*param, hw).chars().count();
+                param_value_w = param_value_w.max(lbl_w);
+                let live_val = app.live_param_value(*param);
+                let live_str = format_live_param_display(app, *param);
+                live_w = live_w.max(live_str.chars().count());
+                if show_stock {
+                    let stock_val = app.stock_param_value(*param);
+                    let stock_str = format_stock_param_display(app, *param);
+                    let differs =
+                        live_val.is_some() && stock_val.is_some() && live_val != stock_val;
+                    let sw = stock_str.chars().count() + usize::from(differs);
+                    stock_w = stock_w.max(sw);
+                }
+                if let Some(&sv) = app.staged.get(param) {
+                    let st_len = 2 + format_tune_value_for(app, *param, sv).chars().count() + 8;
+                    staged_min_w = staged_min_w.max(st_len);
+                }
+            }
+            TuneRow::InfoBanner(msg, code, _, _) => {
+                param_value_w = param_value_w.max(4 + msg.chars().count());
+                live_w = live_w.max(code.chars().count());
+            }
+            TuneRow::SectionHeader { title, .. } => {
+                section_max_w = section_max_w.max(2 + title.chars().count());
+            }
+        }
+    }
+    let live_col_w = live_w as u16;
+    let stock_col_w = stock_w as u16;
+    let param_target_w = param_value_w.max(section_max_w) as u16;
+
     {
         let mut hb = app.hitboxes.borrow_mut();
         hb.cpu_list_area = inner;
@@ -407,11 +468,12 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
             TuneRow::InfoBanner(msg, code, detail, color) => {
                 let mut cells = vec![
                     Cell::from(format!("  ! {msg}")).style(Style::default().fg(*color)),
-                    Cell::from(format!("{code:>9}")).style(Style::default().fg(*color)),
+                    Cell::from(format!("{code:>live_w$}")).style(Style::default().fg(*color)),
                 ];
                 if show_stock {
                     cells.push(
-                        Cell::from(format!("{:>8}", "—")).style(Style::default().fg(palette::DIM)),
+                        Cell::from(format!("{:>stock_w$}", "—"))
+                            .style(Style::default().fg(palette::DIM)),
                     );
                 }
                 cells.push(Cell::from(detail.as_str()).style(Style::default().fg(palette::MUTED)));
@@ -442,7 +504,7 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
 
                 let mut cells = vec![
                     Cell::from(format!("{prefix}{label}")).style(label_style),
-                    Cell::from(format!("{live_str:>9}")).style(live_style),
+                    Cell::from(format!("{live_str:>live_w$}")).style(live_style),
                 ];
                 if show_stock {
                     let stock_str = format_stock_param_display(app, *param);
@@ -456,7 +518,7 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
                     } else {
                         (stock_str, Style::default().fg(palette::DIM))
                     };
-                    cells.push(Cell::from(format!("{display:>8}")).style(stock_style));
+                    cells.push(Cell::from(format!("{display:>stock_w$}")).style(stock_style));
                 }
                 cells.push(staged_cell);
 
@@ -473,29 +535,55 @@ pub(super) fn draw_tune_param_list(frame: &mut Frame, area: Rect, app: &App, hw:
         .fg(palette::MUTED)
         .add_modifier(Modifier::BOLD);
     if show_stock {
-        let header = Row::new(vec![
-            "  Parameter",
-            "     Live",
-            "   Stock",
-            "Staged Target",
-        ])
-        .style(hdr_style);
+        let live_hdr = format!("{:>live_w$}", "Live");
+        let stock_hdr = format!("{:>stock_w$}", "Stock");
+        let header =
+            Row::new(vec!["  Parameter", &live_hdr, &stock_hdr, "Staged Target"]).style(hdr_style);
+        let gaps = 3u16;
+        let max_param_budget = inner
+            .width
+            .saturating_sub(live_col_w + stock_col_w + gaps + 13);
+        let param_col_w = param_target_w
+            .min(max_param_budget.max(param_value_w as u16))
+            .min(
+                inner
+                    .width
+                    .saturating_sub(live_col_w + stock_col_w + gaps + 8),
+            )
+            .max(16);
+        let staged_col_w = (staged_min_w as u16)
+            .min(
+                inner
+                    .width
+                    .saturating_sub(param_col_w + live_col_w + stock_col_w + gaps),
+            )
+            .max(10);
         let widths = [
-            Constraint::Min(21),
-            Constraint::Length(9),
-            Constraint::Length(8),
-            Constraint::Min(17),
+            Constraint::Length(param_col_w),
+            Constraint::Length(live_col_w),
+            Constraint::Length(stock_col_w),
+            Constraint::Min(staged_col_w),
         ];
         let table = Table::new(table_rows, widths)
             .header(header)
             .column_spacing(1);
         frame.render_widget(table, inner);
     } else {
-        let header = Row::new(vec!["  Parameter", "     Live", "Staged Target"]).style(hdr_style);
+        let live_hdr = format!("{:>live_w$}", "Live");
+        let header = Row::new(vec!["  Parameter", &live_hdr, "Staged Target"]).style(hdr_style);
+        let gaps = 2u16;
+        let max_param_budget = inner.width.saturating_sub(live_col_w + gaps + 13);
+        let param_col_w = param_target_w
+            .min(max_param_budget.max(param_value_w as u16))
+            .min(inner.width.saturating_sub(live_col_w + gaps + 8))
+            .max(14);
+        let staged_col_w = (staged_min_w as u16)
+            .min(inner.width.saturating_sub(param_col_w + live_col_w + gaps))
+            .max(10);
         let widths = [
-            Constraint::Min(16),
-            Constraint::Length(9),
-            Constraint::Min(14),
+            Constraint::Length(param_col_w),
+            Constraint::Length(live_col_w),
+            Constraint::Min(staged_col_w),
         ];
         let table = Table::new(table_rows, widths)
             .header(header)
@@ -595,6 +683,12 @@ pub(super) fn draw_tune_compact_bar(
         sel_info,
         Style::default().fg(palette::CYAN),
     ))];
+    if let Some(p) = app.selected_tune_param(hw) {
+        lines.push(Line::from(vec![
+            Span::styled("Help: ", Style::default().fg(palette::MUTED)),
+            Span::styled(App::param_help_summary(p), Style::default().fg(palette::FG)),
+        ]));
+    }
     if let Some((ref msg, kind)) = app.last_alert {
         let col = match kind {
             FlashKind::Warn => palette::YELLOW,

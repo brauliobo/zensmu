@@ -1,0 +1,27 @@
+# zensmu-enforce.service — Enforce /etc/zensmu/active.toml PBO/APU limits against firmware/EC overwrites
+#
+# Install to: /usr/lib/systemd/system/zensmu-enforce.service
+# Enable with: sudo systemctl enable --now zensmu-enforce.service (or `sudo zensmu persist save --enable --enforce`)
+#
+# Continuously monitors live PM-table limits at low overhead and selectively re-applies
+# drifted `[pbo]` / `[apu]` power, current, or thermal ceilings when laptop EC/ACPI
+# (`ALIB 0x0C` / `amd_pmf`) resets them under load. Automatically respects hard bounds,
+# board-clamp backoffs, and the zensmu boot-loop crash guard.
+
+[Unit]
+Description=Enforce active zensmu AMD Ryzen SMU power and thermal limits
+Documentation=https://github.com/brauliobo/zensmu
+After=systemd-modules-load.service local-fs.target zensmu-apply.service
+ConditionPathExists=/etc/zensmu/active.toml
+ConditionPathExists=/sys/kernel/ryzen_smu_drv/codename
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/zensmu persist enforce --yes --allow-extreme --interval 1s
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

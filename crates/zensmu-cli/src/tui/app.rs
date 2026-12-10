@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(test)]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use zensmu_core::config::profile::Profile;
+use zensmu_core::debug::{collect_platform_thermal_report, PlatformThermalConflictReport};
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::co::{self, CoSnapshot};
 use zensmu_core::ops::memory::{
@@ -23,6 +25,7 @@ use zensmu_core::ops::shaper;
 use zensmu_core::recorder::{self, RecordConfig, RecordFormat, TelemetryRecorder};
 use zensmu_core::report::SystemBoardInfo;
 use zensmu_core::safety::disclaimer;
+use zensmu_core::safety::enforce::AppliedLimitsTracker;
 use zensmu_core::safety::persist::{self, PersistPaths, PersistStatus};
 use zensmu_core::safety::snapshot::SnapshotStore;
 use zensmu_core::transport::SmuTransport;
@@ -63,6 +66,8 @@ pub(super) struct App {
     pub(super) worker_transport: std::sync::Arc<dyn SmuTransport>,
     pub(super) persist_paths: PersistPaths,
     pub(super) persist_status: PersistStatus,
+    pub(super) acpi_report: PlatformThermalConflictReport,
+    pub(super) tracked_limits: AppliedLimitsTracker,
     // Live telemetry recording (unprivileged)
     pub(super) recorder: Option<TelemetryRecorder>,
     pub(super) record_started: Option<Instant>,
@@ -95,6 +100,11 @@ pub(super) fn default_persist_status(paths: &PersistPaths) -> PersistStatus {
         service_state: "unknown".to_string(),
         resume_hook_installed: false,
         boot_guard_tripped: false,
+        enforce_service_name: paths.enforce_service_name.clone(),
+        enforce_service_installed: false,
+        enforce_service_enabled: false,
+        enforce_service_active: false,
+        enforce_service_state: "unknown".to_string(),
     }
 }
 
@@ -118,6 +128,10 @@ impl App {
         let clamped = clamp_interval_ms(interval_ms);
         let is_root = crate::doctor::is_effective_root();
         let persist_status = default_persist_status(&persist_paths);
+        #[cfg(test)]
+        let acpi_report = PlatformThermalConflictReport::default();
+        #[cfg(not(test))]
+        let acpi_report = collect_platform_thermal_report();
         Self {
             active_tab: ViewTab::Monitor,
             show_help: false,
@@ -155,6 +169,8 @@ impl App {
             snapshot_store,
             persist_paths,
             persist_status,
+            acpi_report,
+            tracked_limits: AppliedLimitsTracker::default(),
             recorder: None,
             record_started: None,
             record_format: RecordFormat::Csv,
@@ -177,6 +193,16 @@ impl App {
             Some(hw.codename),
             Some(hw.topology.physical_cores),
         );
+    }
+
+    pub(super) fn refresh_acpi_report(&mut self) {
+        self.acpi_report = collect_platform_thermal_report();
+    }
+
+    pub(super) fn sync_tracked_from_active_profile(&mut self) {
+        if let Ok(prof) = Profile::load(&self.persist_paths.active_profile) {
+            self.tracked_limits.record_profile(&prof);
+        }
     }
 
     pub(super) fn can_write(&self) -> bool {
@@ -232,6 +258,27 @@ impl App {
     pub(super) fn poll_telemetry(&mut self, transport: &dyn SmuTransport, hw: &HardwareContext) {
         match pm_table::read_telemetry(transport, hw) {
             Ok(snap) => {
+                let drifted = self.tracked_limits.check_drift(&snap);
+                if !drifted.is_empty() {
+                    let cause = if self.acpi_report.has_aml_alib_writer() {
+                        "EC/ACPI ALIB(0x0C)"
+                    } else if self
+                        .acpi_report
+                        .competing_drivers
+                        .iter()
+                        .any(|d| d.module_name == "amd_pmf")
+                    {
+                        "amd_pmf / ACPI"
+                    } else {
+                        "firmware/ACPI handler"
+                    };
+                    let msg = format!(
+                        "{cause} overwrote limits ({}) — press [5] then [F] to Enforce",
+                        drifted.join(", ")
+                    );
+                    self.last_alert = Some((msg.clone(), FlashKind::Warn));
+                    self.set_flash_kind(msg, FlashKind::Warn);
+                }
                 self.history.record(&snap);
                 if let Some(ref mut rec) = self.recorder {
                     if let Err(err) = rec.write_snapshot(&snap) {
@@ -246,6 +293,10 @@ impl App {
                 self.telemetry = Some(snap);
                 self.telemetry_error = None;
                 self.sample_count = self.sample_count.saturating_add(1);
+                #[cfg(not(test))]
+                if self.sample_count.is_multiple_of(4) {
+                    self.acpi_report.refresh_runtime();
+                }
             }
             Err(err) => {
                 self.telemetry_error = Some(err.to_string());

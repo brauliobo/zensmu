@@ -79,4 +79,6 @@ pub struct DebugReport {
     pub secure_boot: Option<SecureBootStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpu_metrics: Vec<crate::debug::GpuMetricsSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acpi_conflicts: Option<crate::debug::PlatformThermalConflictReport>,
 }

@@ -1,5 +1,6 @@
 //! Read-only system/PCI/module/SMU probe and explicit raw debug SMU/SMN helpers.
 
+use super::acpi::{collect_platform_thermal_report, PlatformThermalConflictReport};
 use super::gpu_metrics::{scan_drm_gpu_metrics, GpuMetricsSnapshot};
 use crate::error::{Error, Result, SmuStatus};
 use crate::hw::identity::{read_host_cpuid, read_host_cpuid_pkg_type, CpuidInfo};
@@ -199,6 +200,8 @@ pub struct SystemDebugProbe {
     pub cpufreq: Option<CpufreqSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drm_controls: Vec<DrmPowerControlsSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acpi_conflicts: Option<PlatformThermalConflictReport>,
     pub gpu_metrics: Vec<GpuMetricsSnapshot>,
 }
 
@@ -409,6 +412,7 @@ pub fn collect_system_debug_probe(
     let gpu_metrics = scan_drm_gpu_metrics(Path::new("/sys/class/drm"), include_raw_gpu_metrics);
     let cpufreq = detect_cpufreq_summary();
     let drm_controls = detect_drm_power_controls();
+    let acpi_conflicts = Some(collect_platform_thermal_report());
 
     let mut probe = collect_system_debug_probe_inner(
         transport,
@@ -420,6 +424,7 @@ pub fn collect_system_debug_probe(
     );
     probe.cpufreq = cpufreq;
     probe.drm_controls = drm_controls;
+    probe.acpi_conflicts = acpi_conflicts;
     probe
 }
 
@@ -494,6 +499,7 @@ pub(super) fn collect_system_debug_probe_inner(
         cyan_skillfish_rsmu,
         cpufreq: None,
         drm_controls: Vec::new(),
+        acpi_conflicts: None,
         gpu_metrics,
     }
 }

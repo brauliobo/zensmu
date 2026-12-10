@@ -1,6 +1,7 @@
 //! CLI subcommand dispatch and shared execution context helpers.
 
 mod bench;
+mod conflicts;
 mod debug;
 mod info;
 mod memory;
@@ -81,6 +82,9 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         Command::Completions { shell } => info::cmd_completions(*shell),
         Command::Manpage => info::cmd_manpage(),
         Command::Doctor => info::cmd_doctor(cli, &transport),
+        Command::Conflicts(conflicts_cmd) => {
+            conflicts::cmd_conflicts(cli, &transport, conflicts_cmd)
+        }
         Command::Driver { action } => info::cmd_driver(cli, action.as_ref()),
         Command::Debug { action } => debug::cmd_debug(cli, &transport, action.as_ref()),
         Command::Report {

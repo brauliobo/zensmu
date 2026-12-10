@@ -2,6 +2,18 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.0] - 2026-12-10
+- **ACPI EC / Thermal / Driver / Clock Conflict Detection & Safe Remediation:**
+  - Added pure-Rust ACPI AML scanner inspecting `/sys/firmware/acpi/tables/{DSDT,SSDT*}` for `ALIB(0x0C)` thermal writers (e.g. `MTHA`/`MTHB` -> `SMUF` tags), EC `_Qxx` query chains, OEM `TT*` thermal tables, Lenovo `DYTC`, ASUS `DEVS`/`WMNB`, AMD `AMDI0100`/`APMF`, and EC `_GPE`, alongside runtime checks for competing drivers (`amd_pmf`, `acer_wmi`, `ideapad_laptop`, `thinkpad_acpi`, `asus_wmi`, `asus_armoury`, `hp_wmi`, `msi_ec`), userspace power daemons (`power-profiles-daemon`, `tuned`, `tlp`, `thermald`), `platform_profile`, active GPEs, and Linux `cpufreq`/`amd-pstate-epp`/SMT state.
+  - Added `zensmu conflicts` CLI (`scan`, `enforce`, `unlock-clocks`, `boost`, `max-freq`, `governor`, `epp`, `power-profile`, `platform-profile`, `smt`, `unbind`, `bind`, `stop-daemon`, `start-daemon`, `disable-gpe`, `enable-gpe`), `zensmu doctor` checks, `zensmu report` diagnostics, and full conflict/drift indicators across TUI (`[1:Monitor]`, `[2:CPU]`, `[5:System]`) and GUI (`Monitor`, `CPU`, `System`).
+  - Added Linux sysfs CPU clock ceiling (`scaling_max_freq`), per-policy & global `boost`, `scaling_governor`, `energy_performance_preference` (`EPP`), `power-profiles-daemon` profile, ACPI `platform_profile`, and live `SMT` (`/sys/devices/system/cpu/smt/control`) controls across CLI, TUI (with wrap-around `←`/`→` rotation), and GUI (with dynamic auto-sizing `ComboBox` widths and live ~2s runtime refresh).
+  - Worked around the Linux `amd-pstate-epp` (`active` mode) stale `freq_qos` (`1801 MHz`) clamp when leaving `power-saver` / unlocking clocks by cycling `amd_pstate/status` (`guided -> active`) and restoring policy max/governor/EPP, plus clear error reporting when `scaling_governor=performance` locks `EPP`.
+- **Limit Enforcement Watchdog (`zensmu-enforce.service`):**
+  - Added `zensmu persist enforce [--interval 1s] [--once]` and `systemd` unit `zensmu-enforce.service` (`zensmu persist save --enable --enforce`, TUI `[F]`, GUI `System` toggle) to monitor live `pm_table` limits against `/etc/zensmu/active.toml` and selectively restore limits drifted by laptop EC/ALIB firmware with automatic per-field hardware-clamp backoff and boot-loop guard integration.
+- **Unified Single-Line BIOS Parameter Help & TUI/GUI Layout Polish:**
+  - Centralized concise single-line BIOS-style help descriptions in `zensmu_core::help`, shared across CLI `--help`, TUI inspector/compact/memory views, and GUI tooltips + bottom status bar.
+  - Replaced hardcoded TUI column/card sizes with dynamic content-width sizing across CPU Controls, Selected Parameter (removing redundant `Section:` row), Memory UMC/AOD/SMBIOS tables, and dry-run modals, and fixed GUI bottom-bar multi-line text wrapping & flicker-free help synchronization.
+
 ## [v0.12.1] - 2026-12-10
 - **Vermeer / Matisse PM table `PPT` & `Tctl` zero-slot fallbacks (`#46`):**
   - On Vermeer (`0x002D_*`, `0x0038_*`) and Matisse (`0x0024_*`) SMU firmwares where `PPT_LIMIT` (`0x000`), `PPT_VALUE` (`0x004`), `THM_LIMIT` (`0x010`), or `THM_VALUE` (`0x014`) read `0.0` (e.g. Ryzen 7 5800X `0x00380905` on SMU `56.78.0`), `zensmu` now falls back automatically to live PM-table **`PPT_ACTUAL` (`0x034`) / `SOCKET_POWER` (`0x074`)** for package power and **`THM_ACTUAL` (`0x044`)** (and Linux `hwmon` `k10temp`/`zenpower*` `Tctl` if still absent/zero) for `Tctl` temperature, while reporting unpopulated `0.0` limit slots as unavailable (`None`) instead of `0.0 W` / `0.0 °C`.

@@ -1078,10 +1078,19 @@ fn render_memory_edit_row(
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(stage_key))
         .map(|(_, v)| *v);
-    let lbl = ui.label(RichText::new(label).monospace());
-    if let Some(ht) = hover_text {
-        lbl.on_hover_text(ht);
+    let mem_help = zensmu_core::help::memory_param_help(stage_key);
+    let mut lbl = ui
+        .label(RichText::new(label).monospace())
+        .on_hover_text(match hover_text {
+            Some(ht) => format!("{ht}\n{mem_help}"),
+            None => mem_help.to_string(),
+        });
+    let edit_resp = ui.add(egui::TextEdit::singleline(draft).desired_width(72.0));
+    let edit_resp = edit_resp.on_hover_text(mem_help);
+    if lbl.hovered() || edit_resp.hovered() || edit_resp.has_focus() {
+        crate::views::widgets::set_bios_help(ui, label, mem_help);
     }
+    let _ = &mut lbl;
     ui.label(
         RichText::new(match staged_val {
             Some(sv) => format!("{live} -> {sv}"),
@@ -1095,7 +1104,6 @@ fn render_memory_edit_row(
         }),
     );
     ui.label(RichText::new(bounds_label).small().color(TEXT_MUTED));
-    ui.add(egui::TextEdit::singleline(draft).desired_width(72.0));
     let parsed = parse_u32_dec_or_hex(draft);
     if ui
         .add_enabled(parsed.is_some(), egui::Button::new("Stage"))
