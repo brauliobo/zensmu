@@ -487,6 +487,7 @@ impl ZensmuApp {
                 views::render_banners(self, ui, ctx);
 
                 egui::ScrollArea::vertical()
+                    .id_salt(("main_scroll", self.active_tab))
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.active_tab {
                         Tab::Monitor => views::render_monitor(self, ui, ctx),

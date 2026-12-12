@@ -36,7 +36,7 @@ pub const UI_ZOOM_MAX: f32 = 1.60;
 pub const UI_ZOOM_STEP: f32 = 0.10;
 
 /// Main flat top-level navigation tabs in the left sidebar (zero sub-pages).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tab {
     #[default]

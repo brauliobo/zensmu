@@ -258,8 +258,8 @@ EOF
         REC_PID=$!
 
         click_tab() {
-            # Sidebar navigation item coordinates at 1024x592, zoom 0.85, sidebar_width 186:
-            # 1=Monitor (134), 2=CPU (186), 3=Memory (238), 4=Test (290), 5=System (342)
+            # Sidebar navigation button centers at 1024x592, zoom 0.85, sidebar_width 186:
+            # 1=Monitor (134), 2=CPU (190), 3=Memory (246), 4=Test (302), 5=System (366)
             local y="$1"
             xdotool mousemove 80 "$y" click 1
             sleep 0.25
@@ -269,65 +269,66 @@ EOF
             local steps="$1"
             # Hover the outer CentralPanel margin so nested horizontal/code ScrollAreas never trap wheel events
             xdotool mousemove 985 320
-            for _ in $(seq 1 "$steps"); do
-                xdotool click 5
-                sleep 0.04
-            done
+            xdotool click --repeat "$steps" --delay 35 5
+        }
+
+        scroll_up() {
+            local steps="$1"
+            xdotool mousemove 985 320
+            xdotool click --repeat "$steps" --delay 35 4
         }
 
         hover_at() {
             xdotool mousemove "$1" "$2"
         }
 
-        # 1. Monitor tab: Top gauges + rolling charts -> scroll to Clocks, Voltages, Memory & Active SMU
-        sleep 1.7
-        scroll_down 9
-        sleep 1.5
+        # 1. Monitor tab: Top gauges + rolling charts -> Clocks, Voltages, Memory & Active SMU
+        sleep 1.6
         scroll_down 9
         sleep 1.4
+        scroll_down 9
+        sleep 1.3
 
-        # 2. CPU tab: Curve Optimizer -> Curve Shaper -> CPU Clocks/EPP/SMT -> PBO Limits + BIOS Help
-        click_tab 186
+        # 2. CPU tab: starts at top (Curve Optimizer & Shaper) -> CPU Clocks/EPP/SMT -> PBO Limits + BIOS Help
+        click_tab 190
         hover_at 310 265
         sleep 1.5
         scroll_down 9
         sleep 1.4
         scroll_down 10
         hover_at 300 280
-        sleep 1.8
-        scroll_down 10
-        hover_at 300 320
         sleep 1.6
 
-        # 3. Memory tab: Overview & UMC Timings -> SMBIOS/SPD -> Edit Memory (AOD / UMC SMN)
-        click_tab 238
+        # 3. Memory tab: starts at top (UMC Timings) -> Per-Rank Refresh/P-States -> Edit Memory (AOD / UMC SMN)
+        click_tab 246
         hover_at 600 120
         sleep 1.5
-        scroll_down 12
-        sleep 1.5
-        scroll_down 14
-        sleep 1.6
-
-        # 4. Test tab: Core-Cycler -> Memory Stress -> Undervolt Sweep
-        click_tab 290
-        hover_at 600 120
+        scroll_down 8
         sleep 1.4
         scroll_down 9
-        sleep 1.6
+        sleep 1.4
 
-        # 5. System tab: Persistence -> Platform ACPI/Thermal Conflicts -> Recorder + Exporter + TOML
-        click_tab 342
+        # 4. Test tab: starts at top (Core-Cycler) -> Memory Stress -> Undervolt Sweep
+        click_tab 302
         hover_at 600 120
-        sleep 1.6
-        scroll_down 6
-        sleep 1.9
+        sleep 1.5
         scroll_down 10
-        sleep 1.6
+        sleep 1.5
 
-        # Return cleanly to Monitor
-        click_tab 134
+        # 5. System tab: starts at top (Persistence & Conflicts) -> Recorder/Exporter -> TOML & Rollback
+        click_tab 366
         hover_at 600 120
-        sleep 0.8
+        sleep 1.6
+        scroll_down 8
+        sleep 1.5
+        scroll_down 8
+        sleep 1.5
+
+        # Return cleanly to Monitor and scroll back to top for a seamless loop
+        click_tab 134
+        scroll_up 22
+        hover_at 600 120
+        sleep 1.0
 
         kill -INT "$REC_PID" 2>/dev/null || true
         wait "$REC_PID" 2>/dev/null || true

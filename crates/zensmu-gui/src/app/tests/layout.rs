@@ -1203,3 +1203,66 @@ fn cpu_tab_renders_cpufreq_boost_governor_epp_and_ppd_controls_without_overlap()
     assert!(texts.iter().any(|t| t.text.contains("Apply EPP")));
     assert!(texts.iter().any(|t| t.text.contains("Apply Boost")));
 }
+
+#[test]
+fn switching_tabs_keeps_independent_vertical_scroll_offsets() {
+    let ctx = egui::Context::default();
+    configure_dark_cockpit_theme(&ctx);
+    let mut app = ZensmuApp::new_for_test(Some(hw_9950x3d()), Some(telemetry_9950x3d()));
+    app.active_tab = Tab::Monitor;
+    app.set_ui_zoom(0.85, &ctx);
+
+    let win = Vec2::new(1024.0, 592.0);
+    let logical_size = win / app.ui_zoom;
+    app.select_tab(Tab::Monitor);
+    let _ = render_settled_texts(&mut app, &ctx, win, 0.85, 4);
+
+    // Scroll down on Monitor using mouse wheel events over the CentralPanel while advancing
+    // simulated frame time so egui's smooth-scroll accumulator finishes on Monitor.
+    let mut t = 1.0_f64;
+    for _ in 0..8 {
+        t += 0.05;
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, logical_size)),
+            time: Some(t),
+            events: vec![
+                egui::Event::PointerMoved(Pos2::new(600.0, 300.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::Vec2::new(0.0, -5.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw_input, |ctx| {
+            app.render_ui(ctx);
+        });
+    }
+    for _ in 0..10 {
+        t += 0.05;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, logical_size)),
+                time: Some(t),
+                ..Default::default()
+            },
+            |ctx| app.render_ui(ctx),
+        );
+    }
+
+    // Switching to CPU must start at the top (showing the "CPU Tuning" header), not inherit
+    // Monitor's scrolled offset.
+    app.select_tab(Tab::Cpu);
+    let cpu_texts = render_settled_texts(&mut app, &ctx, win, 0.85, 3);
+    assert!(
+        cpu_texts.iter().any(|t| t.text.contains("CPU Tuning")),
+        "expected CPU Tuning header to be visible at top of CPU tab after Monitor scroll; content: {:?}",
+        cpu_texts
+            .iter()
+            .filter(|t| t.rect.min.x > 340.0 && t.rect.min.y > 70.0 && t.rect.min.y < 640.0)
+            .take(10)
+            .map(|t| (&t.text, t.rect.min.y, t.clip_rect.min.y))
+            .collect::<Vec<_>>()
+    );
+}
