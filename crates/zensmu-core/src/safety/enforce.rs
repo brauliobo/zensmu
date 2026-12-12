@@ -243,6 +243,92 @@ pub fn diff_profile_limits(
     (pbo_req, apu_req, reasons)
 }
 
+/// Return profile limit keys that are supported on `hw` and requested in `profile`,
+/// yet have no live finite limit slot in `telem` (making readback and drift monitoring
+/// impossible on this firmware).
+pub fn unmonitorable_profile_limits(
+    profile: &Profile,
+    hw: &HardwareContext,
+    telem: &TelemetrySnapshot,
+) -> Vec<&'static str> {
+    let caps = &hw.capabilities;
+    let is_missing = |v: Option<f32>| v.is_none_or(|x| !x.is_finite());
+    let mut missing = Vec::new();
+
+    if let Some(ref pbo) = profile.pbo {
+        if pbo.ppt_w.is_some()
+            && caps.set_ppt.is_some()
+            && !caps.supports_apu_dptc()
+            && is_missing(telem.ppt_limit_w)
+        {
+            missing.push("pbo.ppt_w");
+        }
+        if pbo.tdc_a.is_some() && caps.set_tdc.is_some() && is_missing(telem.tdc_limit_a) {
+            missing.push("pbo.tdc_a");
+        }
+        if pbo.edc_a.is_some() && caps.set_edc.is_some() && is_missing(telem.edc_limit_a) {
+            missing.push("pbo.edc_a");
+        }
+        if pbo.tctl_c.is_some() && caps.set_tctl.is_some() && is_missing(telem.tctl_limit_c) {
+            missing.push("pbo.tctl_c");
+        }
+    }
+
+    if let Some(ref apu) = profile.apu {
+        if apu.stapm_w.is_some()
+            && caps.set_stapm_limit.is_some()
+            && is_missing(telem.stapm_limit_w)
+        {
+            missing.push("apu.stapm_w");
+        }
+        let desired_fast = apu
+            .fast_w
+            .or_else(|| profile.pbo.as_ref().and_then(|p| p.ppt_w));
+        if desired_fast.is_some()
+            && caps.supports_apu_dptc()
+            && caps.set_ppt.is_some()
+            && is_missing(telem.ppt_limit_w)
+        {
+            missing.push("apu.fast_w");
+        }
+        if apu.slow_w.is_some() && caps.set_slow_limit.is_some() && is_missing(telem.slow_limit_w) {
+            missing.push("apu.slow_w");
+        }
+        if apu.apu_slow_w.is_some()
+            && caps.set_apu_slow_limit.is_some()
+            && is_missing(telem.apu_slow_limit_w)
+        {
+            missing.push("apu.apu_slow_w");
+        }
+        if apu.tdc_soc_a.is_some()
+            && caps.set_tdc_soc.is_some()
+            && is_missing(telem.tdc_soc_limit_a)
+        {
+            missing.push("apu.tdc_soc_a");
+        }
+        if apu.edc_soc_a.is_some()
+            && caps.set_edc_soc.is_some()
+            && is_missing(telem.edc_soc_limit_a)
+        {
+            missing.push("apu.edc_soc_a");
+        }
+        if apu.apu_skin_temp_c.is_some()
+            && caps.set_apu_skin_temp.is_some()
+            && is_missing(telem.apu_skin_temp_limit_c)
+        {
+            missing.push("apu.apu_skin_temp_c");
+        }
+        if apu.dgpu_skin_temp_c.is_some()
+            && caps.set_dgpu_skin_temp.is_some()
+            && is_missing(telem.dgpu_skin_temp_limit_c)
+        {
+            missing.push("apu.dgpu_skin_temp_c");
+        }
+    }
+
+    missing
+}
+
 /// Perform a single enforcement pass: read `pm_table`, detect drifted limits, and selectively
 /// restore them while backing off any hardware-clamped fields.
 pub fn enforce_tick(
@@ -368,6 +454,27 @@ where
             initial_ops.len(),
             profile_path.display()
         ));
+    }
+
+    if let Ok(telem) = pm_table::read_telemetry(transport, hw) {
+        let missing = unmonitorable_profile_limits(&profile, hw, &telem);
+        if !missing.is_empty() {
+            if once {
+                on_event(&format!(
+                    "warning: firmware PM table does not expose live limit slot(s) for {} (enforcement unverified)",
+                    missing.join(", ")
+                ));
+            } else {
+                on_event(&format!(
+                    "warning: firmware PM table does not expose live limit slot(s) for {} (enforcement unverified; drift monitoring skipped)",
+                    missing.join(", ")
+                ));
+            }
+        }
+    } else if !once && (profile.pbo.is_some() || profile.apu.is_some()) {
+        on_event(
+            "warning: PM table telemetry unavailable; limit enforcement unverified and drift monitoring requires readable PM table",
+        );
     }
 
     if once {
@@ -652,5 +759,47 @@ mod tests {
         );
         assert_eq!(pbo_req2.tctl_c, Some(75));
         assert_eq!(reasons.len(), 1);
+    }
+
+    #[test]
+    fn run_enforce_loop_warns_when_pm_table_omits_configured_limit_slot() {
+        let transport = MockTransport::phoenix_apu();
+        let mut hw = detect_hardware(&transport, false).unwrap();
+        hw.topology = CpuTopology::synthetic(1, 8, 2);
+        // Simulate firmware leaving PPT limit slot unexposed (e.g. Vermeer 0x00380905)
+        let mut telem = pm_table::read_telemetry(&transport, &hw).unwrap();
+        telem.ppt_limit_w = None;
+
+        let profile = Profile::from_toml_str(
+            "schema = 1\n[target]\ncodename = 'phoenix'\n[pbo]\ntctl_c = 75\n[apu]\nfast_w = 45\n",
+        )
+        .unwrap();
+        let missing = unmonitorable_profile_limits(&profile, &hw, &telem);
+        assert_eq!(missing, vec!["apu.fast_w"]);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prof_path = tmp.path().join("active.toml");
+        let guard_path = tmp.path().join("guard");
+        std::fs::write(
+            &prof_path,
+            "schema = 1\n[target]\ncodename = 'phoenix'\n[pbo]\ntctl_c = 75\n",
+        )
+        .unwrap();
+        hw.driver.has_pm_table = false;
+        let stop = AtomicBool::new(false);
+        let mut events = Vec::new();
+        run_enforce_loop(
+            &transport,
+            &hw,
+            &prof_path,
+            &guard_path,
+            false,
+            Duration::from_millis(250),
+            true,
+            &stop,
+            |msg| events.push(msg.to_string()),
+        )
+        .unwrap();
+        assert!(!events.is_empty());
     }
 }

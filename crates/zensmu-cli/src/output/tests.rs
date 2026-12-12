@@ -462,3 +462,70 @@ fn sweep_report_format_renders_table_and_failure_details() {
         "{rendered}"
     );
 }
+
+#[test]
+fn mutation_format_distinguishes_verified_from_unverified_readback() {
+    use super::format::format_mutation;
+    use super::types::MutationOutput;
+    use zensmu_core::types::{Mailbox, PlannedOp};
+
+    let op = |readback_unavailable: bool| PlannedOp {
+        description: "Set PPT limit to 10 W".into(),
+        mailbox: Mailbox::Rsmu,
+        opcode: 0x53,
+        args: [10_000, 0, 0, 0, 0, 0],
+        current: None,
+        target: "10 W".into(),
+        readback_unavailable,
+        rollback_target: None,
+    };
+
+    let verified = MutationOutput {
+        action: "pbo set".into(),
+        dry_run: false,
+        applied: true,
+        rolled_back: false,
+        confirmed: None,
+        operations: vec![op(false)],
+        note: None,
+    };
+    let ok_text = format_mutation(&verified);
+    assert!(ok_text.starts_with("[APPLIED] pbo set"), "{ok_text}");
+    assert!(!ok_text.contains("Warning:"), "{ok_text}");
+
+    let unverified = MutationOutput {
+        action: "pbo set".into(),
+        dry_run: false,
+        applied: true,
+        rolled_back: false,
+        confirmed: None,
+        operations: vec![op(true)],
+        note: None,
+    };
+    let warn_text = format_mutation(&unverified);
+    assert!(
+        warn_text.starts_with("[APPLIED (UNVERIFIED)] pbo set"),
+        "{warn_text}"
+    );
+    assert!(warn_text.contains("(readback unavailable)"), "{warn_text}");
+    assert!(
+        warn_text.contains("Warning: SMU accepted the command(s), but firmware did not expose a live readback slot"),
+        "{warn_text}"
+    );
+
+    let mem_unverified = MutationOutput {
+        action: "memory set".into(),
+        dry_run: false,
+        applied: true,
+        rolled_back: false,
+        confirmed: None,
+        operations: vec![op(true)],
+        note: Some("UMC SMN write did not stick".into()),
+    };
+    let mem_text = format_mutation(&mem_unverified);
+    assert!(
+        mem_text.starts_with("[APPLIED (UNVERIFIED)] memory set"),
+        "{mem_text}"
+    );
+    assert!(!mem_text.contains("Warning: SMU accepted"), "{mem_text}");
+}

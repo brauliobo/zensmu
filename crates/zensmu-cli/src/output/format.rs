@@ -1,12 +1,13 @@
 //! Pure string formatters for human-readable CLI output.
 
-use super::types::PboGetOutput;
+use super::types::{MutationOutput, PboGetOutput};
 use std::sync::OnceLock;
 use zensmu_core::bench::sweep::SweepReport;
 use zensmu_core::bench::{BenchReport, CoreBenchStatus};
 use zensmu_core::driver::{DriverStatus, BLOCKS_UNSIGNED_MODULES_SUFFIX};
 use zensmu_core::ops::pm_table::TelemetrySnapshot;
 use zensmu_core::report::SystemBoardInfo;
+use zensmu_core::types::PlannedOp;
 
 pub(super) const RULE_EQ_42: &str = "==========================================";
 pub(super) const RULE_EQ_60: &str = "============================================================";
@@ -1298,4 +1299,82 @@ pub fn format_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) -> Str
     }
 
     out
+}
+
+pub fn format_planned_ops(ops: &[PlannedOp], header: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "{header}");
+    if ops.is_empty() {
+        let _ = writeln!(out, "  (no SMU operations)");
+        return out;
+    }
+    for (i, op) in ops.iter().enumerate() {
+        let transition = match &op.current {
+            Some(cur) => format!(" [{cur} -> {}]", op.target),
+            None => format!(" [-> {}]", op.target),
+        };
+        let _ = writeln!(
+            out,
+            "  {:>2}. {} ({} 0x{:02X}, arg0=0x{:08X}){}{}",
+            i + 1,
+            op.description,
+            op.mailbox.as_str(),
+            op.opcode,
+            op.args[0],
+            transition,
+            if op.readback_unavailable {
+                " (readback unavailable)"
+            } else {
+                ""
+            }
+        );
+    }
+    out
+}
+
+pub fn format_mutation(out: &MutationOutput) -> String {
+    use std::fmt::Write as _;
+
+    let any_unverified = out.applied
+        && !out.dry_run
+        && !out.rolled_back
+        && out.operations.iter().any(|op| op.readback_unavailable);
+    let header = if out.dry_run {
+        format!(
+            "[DRY-RUN] {} ({} planned operation(s)):",
+            out.action,
+            out.operations.len()
+        )
+    } else if out.rolled_back {
+        format!(
+            "[ROLLED BACK] {} ({} operation(s) reverted):",
+            out.action,
+            out.operations.len()
+        )
+    } else if any_unverified {
+        format!(
+            "[APPLIED (UNVERIFIED)] {} ({} operation(s)):",
+            out.action,
+            out.operations.len()
+        )
+    } else {
+        format!(
+            "[APPLIED] {} ({} operation(s)):",
+            out.action,
+            out.operations.len()
+        )
+    };
+    let mut text = format_planned_ops(&out.operations, &header);
+    if let Some(ref note) = out.note {
+        let _ = writeln!(text, "Note: {note}");
+    }
+    if any_unverified && !out.action.starts_with("memory set") {
+        let _ = writeln!(
+            text,
+            "Warning: SMU accepted the command(s), but firmware did not expose a live readback slot for the marked item(s) to confirm enforcement."
+        );
+    }
+    text
 }

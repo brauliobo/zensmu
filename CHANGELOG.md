@@ -2,6 +2,11 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.2] - 2026-12-12
+- **Clarify unverified SMU writes & unexposed PM-table limit slots (`#46`):**
+  - Marked CLI mutation output (`print_mutation` / `format_mutation`) as `[APPLIED (UNVERIFIED)]` with a clear warning whenever an SMU command succeeds without a readable PM-table or getter slot to confirm live enforcement (e.g. Vermeer `0x00380905` firmwares where `PPT_LIMIT` `0x000` remains `0.0` while `TDC`/`EDC` are active).
+  - Updated `zensmu persist enforce` (`run_enforce_loop`) to log a startup warning whenever a configured profile limit has no exposed PM-table limit slot (`unmonitorable_profile_limits`), making it clear when enforcement cannot be read back or drift-monitored.
+
 ## [v0.13.1] - 2026-12-10
 - **Fix false-positive `ALIB(0x0C)` thermal conflict warnings on desktop / `APAD` ACPI tables:**
   - Updated the AML scanner (`scan_acpi_aml_table`) to filter out benign AMD `CPMCMN` `_SB.APAD` (`ACPI000C` Processor Aggregator Device) stubs and one-time boot `_INI` methods that invoke `ALIB(0x0C)` without writing `SMUF` power/thermal tags, referencing `TT*` thermal packages, or being driven by EC `_Qxx` / `_Lxx` / `_Exx` / WMI / thermal triggers.

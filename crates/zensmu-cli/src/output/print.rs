@@ -2,8 +2,8 @@
 
 use super::format::{
     format_bench_report, format_cpu_list, format_driver_status, format_memory_snapshot,
-    format_memory_spd, format_pbo_status, format_signed_i16, format_signed_i8, format_telemetry,
-    RULE_EQ_42, RULE_EQ_60,
+    format_memory_spd, format_mutation, format_pbo_status, format_planned_ops, format_signed_i16,
+    format_signed_i8, format_telemetry, RULE_EQ_42, RULE_EQ_60,
 };
 use super::types::{
     ActivePboLimits, CoGetOutput, ExporterServiceActionOutput, InfoOutput, MutationOutput,
@@ -371,57 +371,11 @@ pub fn print_status(status: &StatusOutput) {
 }
 
 pub fn print_planned_ops(ops: &[PlannedOp], header: &str) {
-    println!("{header}");
-    if ops.is_empty() {
-        println!("  (no SMU operations)");
-        return;
-    }
-    for (i, op) in ops.iter().enumerate() {
-        let transition = match &op.current {
-            Some(cur) => format!(" [{cur} -> {}]", op.target),
-            None => format!(" [-> {}]", op.target),
-        };
-        println!(
-            "  {:>2}. {} ({} 0x{:02X}, arg0=0x{:08X}){}{}",
-            i + 1,
-            op.description,
-            op.mailbox.as_str(),
-            op.opcode,
-            op.args[0],
-            transition,
-            if op.readback_unavailable {
-                " (readback unavailable)"
-            } else {
-                ""
-            }
-        );
-    }
+    print!("{}", format_planned_ops(ops, header));
 }
 
 pub fn print_mutation(out: &MutationOutput) {
-    let header = if out.dry_run {
-        format!(
-            "[DRY-RUN] {} ({} planned operation(s)):",
-            out.action,
-            out.operations.len()
-        )
-    } else if out.rolled_back {
-        format!(
-            "[ROLLED BACK] {} ({} operation(s) reverted):",
-            out.action,
-            out.operations.len()
-        )
-    } else {
-        format!(
-            "[APPLIED] {} ({} operation(s)):",
-            out.action,
-            out.operations.len()
-        )
-    };
-    print_planned_ops(&out.operations, &header);
-    if let Some(ref note) = out.note {
-        println!("Note: {note}");
-    }
+    print!("{}", format_mutation(out));
 }
 
 pub fn print_profile_diff(out: &ProfileDiffOutput) {
