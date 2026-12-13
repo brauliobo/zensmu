@@ -623,3 +623,60 @@ fn tui_responsive_across_ultra_narrow_standard_and_wide_terminals() {
         terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
     }
 }
+
+#[test]
+fn issue46_monitor_peaks_charts_core_picker_memory_channel_and_elevate() {
+    use crate::tui::bench::TuiTestMode;
+    use crate::tui::types::MonitorChartMetric;
+
+    let (transport, hw) = mock_9700x();
+    let mut app = App::new(500);
+    app.poll_telemetry(&transport, &hw);
+    app.refresh_memory(&transport, &hw);
+
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // Phase 1: Monitor session peaks and chart metric cycling
+    assert!(app.history.peak_ppt_w.is_some());
+    assert!(app.history.peak_tctl_c.is_some());
+    assert_eq!(app.monitor_chart_left, MonitorChartMetric::Ppt);
+    assert_eq!(app.monitor_chart_right, MonitorChartMetric::Tctl);
+
+    app.handle_key(press(KeyCode::Char('[')), &transport, &hw);
+    assert_eq!(app.monitor_chart_left, MonitorChartMetric::Tdc);
+    app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
+    assert_eq!(app.monitor_chart_right, MonitorChartMetric::Ppt);
+
+    app.handle_key(press(KeyCode::Char('x')), &transport, &hw);
+    assert!(app.history.peak_ppt_w.is_none());
+    assert!(app.history.peak_tctl_c.is_none());
+
+    // Phase 2: Core-Cycler per-core selection
+    app.active_tab = ViewTab::Test;
+    app.bench.mode = TuiTestMode::CoreCycler;
+    assert_eq!(app.bench.selected_cores(&hw).len(), 8);
+    app.handle_key(press(KeyCode::Char('o')), &transport, &hw);
+    assert_eq!(app.bench.selected_cores(&hw).len(), 7);
+    assert!(app.bench.excluded_cores.contains(&0));
+    app.handle_key(press(KeyCode::Down), &transport, &hw);
+    app.handle_key(press(KeyCode::Char('o')), &transport, &hw);
+    assert_eq!(app.bench.selected_cores(&hw).len(), 6);
+    app.handle_key(press(KeyCode::Char('a')), &transport, &hw);
+    assert_eq!(app.bench.selected_cores(&hw).len(), 8);
+
+    // Phase 4: Memory ZenTimings single-channel view + channel cycling
+    app.active_tab = ViewTab::Memory;
+    assert_eq!(app.mem_channel_idx, Some(0));
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|f| draw_ui(f, &app, &hw)).unwrap();
+    let mem_text = buffer_text(&terminal);
+    assert!(mem_text.contains("ZenTimings & ODT"), "{mem_text}");
+    assert!(mem_text.contains("ProcODT"), "{mem_text}");
+
+    // Phase 3: Unprivileged 'S' triggers clean elevation request
+    app.is_root = false;
+    app.test_allow_writes = false;
+    let should_quit = app.handle_key(press(KeyCode::Char('S')), &transport, &hw);
+    assert!(should_quit);
+    assert!(app.request_elevate);
+}

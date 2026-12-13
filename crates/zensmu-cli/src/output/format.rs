@@ -474,6 +474,9 @@ pub fn format_bench_report(report: &BenchReport) -> String {
         for r in failures {
             let msg = r.error.as_deref().unwrap_or(r.status.as_str());
             let _ = writeln!(out, "  - Pass {} Core {}: {msg}", r.pass, r.core_index);
+            for d in zensmu_core::bench::decode_mce_lines(&r.new_mce_lines) {
+                let _ = writeln!(out, "      Decoded: {}", d.summary_line());
+            }
             for line in &r.new_mce_lines {
                 let _ = writeln!(out, "      MCE: {line}");
             }
@@ -601,6 +604,9 @@ pub fn format_sweep_report(report: &SweepReport) -> String {
         for r in failures {
             let msg = r.error.as_deref().unwrap_or(r.status.as_str());
             let _ = writeln!(out, "  - CO {}: {msg}", r.co_margin);
+            for d in zensmu_core::bench::decode_mce_lines(&r.new_mce_lines) {
+                let _ = writeln!(out, "      Decoded: {}", d.summary_line());
+            }
             for line in &r.new_mce_lines {
                 let _ = writeln!(out, "      MCE: {line}");
             }

@@ -205,6 +205,12 @@ pub enum Command {
         /// Refresh interval (e.g. 500ms, 1s)
         #[arg(long, default_value = "500ms", value_name = "DURATION")]
         interval: String,
+        /// Auto-load ryzen_smu on launch (if unloaded) and unload it on exit
+        #[arg(long)]
+        auto_driver: bool,
+        /// Initial tab to open (monitor, cpu, memory, test, system)
+        #[arg(long, value_name = "TAB")]
+        tab: Option<String>,
     },
 
     /// Save, validate, diff, apply, or list declarative TOML tuning profiles

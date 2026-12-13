@@ -122,7 +122,11 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         Command::Test(test_cmd) => bench::cmd_test(cli, &transport, test_cmd),
         Command::Sweep(sweep_cmd) => sweep::cmd_sweep(cli, &transport, sweep_cmd),
         Command::Export(export_cmd) => monitoring::cmd_export(cli, &transport, export_cmd),
-        Command::Top { interval } => monitoring::cmd_top(cli, &transport, interval),
+        Command::Top {
+            interval,
+            auto_driver,
+            tab,
+        } => monitoring::cmd_top(cli, &transport, interval, *auto_driver, tab.as_deref()),
         Command::Profile { action } => profile::cmd_profile(cli, &transport, action),
         Command::Persist(persist_cmd) => persist::cmd_persist(cli, &transport, persist_cmd),
         Command::Rollback => persist::cmd_rollback(cli, &transport),

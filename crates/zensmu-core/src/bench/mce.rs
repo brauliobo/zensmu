@@ -3,6 +3,256 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+/// Human-readable decoded summary of a Linux AMD Machine Check / EDAC log entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecodedMce {
+    pub reporting_cpu: Option<u32>,
+    pub bank: Option<u32>,
+    pub subsystem: String,
+    pub severity: String,
+    pub hint: String,
+    pub cpu0_polling_note: bool,
+}
+
+impl DecodedMce {
+    pub fn summary_line(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(bank) = self.bank {
+            parts.push(format!("Bank {bank} ({})", self.subsystem));
+        } else {
+            parts.push(self.subsystem.clone());
+        }
+        parts.push(self.severity.clone());
+        if let Some(cpu) = self.reporting_cpu {
+            parts.push(format!("logged on CPU {cpu}"));
+        }
+        let mut line = format!("{} — {}", parts.join(" · "), self.hint);
+        if self.cpu0_polling_note {
+            line.push_str(
+                " (Note: Linux commonly logs non-core UMC/DF errors on CPU 0 as the polling CPU, not necessarily Core 0.)",
+            );
+        }
+        line
+    }
+}
+
+/// Parse and decode AMD MCA / EDAC kernel log lines into user-friendly explanations.
+pub fn decode_mce_lines(lines: &[String]) -> Vec<DecodedMce> {
+    let mut out = Vec::new();
+    let mut current_cpu: Option<u32> = None;
+    let mut current_bank: Option<u32> = None;
+    let mut current_status: Option<u64> = None;
+    let mut current_ipid: Option<u64> = None;
+
+    let flush = |out: &mut Vec<DecodedMce>,
+                 cpu: &mut Option<u32>,
+                 bank: &mut Option<u32>,
+                 status: &mut Option<u64>,
+                 ipid: &mut Option<u64>| {
+        if bank.is_some() || ipid.is_some() || status.is_some() {
+            out.push(build_decoded_mce(*cpu, *bank, *status, *ipid));
+        }
+        *cpu = None;
+        *bank = None;
+        *status = None;
+        *ipid = None;
+    };
+
+    for raw in lines {
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("edac ") && (lower.contains(" ce ") || lower.contains(" ue ")) {
+            flush(
+                &mut out,
+                &mut current_cpu,
+                &mut current_bank,
+                &mut current_status,
+                &mut current_ipid,
+            );
+            let is_ue = lower.contains(" ue ");
+            out.push(DecodedMce {
+                reporting_cpu: extract_decimal_after(raw, "CPU "),
+                bank: None,
+                subsystem: "EDAC / Memory Controller".into(),
+                severity: if is_ue {
+                    "Uncorrected (UE)".into()
+                } else {
+                    "Corrected (CE)".into()
+                },
+                hint: "DRAM / memory bus error — check RAM timings, DIMM voltage, or FCLK/MCLK stability.".into(),
+                cpu0_polling_note: false,
+            });
+            continue;
+        }
+
+        let line_cpu = extract_decimal_after(raw, "CPU ");
+        let line_bank = extract_decimal_after(raw, "Bank ");
+        let line_ipid = extract_hex_after(raw, "IPID ");
+
+        if line_bank.is_some() && (current_bank.is_some() || current_ipid.is_some()) {
+            flush(
+                &mut out,
+                &mut current_cpu,
+                &mut current_bank,
+                &mut current_status,
+                &mut current_ipid,
+            );
+        }
+        if let Some(c) = line_cpu {
+            current_cpu = Some(c);
+        }
+        if let Some(b) = line_bank {
+            current_bank = Some(b);
+            if let Some(st) = extract_bank_status(raw) {
+                current_status = Some(st);
+            }
+        }
+        if let Some(id) = line_ipid {
+            current_ipid = Some(id);
+        }
+    }
+    flush(
+        &mut out,
+        &mut current_cpu,
+        &mut current_bank,
+        &mut current_status,
+        &mut current_ipid,
+    );
+    out
+}
+
+fn build_decoded_mce(
+    reporting_cpu: Option<u32>,
+    bank: Option<u32>,
+    status: Option<u64>,
+    ipid: Option<u64>,
+) -> DecodedMce {
+    let hw_id = ipid.map(|v| ((v >> 32) & 0x0FFF) as u16);
+    let (subsystem, hint, is_non_core) = match hw_id {
+        Some(0x096) => (
+            "UMC / Memory Controller",
+            "DRAM / memory controller error — check RAM timings, DIMM voltage, or FCLK/MCLK stability.",
+            true,
+        ),
+        Some(0x02E) => (
+            "Data Fabric / Infinity Fabric",
+            "Infinity Fabric / interconnect error — check FCLK, VDDCR_SOC, or VDDG voltage.",
+            true,
+        ),
+        Some(0x001) => (
+            "SMU / Power Management",
+            "SMU / firmware power-management error — check BIOS / PBO / undervolt stability.",
+            true,
+        ),
+        _ => match bank {
+            Some(0) => (
+                "LS / Load-Store Unit",
+                "Core load/store error — often unstable Curve Optimizer undervolt on that core.",
+                false,
+            ),
+            Some(1) => (
+                "IF / Instruction Fetch",
+                "Core instruction-fetch error — often unstable Curve Optimizer undervolt on that core.",
+                false,
+            ),
+            Some(2) => (
+                "L2 Cache",
+                "Core L2 cache error — often unstable Curve Optimizer undervolt or cache voltage.",
+                false,
+            ),
+            Some(3) => (
+                "DE / Decode Unit",
+                "Core decode error — often unstable Curve Optimizer undervolt on that core.",
+                false,
+            ),
+            Some(5) => (
+                "EX / Execution Unit",
+                "Core execution-unit error — classic sign of too-aggressive Curve Optimizer undervolt.",
+                false,
+            ),
+            Some(6) => (
+                "FP / Floating-Point Unit",
+                "Core FP/SIMD error — often unstable Curve Optimizer undervolt under heavy AVX/FP load.",
+                false,
+            ),
+            Some(7..=14) => (
+                "L3 Cache",
+                "L3 cache error — check Curve Optimizer undervolt or CCD/Vcore stability.",
+                false,
+            ),
+            Some(15..=18) => (
+                "UMC / Memory Controller",
+                "DRAM / memory controller error — check RAM timings, DIMM voltage, or FCLK/MCLK stability.",
+                true,
+            ),
+            Some(19..=22) => (
+                "Data Fabric / Infinity Fabric",
+                "Infinity Fabric / interconnect error — check FCLK, VDDCR_SOC, or VDDG voltage.",
+                true,
+            ),
+            _ => (
+                "AMD MCA Hardware Error",
+                "Hardware Machine Check recorded — check Curve Optimizer, FCLK/SoC, or DRAM stability.",
+                false,
+            ),
+        },
+    };
+
+    let severity = match status {
+        Some(st) if (st & (1u64 << 61)) != 0 => "Uncorrected (UC)".to_string(),
+        Some(_) => "Corrected (CE)".to_string(),
+        None => "MCE".to_string(),
+    };
+
+    DecodedMce {
+        reporting_cpu,
+        bank,
+        subsystem: subsystem.into(),
+        severity,
+        hint: hint.into(),
+        cpu0_polling_note: is_non_core && reporting_cpu == Some(0),
+    }
+}
+
+fn extract_decimal_after(s: &str, needle: &str) -> Option<u32> {
+    let idx = s.find(needle)?;
+    let rest = &s[idx + needle.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn extract_hex_after(s: &str, needle: &str) -> Option<u64> {
+    let idx = s.find(needle)?;
+    let rest = s[idx + needle.len()..].trim_start();
+    let rest = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))
+        .unwrap_or(rest);
+    let hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    if hex.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(&hex, 16).ok()
+}
+
+fn extract_bank_status(s: &str) -> Option<u64> {
+    let idx = s.find("Bank ")?;
+    let rest = &s[idx + 5..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let after = after
+        .strip_prefix("0x")
+        .or_else(|| after.strip_prefix("0X"))
+        .unwrap_or(after);
+    let hex: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    if hex.len() < 8 {
+        return None;
+    }
+    u64::from_str_radix(&hex, 16).ok()
+}
+
 /// Snapshot of Linux hardware Machine Check / EDAC counters and kernel error lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MceCounters {

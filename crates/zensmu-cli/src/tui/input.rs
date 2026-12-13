@@ -147,6 +147,10 @@ impl App {
     ) -> Option<bool> {
         match code {
             KeyCode::Char('q') | KeyCode::Char('Q') => return Some(true),
+            KeyCode::Char('S') if !self.can_write() && !self.bench.running => {
+                self.request_elevate = true;
+                return Some(true);
+            }
             KeyCode::Char('?') => {
                 self.show_help = !self.show_help;
                 self.help_scroll = 0;
@@ -417,6 +421,29 @@ impl App {
                     KeyCode::Char('v') => {
                         self.mem_view_extra = !self.mem_view_extra;
                     }
+                    KeyCode::Char('c') => {
+                        let ch_count = self
+                            .memory
+                            .as_ref()
+                            .map(|m| m.umc_channels.len())
+                            .unwrap_or(0);
+                        if ch_count > 1 {
+                            self.mem_channel_idx = match self.mem_channel_idx {
+                                Some(i) if i + 1 < ch_count => Some(i + 1),
+                                Some(_) => None,
+                                None => Some(0),
+                            };
+                            let label = match self.mem_channel_idx {
+                                Some(i) => {
+                                    format!("Memory view: Channel Ch{i} (ZenTimings layout)")
+                                }
+                                None => {
+                                    format!("Memory view: All {ch_count} channels side-by-side")
+                                }
+                            };
+                            self.set_flash(label);
+                        }
+                    }
                     KeyCode::Char('b') => self.toggle_mem_section("mem:aod"),
                     KeyCode::Char('a') => self.open_mem_dry_run_modal(transport),
                     KeyCode::Enter => {
@@ -463,7 +490,21 @@ impl App {
                 KeyCode::Char('C') => self.open_clear_boot_guard_modal(),
                 _ => self.handle_non_tune_key(key.code, transport, hw),
             },
-            ViewTab::Monitor => self.handle_non_tune_key(key.code, transport, hw),
+            ViewTab::Monitor => match key.code {
+                KeyCode::Char('[') => {
+                    self.monitor_chart_left = self.monitor_chart_left.next();
+                    self.set_flash(format!("Left chart: {}", self.monitor_chart_left.label()));
+                }
+                KeyCode::Char(']') => {
+                    self.monitor_chart_right = self.monitor_chart_right.next();
+                    self.set_flash(format!("Right chart: {}", self.monitor_chart_right.label()));
+                }
+                KeyCode::Char('x') => {
+                    self.history.reset_peaks();
+                    self.set_flash("Session peak (max) values reset");
+                }
+                _ => self.handle_non_tune_key(key.code, transport, hw),
+            },
         }
 
         false

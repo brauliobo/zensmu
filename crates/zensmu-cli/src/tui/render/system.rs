@@ -550,7 +550,7 @@ fn draw_recovery_actions_card(frame: &mut Frame, area: Rect, app: &App) {
         )
     } else {
         Span::styled(
-            "Read-only preview mode — relaunch with `sudo zensmu top` to apply.",
+            "Read-only preview mode — press 'S' to elevate with sudo.",
             Style::default().fg(palette::YELLOW),
         )
     };

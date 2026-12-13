@@ -28,9 +28,26 @@ fn parses_telemetry_top_profile_rollback_reset_completions() {
     }
 
     // Top
-    let top = Cli::try_parse_from(["zensmu", "top", "--interval", "200ms"]).unwrap();
+    let top = Cli::try_parse_from([
+        "zensmu",
+        "top",
+        "--interval",
+        "200ms",
+        "--auto-driver",
+        "--tab",
+        "cpu",
+    ])
+    .unwrap();
     match top.command {
-        Command::Top { interval } => assert_eq!(interval, "200ms"),
+        Command::Top {
+            interval,
+            auto_driver,
+            tab,
+        } => {
+            assert_eq!(interval, "200ms");
+            assert!(auto_driver);
+            assert_eq!(tab.as_deref(), Some("cpu"));
+        }
         other => panic!("unexpected command: {other:?}"),
     }
 

@@ -64,6 +64,8 @@ pub struct AodSummary {
     pub vddp_mv: Option<u32>,
     pub rtt_nom_wr: Option<u32>,
     pub rtt_nom_rd: Option<u32>,
+    #[serde(default)]
+    pub rtt_nom: Option<u32>,
     pub rtt_wr: Option<u32>,
     pub rtt_park: Option<u32>,
     pub rtt_park_dqs: Option<u32>,
@@ -71,6 +73,12 @@ pub struct AodSummary {
     pub proc_data_drv: Option<u32>,
     pub dram_data_drv: Option<u32>,
     pub cad_addr_cmd_drv: Option<u32>,
+    #[serde(default)]
+    pub cad_clk_drv: Option<u32>,
+    #[serde(default)]
+    pub cad_cs_odt_drv: Option<u32>,
+    #[serde(default)]
+    pub cad_cke_drv: Option<u32>,
 }
 
 /// Read AOD descriptor table, parameter values, and valid bounds/options.
@@ -176,15 +184,28 @@ pub fn summarize_aod(params: &[AodParameter]) -> AodSummary {
         mem_vpp_mv: get(&["Set VPP", "MemVpp"]),
         apu_vddio_mv: get(&["Set APU VDDIO", "ApuVddio"]),
         vddp_mv: get(&["Set VDDP", "CldoVddp"]),
-        rtt_nom_wr: get(&["Set RttNomWr"]),
-        rtt_nom_rd: get(&["Set RttNomRd"]),
-        rtt_wr: get(&["Set RttWr"]),
-        rtt_park: get(&["Set RttPark"]),
-        rtt_park_dqs: get(&["Set RttParkDqs"]),
-        proc_odt: get(&["Set ProcODT PullUp P0", "Set ProcODT"]),
-        proc_data_drv: get(&["Set ProcDataDrvStren", "Set ProcDataDrvStren P0"]),
-        dram_data_drv: get(&["Set DramDataDrvStren"]),
-        cad_addr_cmd_drv: get(&["Set CadBusAddrCmdDrvStren"]),
+        rtt_nom_wr: get(&["Set RttNomWr", "RttNomWr"]),
+        rtt_nom_rd: get(&["Set RttNomRd", "RttNomRd"]),
+        rtt_nom: get(&["Set RttNom", "RttNom"]),
+        rtt_wr: get(&["Set RttWr", "RttWr"]),
+        rtt_park: get(&["Set RttPark", "RttPark"]),
+        rtt_park_dqs: get(&["Set RttParkDqs", "RttParkDqs"]),
+        proc_odt: get(&[
+            "Set ProcODT PullUp P0",
+            "Set ProcODT",
+            "ProcODT",
+            "Set ProcOdt",
+        ]),
+        proc_data_drv: get(&[
+            "Set ProcDataDrvStren",
+            "Set ProcDataDrvStren P0",
+            "ProcDataDrvStren",
+        ]),
+        dram_data_drv: get(&["Set DramDataDrvStren", "DramDataDrvStren"]),
+        cad_addr_cmd_drv: get(&["Set CadBusAddrCmdDrvStren", "CadBusAddrCmdDrvStren"]),
+        cad_clk_drv: get(&["Set CadBusClkDrvStren", "CadBusClkDrvStren"]),
+        cad_cs_odt_drv: get(&["Set CadBusCsOdtDrvStren", "CadBusCsOdtDrvStren"]),
+        cad_cke_drv: get(&["Set CadBusCkeDrvStren", "CadBusCkeDrvStren"]),
     }
 }
 

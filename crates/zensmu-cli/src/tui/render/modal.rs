@@ -219,7 +219,7 @@ pub(super) fn draw_confirm_modal(frame: &mut Frame, root: Rect, app: &App, modal
 fn confirm_safety_note(app: &App, modal: &ConfirmModal) -> (&'static str, Style) {
     if !app.can_write() {
         (
-            "Cannot apply without root — relaunch with: sudo zensmu top",
+            "Cannot apply without root — close modal and press 'S' to elevate with sudo",
             Style::default()
                 .fg(palette::YELLOW)
                 .add_modifier(Modifier::BOLD),
@@ -492,6 +492,9 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
             "c / d / n / v",
             "Test: cycle workload/threads, duration, passes/cool, preset",
         ),
+        help_entry("[ / ] / x", "Monitor: Left/Right chart metric · Reset session max peaks"),
+        help_entry("c / v / b", "Memory: Cycle channel (ZenTimings/All) · Extra view · BIOS AOD"),
+        help_entry("↑/↓ / o / a", "Test (Core-Cycler): Select core · Toggle core · Select all"),
         help_entry("k / e", "Test: keep deepest CO · Export sweep Markdown"),
         help_entry(
             "P / E / s / C",
@@ -513,7 +516,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
             Style::default().fg(palette::MUTED),
         )),
         Line::from(Span::styled(
-            "  Run `sudo zensmu top` to write. Every write previews opcodes & verifies readback.",
+            "  Press 'S' to elevate via sudo (or launch with --auto-driver). Every write previews opcodes.",
             Style::default().fg(palette::MUTED),
         )),
     ];

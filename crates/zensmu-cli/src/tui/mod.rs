@@ -42,30 +42,75 @@ pub(super) const UNPRIV_MAILBOX_NOTE: &str =
 // ---------------------------------------------------------------------------
 
 /// Launch the interactive `btop`/`htop`-inspired `zensmu top` live TUI.
+/// Launch options passed from `zensmu top` CLI flags into the TUI runtime.
+pub struct TuiLaunchOptions {
+    pub interval_ms: u64,
+    pub initial_tab: Option<String>,
+    pub auto_driver: bool,
+    pub sysfs_path: Option<std::path::PathBuf>,
+}
+
+/// Run the interactive `zensmu top` terminal dashboard.
+///
+/// Returns `Ok(true)` if the user triggered seamless `sudo` privilege elevation
+/// (`'E'` key while unprivileged) and the elevated child process ran to completion.
 pub fn run_tui(
     runtime_transport: std::sync::Arc<dyn zensmu_core::transport::SmuTransport>,
     hw: &zensmu_core::hw::identity::HardwareContext,
-    interval_ms: u64,
+    opts: TuiLaunchOptions,
     snapshot_store: zensmu_core::safety::snapshot::SnapshotStore,
     persist_paths: zensmu_core::safety::persist::PersistPaths,
-) -> zensmu_core::Result<()> {
-    let mut guard = TerminalGuard::new()?;
+) -> zensmu_core::Result<bool> {
     let mut app = App::with_runtime(
-        interval_ms,
+        opts.interval_ms,
         runtime_transport.clone(),
         snapshot_store,
         persist_paths,
     );
+    if let Some(tab) = opts
+        .initial_tab
+        .as_deref()
+        .and_then(types::ViewTab::from_cli_name)
+    {
+        app.active_tab = tab;
+    }
     let transport = runtime_transport.as_ref();
 
-    // Initial unprivileged PM table read + best-effort mailbox, memory & persistence readback.
-    app.poll_telemetry(transport, hw);
-    app.refresh_mailbox(transport, hw);
-    app.refresh_memory(transport, hw);
-    app.refresh_persist_status(hw);
+    let terminal_result = {
+        let mut guard = TerminalGuard::new()?;
+        // Initial unprivileged PM table read + best-effort mailbox, memory & persistence readback.
+        app.poll_telemetry(transport, hw);
+        app.refresh_mailbox(transport, hw);
+        app.refresh_memory(transport, hw);
+        app.refresh_persist_status(hw);
+        run_event_loop(&mut guard, &mut app, transport, hw)
+    };
+    finish_tui(&mut app, terminal_result)?;
 
-    let terminal_result = run_event_loop(&mut guard, &mut app, transport, hw);
-    finish_tui(&mut app, terminal_result)
+    if app.request_elevate {
+        let exe = std::env::current_exe().map_err(|e| {
+            zensmu_core::Error::InvalidInput(format!("failed to locate zensmu binary: {e}"))
+        })?;
+        let mut cmd = std::process::Command::new("sudo");
+        cmd.arg("--").arg(exe);
+        if let Some(ref sysfs_path) = opts.sysfs_path {
+            cmd.arg("--sysfs-path").arg(sysfs_path);
+        }
+        cmd.arg("top")
+            .arg("--interval")
+            .arg(format!("{}ms", app.interval_ms))
+            .arg("--tab")
+            .arg(app.active_tab.as_cli_name());
+        if opts.auto_driver {
+            cmd.arg("--auto-driver");
+        }
+        let _ = cmd.status().map_err(|e| {
+            zensmu_core::Error::InvalidInput(format!("failed to launch sudo elevation: {e}"))
+        })?;
+        return Ok(true);
+    }
+
+    Ok(false)
 }
 
 fn run_event_loop(

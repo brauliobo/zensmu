@@ -4,6 +4,7 @@
 use super::app::App;
 use super::types::{ConfirmAction, ConfirmModal, FlashKind};
 use crossterm::event::KeyCode;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +75,8 @@ pub(super) struct TuiBenchState {
     pub(super) core_duration_secs: u64,
     pub(super) passes: u32,
     pub(super) stop_on_error: bool,
+    pub(super) excluded_cores: BTreeSet<u32>,
+    pub(super) core_cursor: u32,
     // Memory Stress settings
     pub(super) memtest_duration_secs: u64,
     pub(super) memtest_threads: Option<usize>,
@@ -107,6 +110,8 @@ impl Default for TuiBenchState {
             core_duration_secs: 15,
             passes: 1,
             stop_on_error: true,
+            excluded_cores: BTreeSet::new(),
+            core_cursor: 0,
             memtest_duration_secs: 30,
             memtest_threads: None,
             sweep_preset_idx: 0,
@@ -194,6 +199,14 @@ impl TuiBenchState {
             return Err(zensmu_core::Error::InvalidInput(error.clone()));
         }
         Ok(())
+    }
+
+    /// Return the ordered list of physical cores currently selected for Core-Cycler.
+    pub(super) fn selected_cores(&self, hw: &HardwareContext) -> Vec<u32> {
+        let total = hw.topology.physical_cores.max(1) as u32;
+        (0..total)
+            .filter(|c| !self.excluded_cores.contains(c))
+            .collect()
     }
 
     /// Return `(preset_name, co_steps)` for the currently selected sweep preset.
@@ -344,6 +357,41 @@ impl App {
                     self.set_flash(format!("Sweep preset: {name} [{list}]"));
                 }
             },
+            KeyCode::Up | KeyCode::Char('k') if self.bench.mode == TuiTestMode::CoreCycler => {
+                let total = hw.topology.physical_cores.max(1) as u32;
+                self.bench.core_cursor = if self.bench.core_cursor == 0 {
+                    total - 1
+                } else {
+                    self.bench.core_cursor - 1
+                };
+            }
+            KeyCode::Down | KeyCode::Char('j') if self.bench.mode == TuiTestMode::CoreCycler => {
+                let total = hw.topology.physical_cores.max(1) as u32;
+                self.bench.core_cursor = (self.bench.core_cursor + 1) % total;
+            }
+            KeyCode::Char('o') if self.bench.mode == TuiTestMode::CoreCycler => {
+                let total = hw.topology.physical_cores.max(1) as u32;
+                let core = self.bench.core_cursor.min(total - 1);
+                if self.bench.excluded_cores.contains(&core) {
+                    self.bench.excluded_cores.remove(&core);
+                    self.set_flash(format!("Core {core} enabled for Core-Cycler"));
+                } else if self.bench.selected_cores(hw).len() <= 1 {
+                    self.set_flash_kind(
+                        "At least one core must remain selected for Core-Cycler",
+                        FlashKind::Warn,
+                    );
+                } else {
+                    self.bench.excluded_cores.insert(core);
+                    self.set_flash(format!("Core {core} excluded from Core-Cycler"));
+                }
+            }
+            KeyCode::Char('a') if self.bench.mode == TuiTestMode::CoreCycler => {
+                self.bench.excluded_cores.clear();
+                self.set_flash(format!(
+                    "All {} physical cores selected for Core-Cycler",
+                    hw.topology.physical_cores
+                ));
+            }
             KeyCode::Char('k') if self.bench.mode == TuiTestMode::UndervoltSweep => {
                 self.bench.keep_last_passed = !self.bench.keep_last_passed;
                 self.set_flash(if self.bench.keep_last_passed {
@@ -390,8 +438,13 @@ impl App {
         if self.bench.running {
             return;
         }
+        let selected = self.bench.selected_cores(hw);
         let cfg = BenchConfig {
-            cores: Vec::new(),
+            cores: if selected.len() == hw.topology.physical_cores {
+                Vec::new()
+            } else {
+                selected
+            },
             duration_per_core_secs: self.bench.core_duration_secs,
             passes: self.bench.passes,
             workload: self.bench.workload,

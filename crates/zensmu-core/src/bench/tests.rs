@@ -1,6 +1,29 @@
 use super::mce::read_mce_sysfs_counters;
 use super::workload::{run_workload_batch, CACHE_BUFFER_WORDS};
 use super::*;
+
+#[test]
+fn decode_mce_lines_explains_umc_cpu0_polling_and_core_ex_errors() {
+    let lines = vec![
+        "mce: [Hardware Error]: CPU 0: Machine Check: 0 Bank 15: 9c20400000000118".to_string(),
+        "mce: [Hardware Error]: TSC 0 ADDR 12345600 IPID 0000009600150f00".to_string(),
+        "mce: [Hardware Error]: CPU 4: Machine Check: 0 Bank 5: bea0000000000108".to_string(),
+    ];
+    let decoded = decode_mce_lines(&lines);
+    assert_eq!(decoded.len(), 2);
+
+    assert_eq!(decoded[0].bank, Some(15));
+    assert_eq!(decoded[0].reporting_cpu, Some(0));
+    assert!(decoded[0].subsystem.contains("UMC"));
+    assert!(decoded[0].cpu0_polling_note);
+    assert!(decoded[0].summary_line().contains("polling CPU"));
+
+    assert_eq!(decoded[1].bank, Some(5));
+    assert_eq!(decoded[1].reporting_cpu, Some(4));
+    assert!(decoded[1].subsystem.contains("EX"));
+    assert!(!decoded[1].cpu0_polling_note);
+    assert!(decoded[1].severity.contains("Uncorrected"));
+}
 use crate::hw::profiles::capabilities_for;
 use crate::hw::topology::CpuTopology;
 use crate::transport::mock::MockTransport;

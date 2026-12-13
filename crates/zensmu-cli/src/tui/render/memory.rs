@@ -174,16 +174,28 @@ fn draw_umc_timings_left(
     }
 
     let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
+    let single_ch = app.mem_channel_idx.map(|i| &chs[i.min(chs.len() - 1)]);
+    let ch_tag = match single_ch {
+        Some(ch) if chs.len() > 1 => format!("Ch{} · c:ch", ch.channel),
+        Some(ch) => format!("Ch{}", ch.channel),
+        None => format!("All {} ch · c:ch", chs.len()),
+    };
     let view_tag = if app.mem_view_extra {
         "PHY / PDA / CS / PStates"
+    } else if single_ch.is_some() {
+        "ZenTimings & ODT"
     } else {
         "Primary & Turns"
     };
-    let title = format!(
-        " Memory Timings (UMC · {} ch · {view_tag} · v:view) ",
-        chs.len()
-    );
+    let title = format!(" Memory Timings (UMC · {ch_tag} · {view_tag} · v:view) ");
     let block = styled_block(title, palette::GREEN);
+
+    if let (Some(ch), false) = (single_ch, app.mem_view_extra) {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        draw_single_channel_zentimings(frame, inner, ch, &snap.aod_summary, jedec_stock);
+        return;
+    }
 
     let make_row =
         |label: &'static str, vals: Vec<String>, stock: Option<String>| -> Row<'static> {
@@ -896,4 +908,165 @@ fn draw_dimm_spd_card(
             .wrap(Wrap { trim: false }),
         area,
     );
+}
+
+fn fmt_opt_u32_dash(v: Option<u32>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_else(|| "—".into())
+}
+
+fn draw_single_channel_zentimings(
+    frame: &mut Frame,
+    area: Rect,
+    ch: &zensmu_core::ops::memory::UmcChannelTimings,
+    aod: &zensmu_core::ops::memory::AodSummary,
+    jedec: Option<&zensmu_core::ops::memory::SpdTimingProfile>,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let left_items: Vec<(&str, String)> = vec![
+        (
+            "tCL / tCWL",
+            match jedec {
+                Some(p) => format!("{}/{} (J:{})", ch.tcl, ch.tcwl, p.tcl),
+                None => format!("{}/{}", ch.tcl, ch.tcwl),
+            },
+        ),
+        ("tRCDRD / WR", format!("{}/{}", ch.trcd_rd, ch.trcd_wr)),
+        ("tRP / tRAS", format!("{}/{}", ch.trp, ch.tras)),
+        ("tRC", ch.trc.to_string()),
+        ("tRRDS / tRRDL", format!("{}/{}", ch.trrds, ch.trrdl)),
+        ("tFAW", ch.tfaw.to_string()),
+        ("tWTRS / tWTRL", format!("{}/{}", ch.twtrs, ch.twtrl)),
+        ("tWR / tRTP", format!("{}/{}", ch.twr, ch.trtp)),
+        ("tCKE", ch.tcke.to_string()),
+        (
+            "tREFI",
+            match ch.trefi_ns {
+                Some(ns) => format!("{} ({ns}ns)", ch.trefi),
+                None => ch.trefi.to_string(),
+            },
+        ),
+        (
+            "tRFC1/2/sb",
+            format!(
+                "{}/{}/{}",
+                ch.trfc1,
+                fmt_opt_u32_dash(ch.trfc2),
+                fmt_opt_u32_dash(ch.trfcsb_or_4)
+            ),
+        ),
+    ];
+
+    let mut right_items: Vec<(&str, String)> = vec![
+        ("tRDRD SCL/SC", format!("{}/{}", ch.trdrdscl, ch.trdrdsc)),
+        ("tRDRD SD/DD", format!("{}/{}", ch.trdrdsd, ch.trdrddd)),
+        ("tWRWR SCL/SC", format!("{}/{}", ch.twrwrscl, ch.twrwrsc)),
+        ("tWRWR SD/DD", format!("{}/{}", ch.twrwrsd, ch.twrwrdd)),
+        ("tWRRD / tRDWR", format!("{}/{}", ch.twrrd, ch.trdwr)),
+        ("ProcODT", fmt_opt_u32_dash(aod.proc_odt)),
+    ];
+
+    if aod.rtt_nom_wr.is_some() || aod.rtt_nom_rd.is_some() {
+        right_items.push((
+            "RttNom Wr/Rd",
+            format!(
+                "{}/{}",
+                fmt_opt_u32_dash(aod.rtt_nom_wr),
+                fmt_opt_u32_dash(aod.rtt_nom_rd)
+            ),
+        ));
+    } else {
+        right_items.push(("RttNom", fmt_opt_u32_dash(aod.rtt_nom)));
+    }
+    right_items.push((
+        "RttWr / Park",
+        format!(
+            "{}/{}",
+            fmt_opt_u32_dash(aod.rtt_wr),
+            fmt_opt_u32_dash(aod.rtt_park)
+        ),
+    ));
+    if aod.rtt_park_dqs.is_some() {
+        right_items.push(("RttParkDqs", fmt_opt_u32_dash(aod.rtt_park_dqs)));
+    }
+    if aod.proc_data_drv.is_some() || aod.dram_data_drv.is_some() {
+        right_items.push((
+            "DataDrv P/D",
+            format!(
+                "{}/{}",
+                fmt_opt_u32_dash(aod.proc_data_drv),
+                fmt_opt_u32_dash(aod.dram_data_drv)
+            ),
+        ));
+    }
+    right_items.push((
+        "CAD Clk/Cmd",
+        format!(
+            "{}/{}",
+            fmt_opt_u32_dash(aod.cad_clk_drv),
+            fmt_opt_u32_dash(aod.cad_addr_cmd_drv)
+        ),
+    ));
+    if aod.cad_cs_odt_drv.is_some() || aod.cad_cke_drv.is_some() {
+        right_items.push((
+            "CAD Cs/Cke",
+            format!(
+                "{}/{}",
+                fmt_opt_u32_dash(aod.cad_cs_odt_drv),
+                fmt_opt_u32_dash(aod.cad_cke_drv)
+            ),
+        ));
+    }
+
+    let row_count = left_items.len().max(right_items.len());
+    let two_col = area.width >= 44;
+
+    if two_col {
+        let mut rows = Vec::with_capacity(row_count);
+        for i in 0..row_count {
+            let (l_k, l_v) = left_items
+                .get(i)
+                .map(|(k, v)| (*k, v.as_str()))
+                .unwrap_or(("", ""));
+            let (r_k, r_v) = right_items
+                .get(i)
+                .map(|(k, v)| (*k, v.as_str()))
+                .unwrap_or(("", ""));
+            rows.push(Row::new(vec![
+                Cell::from(l_k).style(Style::default().fg(palette::MUTED)),
+                Cell::from(l_v).style(Style::default().fg(palette::FG)),
+                Cell::from(r_k).style(Style::default().fg(palette::MUTED)),
+                Cell::from(r_v).style(Style::default().fg(
+                    if r_k.starts_with("Proc")
+                        || r_k.starts_with("Rtt")
+                        || r_k.starts_with("CAD")
+                        || r_k.starts_with("DataDrv")
+                    {
+                        palette::TEAL
+                    } else {
+                        palette::FG
+                    },
+                )),
+            ]));
+        }
+        let widths = [
+            Constraint::Length(14),
+            Constraint::Min(9),
+            Constraint::Length(13),
+            Constraint::Min(8),
+        ];
+        frame.render_widget(Table::new(rows, widths).column_spacing(1), area);
+    } else {
+        let mut rows = Vec::with_capacity(left_items.len() + right_items.len());
+        for (k, v) in left_items.into_iter().chain(right_items) {
+            rows.push(Row::new(vec![
+                Cell::from(k).style(Style::default().fg(palette::MUTED)),
+                Cell::from(v).style(Style::default().fg(palette::FG)),
+            ]));
+        }
+        let widths = [Constraint::Length(14), Constraint::Min(10)];
+        frame.render_widget(Table::new(rows, widths).column_spacing(1), area);
+    }
 }

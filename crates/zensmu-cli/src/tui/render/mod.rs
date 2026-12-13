@@ -415,7 +415,7 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             push_cap(None, "n/Esc", "Cancel");
         } else {
             push_cap(None, "n/Esc", "Close Preview");
-            push_cap(None, "sudo", "Relaunch to Apply");
+            push_cap(None, "S", "Elevate (sudo)");
         }
         push_cap(None, "↑↓", "Scroll");
     } else if app.active_tab == ViewTab::Cpu {

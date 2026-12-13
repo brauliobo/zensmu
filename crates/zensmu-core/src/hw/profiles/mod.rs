@@ -304,6 +304,13 @@ pub fn dragon_range_capabilities() -> CpuCapabilities {
 /// Fire Range share the Granite Ridge SMU command table (community reports welcome).
 fn zen5_desktop(codename: Codename) -> CpuCapabilities {
     let mut caps = zen4_desktop(codename);
+    // Zen 5 (Ryzen 9000 / Granite Ridge) supports extended CO margins down to -60
+    // (keep soft_min = -35 so anything deeper requires explicit extreme confirmation).
+    caps.co_bounds = Some(CoBounds {
+        min: -60,
+        max: 50,
+        soft_min: -35,
+    });
     // Zen 5 adds 15-point Curve Shaper on RSMU (AGESA/SMU dependent; 0xFE skipped cleanly)
     caps.get_curve_shaper = Some(OpcodeSpec::rsmu(0x84));
     caps.set_curve_shaper = Some(OpcodeSpec::rsmu(0xA6));

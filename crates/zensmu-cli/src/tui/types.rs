@@ -43,6 +43,63 @@ impl ViewTab {
             Self::System => Self::Test,
         }
     }
+
+    pub(super) fn from_cli_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "monitor" | "overview" | "1" => Some(Self::Monitor),
+            "cpu" | "tune" | "2" => Some(Self::Cpu),
+            "memory" | "mem" | "3" => Some(Self::Memory),
+            "test" | "sweep" | "bench" | "4" => Some(Self::Test),
+            "system" | "persist" | "5" => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub(super) fn as_cli_name(self) -> &'static str {
+        match self {
+            Self::Monitor => "monitor",
+            Self::Cpu => "cpu",
+            Self::Memory => "memory",
+            Self::Test => "test",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MonitorChartMetric {
+    Ppt,
+    Tdc,
+    Edc,
+    Tctl,
+}
+
+impl MonitorChartMetric {
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::Ppt => Self::Tdc,
+            Self::Tdc => Self::Edc,
+            Self::Edc => Self::Tctl,
+            Self::Tctl => Self::Ppt,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Ppt => "PPT Power",
+            Self::Tdc => "TDC Current",
+            Self::Edc => "EDC Current",
+            Self::Tctl => "Tctl Temp",
+        }
+    }
+
+    pub(super) fn unit(self) -> &'static str {
+        match self {
+            Self::Ppt => "W",
+            Self::Tdc | Self::Edc => "A",
+            Self::Tctl => "°C",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

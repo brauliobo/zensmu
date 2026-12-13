@@ -69,15 +69,18 @@ fn detects_arg_echo_anomaly_when_smn_unavailable() {
 fn bounds_and_extreme_value_enforcement() {
     let (transport, hw) = mock_9700x_ctx();
 
-    // Out of hard bounds (-50..=50)
+    // Out of hard bounds (-60..=50 on Zen 5 Granite Ridge)
     assert!(matches!(
-        set_co_all(&transport, &hw, -51, true, false),
+        set_co_all(&transport, &hw, -61, true, false),
         Err(Error::OutOfBounds { .. })
     ));
     assert!(matches!(
         set_co_all(&transport, &hw, 51, true, false),
         Err(Error::OutOfBounds { .. })
     ));
+    // Extended Ryzen 9000 undervolt (-55, -60) allowed with allow_extreme
+    assert!(set_co_all(&transport, &hw, -55, true, true).is_ok());
+    assert!(set_co_all(&transport, &hw, -60, true, true).is_ok());
 
     // Below soft_min (-35) blocked without allow_extreme
     assert!(matches!(

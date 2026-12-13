@@ -246,7 +246,7 @@ fn build_controls_lines(
         ))
     } else if app.bench.mode == TuiTestMode::UndervoltSweep && !app.can_write() {
         Line::from(Span::styled(
-            "Relaunch with `sudo zensmu top` for Undervolt Sweep (Core-Cycler & Memory Stress work unprivileged).",
+            "Press 'S' to elevate with sudo for Undervolt Sweep (Core-Cycler & Memory Stress work unprivileged).",
             Style::default().fg(palette::YELLOW),
         ))
     } else if compact_mode {
@@ -261,10 +261,45 @@ fn build_controls_lines(
         ))
     };
 
-    (
-        vec![mode_line, config_line, hint_line],
-        [r_core, r_mem, r_sweep],
-    )
+    let mut lines = vec![mode_line, config_line];
+    if app.bench.mode == TuiTestMode::CoreCycler {
+        let total = hw.topology.physical_cores.max(1) as u32;
+        let cursor = app.bench.core_cursor.min(total - 1);
+        let mut core_spans = vec![Span::styled(
+            "Cores [↑/↓ o:toggle a:all]: ",
+            Style::default().fg(palette::MUTED),
+        )];
+        for core in 0..total {
+            let enabled = !app.bench.excluded_cores.contains(&core);
+            let focused = core == cursor;
+            let label = if enabled {
+                format!("[✓{core}]")
+            } else {
+                format!("[ {core}]")
+            };
+            let style = if focused {
+                Style::default()
+                    .fg(if enabled {
+                        palette::CYAN
+                    } else {
+                        palette::YELLOW
+                    })
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else if enabled {
+                Style::default().fg(palette::GREEN)
+            } else {
+                Style::default().fg(palette::DIM)
+            };
+            core_spans.push(Span::styled(label, style));
+            if core + 1 < total {
+                core_spans.push(Span::raw(" "));
+            }
+        }
+        lines.push(Line::from(core_spans));
+    }
+    lines.push(hint_line);
+
+    (lines, [r_core, r_mem, r_sweep])
 }
 
 fn draw_controls_panel(
@@ -723,6 +758,15 @@ fn draw_memory_test_results(frame: &mut Frame, area: Rect, app: &App) {
             format!("Error: {err}"),
             Style::default()
                 .fg(palette::RED)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+    let decoded = zensmu_core::bench::decode_mce_lines(&report.new_mce_lines);
+    for d in decoded.iter().take(3) {
+        lines.push(Line::from(Span::styled(
+            format!("Decoded MCE: {}", d.summary_line()),
+            Style::default()
+                .fg(palette::YELLOW)
                 .add_modifier(Modifier::BOLD),
         )));
     }

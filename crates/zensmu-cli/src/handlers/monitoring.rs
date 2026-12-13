@@ -133,20 +133,83 @@ pub(super) fn cmd_telemetry(
     }
 }
 
+struct AutoDriverGuard {
+    loaded_by_us: bool,
+}
+
+impl AutoDriverGuard {
+    fn acquire(auto_driver: bool, sysfs_path: &Path) -> Result<Self> {
+        if !auto_driver || sysfs_path.exists() {
+            return Ok(Self {
+                loaded_by_us: false,
+            });
+        }
+        let status = run_modprobe(&["ryzen_smu"])?;
+        if !status.success() {
+            return Err(zensmu_core::Error::InvalidInput(
+                "failed to auto-load `ryzen_smu` via modprobe".into(),
+            ));
+        }
+        Ok(Self { loaded_by_us: true })
+    }
+
+    fn disarm(&mut self) {
+        self.loaded_by_us = false;
+    }
+}
+
+impl Drop for AutoDriverGuard {
+    fn drop(&mut self) {
+        if self.loaded_by_us {
+            let _ = run_modprobe(&["-r", "ryzen_smu"]);
+        }
+    }
+}
+
+fn run_modprobe(args: &[&str]) -> Result<std::process::ExitStatus> {
+    let mut cmd = if crate::doctor::is_effective_root() {
+        let mut c = std::process::Command::new("modprobe");
+        c.args(args);
+        c
+    } else {
+        let mut c = std::process::Command::new("sudo");
+        c.arg("modprobe").args(args);
+        c
+    };
+    cmd.status()
+        .map_err(|e| zensmu_core::Error::InvalidInput(format!("failed to execute modprobe: {e}")))
+}
+
 pub(super) fn cmd_top(
     cli: &Cli,
     transport: &zensmu_core::transport::sysfs::SysfsTransport,
     interval: &str,
+    auto_driver: bool,
+    tab: Option<&str>,
 ) -> Result<CliOutcome> {
     let interval_ms = bounds::parse_duration_ms(interval)?;
+    let effective_sysfs = cli
+        .sysfs_path
+        .as_deref()
+        .unwrap_or_else(|| Path::new(zensmu_core::transport::sysfs::DEFAULT_SYSFS_PATH));
+    let mut driver_guard = AutoDriverGuard::acquire(auto_driver, effective_sysfs)?;
     let hw = probe_hw(cli, transport)?;
-    tui::run_tui(
+    let elevated = tui::run_tui(
         std::sync::Arc::new(transport.clone()),
         &hw,
-        interval_ms,
+        tui::TuiLaunchOptions {
+            interval_ms,
+            initial_tab: tab.map(str::to_string),
+            auto_driver,
+            sysfs_path: cli.sysfs_path.clone(),
+        },
         zensmu_core::safety::snapshot::SnapshotStore::new(super::state_dir(cli)),
         super::persist_paths(cli),
     )?;
+    if elevated {
+        // Elevated child took ownership of --auto-driver if enabled.
+        driver_guard.disarm();
+    }
     Ok(CliOutcome::Success)
 }
 

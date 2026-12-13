@@ -4,7 +4,8 @@ use super::bench::TuiBenchState;
 use super::format::clamp_interval_ms;
 use super::history::TelemetryHistory;
 use super::types::{
-    ConfirmModal, FlashKind, MailboxState, TuneParam, TuneValue, UiHitboxes, ViewTab,
+    ConfirmModal, FlashKind, MailboxState, MonitorChartMetric, TuneParam, TuneValue, UiHitboxes,
+    ViewTab,
 };
 use super::{HISTORY_CAPACITY, UNPRIV_MAILBOX_NOTE};
 use std::cell::RefCell;
@@ -41,11 +42,14 @@ pub(super) struct App {
     pub(super) interval_ms: u64,
     pub(super) sample_count: u64,
     pub(super) is_root: bool,
+    pub(super) request_elevate: bool,
     #[cfg(test)]
     pub(super) test_allow_writes: bool,
     pub(super) telemetry: Option<TelemetrySnapshot>,
     pub(super) telemetry_error: Option<String>,
     pub(super) history: TelemetryHistory,
+    pub(super) monitor_chart_left: MonitorChartMetric,
+    pub(super) monitor_chart_right: MonitorChartMetric,
     pub(super) co_state: MailboxState<CoSnapshot>,
     pub(super) shaper_state: MailboxState<CurveShaperState>,
     pub(super) pbo_state: MailboxState<PboStatus>,
@@ -82,6 +86,8 @@ pub(super) struct App {
     // Tab 3: Memory Timings, SPD & Sectioned Editor + shared section collapse state
     pub(super) memory: Option<MemorySnapshot>,
     pub(super) mem_view_extra: bool,
+    /// Active single-channel index (`Some(0)` = ZenTimings-style single channel) or `None` for all-channels comparison.
+    pub(super) mem_channel_idx: Option<usize>,
     pub(super) collapsed_sections: BTreeSet<String>,
     pub(super) mem_cursor_active: bool,
     pub(super) mem_selected: usize,
@@ -144,11 +150,14 @@ impl App {
             interval_ms: clamped,
             sample_count: 0,
             is_root,
+            request_elevate: false,
             #[cfg(test)]
             test_allow_writes: false,
             telemetry: None,
             telemetry_error: None,
             history: TelemetryHistory::new(HISTORY_CAPACITY),
+            monitor_chart_left: MonitorChartMetric::Ppt,
+            monitor_chart_right: MonitorChartMetric::Tctl,
             co_state: MailboxState::Unsupported,
             shaper_state: MailboxState::Unsupported,
             pbo_state: MailboxState::Unsupported,
@@ -184,6 +193,7 @@ impl App {
             bench: TuiBenchState::default(),
             memory: None,
             mem_view_extra: false,
+            mem_channel_idx: Some(0),
             collapsed_sections: ["mem:aod".to_string()].into_iter().collect(),
             mem_cursor_active: false,
             mem_selected: 0,

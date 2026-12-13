@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 
-pub use mce::{diff_mce_lines, extract_mce_lines, read_mce_counters, MceCounters};
+pub use mce::{
+    decode_mce_lines, diff_mce_lines, extract_mce_lines, read_mce_counters, DecodedMce, MceCounters,
+};
 pub use memtest::{run_memory_stress, MemoryTestConfig, MemoryTestProgress, MemoryTestReport};
 pub use runner::{run_core_cycler, run_core_cycler_with_partial_report, BenchWorkerFailure};
 

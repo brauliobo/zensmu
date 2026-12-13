@@ -91,7 +91,7 @@ impl HistoryBuffer {
     }
 }
 
-/// Rolling histories for all tracked PM table telemetry metrics.
+/// Rolling histories and persistent session peaks for tracked PM table telemetry metrics.
 #[derive(Debug, Clone)]
 pub(super) struct TelemetryHistory {
     pub(super) ppt_w: HistoryBuffer,
@@ -102,6 +102,16 @@ pub(super) struct TelemetryHistory {
     pub(super) uclk_mhz: HistoryBuffer,
     pub(super) mclk_mhz: HistoryBuffer,
     pub(super) vddcr_soc_v: HistoryBuffer,
+    pub(super) peak_ppt_w: Option<f32>,
+    pub(super) peak_tdc_a: Option<f32>,
+    pub(super) peak_edc_a: Option<f32>,
+    pub(super) peak_tctl_c: Option<f32>,
+}
+
+fn update_peak(slot: &mut Option<f32>, val: Option<f32>) {
+    if let Some(v) = val.filter(|v| v.is_finite()) {
+        *slot = Some(slot.map_or(v, |cur| cur.max(v)));
+    }
 }
 
 impl TelemetryHistory {
@@ -115,7 +125,18 @@ impl TelemetryHistory {
             uclk_mhz: HistoryBuffer::new(capacity),
             mclk_mhz: HistoryBuffer::new(capacity),
             vddcr_soc_v: HistoryBuffer::new(capacity),
+            peak_ppt_w: None,
+            peak_tdc_a: None,
+            peak_edc_a: None,
+            peak_tctl_c: None,
         }
+    }
+
+    pub(super) fn reset_peaks(&mut self) {
+        self.peak_ppt_w = None;
+        self.peak_tdc_a = None;
+        self.peak_edc_a = None;
+        self.peak_tctl_c = None;
     }
 
     pub(super) fn record(&mut self, snap: &TelemetrySnapshot) {
@@ -131,6 +152,10 @@ impl TelemetryHistory {
         if let Some(v) = snap.edc_value_a {
             self.edc_a.push(f64::from(v));
         }
+        update_peak(&mut self.peak_ppt_w, snap.ppt_value_w);
+        update_peak(&mut self.peak_tdc_a, snap.tdc_value_a);
+        update_peak(&mut self.peak_edc_a, snap.edc_value_a);
+        update_peak(&mut self.peak_tctl_c, snap.tctl_value_c);
         if let Some(v) = snap.fclk_mhz {
             self.fclk_mhz.push(f64::from(v));
         }

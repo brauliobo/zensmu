@@ -7,7 +7,7 @@ use super::super::format::{
     styled_block, thermal_color,
 };
 use super::super::palette;
-use super::super::types::MailboxState;
+use super::super::types::{MailboxState, MonitorChartMetric};
 use super::draw_metric_sparkline;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -61,36 +61,47 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(rows[1]);
 
-    let ppt_cur = snap.and_then(|s| s.ppt_value_w);
-    let ppt_lim = snap.and_then(|s| s.ppt_limit_w);
-    let tctl_cur = snap.and_then(|s| s.tctl_value_c);
-    let tctl_lim = snap.and_then(|s| s.tctl_limit_c);
+    let render_monitor_chart =
+        |frame: &mut Frame, area: Rect, metric: MonitorChartMetric, key_hint: &str| {
+            let (cur, lim, hist, color) = match metric {
+                MonitorChartMetric::Ppt => {
+                    let c = snap.and_then(|s| s.ppt_value_w);
+                    let l = snap.and_then(|s| s.ppt_limit_w);
+                    (c, l, &app.history.ppt_w, ratio_color(gauge_ratio(c, l)))
+                }
+                MonitorChartMetric::Tdc => {
+                    let c = snap.and_then(|s| s.tdc_value_a);
+                    let l = snap.and_then(|s| s.tdc_limit_a);
+                    (c, l, &app.history.tdc_a, ratio_color(gauge_ratio(c, l)))
+                }
+                MonitorChartMetric::Edc => {
+                    let c = snap.and_then(|s| s.edc_value_a);
+                    let l = snap.and_then(|s| s.edc_limit_a);
+                    (c, l, &app.history.edc_a, ratio_color(gauge_ratio(c, l)))
+                }
+                MonitorChartMetric::Tctl => {
+                    let c = snap.and_then(|s| s.tctl_value_c);
+                    let l = snap.and_then(|s| s.tctl_limit_c);
+                    (c, l, &app.history.tctl_c, thermal_color(c, l))
+                }
+            };
+            let title = format!("{} [{key_hint}]", metric.label());
+            draw_metric_sparkline(
+                frame,
+                area,
+                &title,
+                metric.unit(),
+                1,
+                cur,
+                lim,
+                hist,
+                10.0,
+                color,
+            );
+        };
 
-    draw_metric_sparkline(
-        frame,
-        spark_cols[0],
-        "PPT Power",
-        "W",
-        1,
-        ppt_cur,
-        ppt_lim,
-        &app.history.ppt_w,
-        10.0,
-        ratio_color(gauge_ratio(ppt_cur, ppt_lim)),
-    );
-
-    draw_metric_sparkline(
-        frame,
-        spark_cols[1],
-        "Tctl Temp",
-        "°C",
-        1,
-        tctl_cur,
-        tctl_lim,
-        &app.history.tctl_c,
-        10.0,
-        thermal_color(tctl_cur, tctl_lim),
-    );
+    render_monitor_chart(frame, spark_cols[0], app.monitor_chart_left, "[");
+    render_monitor_chart(frame, spark_cols[1], app.monitor_chart_right, "]");
 
     if rows[2].width >= 106 {
         let bottom_cols = Layout::default()
@@ -234,6 +245,7 @@ pub(super) struct GaugeSpec<'a> {
     label: &'a str,
     value: Option<f32>,
     limit: Option<f32>,
+    peak: Option<f32>,
     unit: &'a str,
     is_thermal: bool,
 }
@@ -246,6 +258,7 @@ pub(super) fn render_gauge_line(frame: &mut Frame, area: Rect, label_w: u16, spe
         ratio_color(ratio)
     };
     let compact = area.width < 48;
+    let show_peak = !compact && area.width >= 64 && spec.peak.is_some_and(f32::is_finite);
     let readout = if compact {
         match (spec.value, spec.limit) {
             (Some(v), Some(l)) if v.is_finite() && l.is_finite() => {
@@ -255,10 +268,20 @@ pub(super) fn render_gauge_line(frame: &mut Frame, area: Rect, label_w: u16, spe
             (_, Some(l)) if l.is_finite() => format!("—/{l:4.0}{}", spec.unit),
             _ => format!("—/—{}", spec.unit),
         }
+    } else if show_peak {
+        let base = format_gauge_readout(spec.value, spec.limit, spec.unit);
+        let pk = spec.peak.unwrap_or(0.0);
+        format!("{base}  max {pk:5.1}{}", spec.unit)
     } else {
         format_gauge_readout(spec.value, spec.limit, spec.unit)
     };
-    let readout_w = if compact { 14 } else { 25 };
+    let readout_w = if compact {
+        14
+    } else if show_peak {
+        39
+    } else {
+        25
+    };
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -326,6 +349,7 @@ pub(super) fn push_optional_gauge<'a>(
             label,
             value,
             limit,
+            peak: None,
             unit,
             is_thermal,
         });
@@ -336,9 +360,9 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
     let snap = app.telemetry.as_ref();
     let is_apu_telem = has_apu_telemetry(snap);
     let title = if is_apu_telem {
-        " Power, Current & Thermal Limits (APU DPTC) "
+        " Power, Current & Thermal Limits (APU DPTC) [x: reset max] "
     } else {
-        " Power & Thermal Limits "
+        " Power & Thermal Limits [x: reset max] "
     };
     let block = styled_block(title, palette::CYAN);
     let inner = block.inner(area);
@@ -354,6 +378,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
                 label: "PPT ",
                 value: snap.and_then(|s| s.ppt_value_w),
                 limit: snap.and_then(|s| s.ppt_limit_w),
+                peak: app.history.peak_ppt_w,
                 unit: "W",
                 is_thermal: false,
             },
@@ -361,6 +386,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
                 label: "TDC ",
                 value: snap.and_then(|s| s.tdc_value_a),
                 limit: snap.and_then(|s| s.tdc_limit_a),
+                peak: app.history.peak_tdc_a,
                 unit: "A",
                 is_thermal: false,
             },
@@ -368,6 +394,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
                 label: "EDC ",
                 value: snap.and_then(|s| s.edc_value_a),
                 limit: snap.and_then(|s| s.edc_limit_a),
+                peak: app.history.peak_edc_a,
                 unit: "A",
                 is_thermal: false,
             },
@@ -375,6 +402,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
                 label: "Tctl",
                 value: snap.and_then(|s| s.tctl_value_c),
                 limit: snap.and_then(|s| s.tctl_limit_c),
+                peak: app.history.peak_tctl_c,
                 unit: "°C",
                 is_thermal: true,
             },
@@ -429,6 +457,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
         label: "Fast ",
         value: snap.and_then(|s| s.ppt_value_w),
         limit: snap.and_then(|s| s.ppt_limit_w),
+        peak: app.history.peak_ppt_w,
         unit: "W",
         is_thermal: false,
     });
@@ -469,6 +498,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
         label: "TDC  ",
         value: snap.and_then(|s| s.tdc_value_a),
         limit: snap.and_then(|s| s.tdc_limit_a),
+        peak: app.history.peak_tdc_a,
         unit: "A",
         is_thermal: false,
     }];
@@ -484,6 +514,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
         label: "EDC  ",
         value: snap.and_then(|s| s.edc_value_a),
         limit: snap.and_then(|s| s.edc_limit_a),
+        peak: app.history.peak_edc_a,
         unit: "A",
         is_thermal: false,
     });
@@ -499,6 +530,7 @@ pub(super) fn draw_power_thermal_gauges(frame: &mut Frame, area: Rect, app: &App
         label: "Tctl ",
         value: snap.and_then(|s| s.tctl_value_c),
         limit: snap.and_then(|s| s.tctl_limit_c),
+        peak: app.history.peak_tctl_c,
         unit: "°C",
         is_thermal: true,
     });
