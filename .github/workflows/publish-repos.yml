@@ -3,6 +3,9 @@ name: Publish APT & RPM Repositories
 on:
   release:
     types: [published]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -22,6 +25,7 @@ concurrency:
 jobs:
   build-and-deploy:
     name: Build & Deploy APT/RPM Repositories to GitHub Pages
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
