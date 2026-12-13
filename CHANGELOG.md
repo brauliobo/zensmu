@@ -2,6 +2,21 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.4] - 2026-12-13
+- **Monitor Session Peaks & Selectable Charts (`#46`):**
+  - Added persistent session peak (`max`) readouts for `PPT`, `TDC`, `EDC`, and `Tctl` in the Monitor `Power & Thermal Limits` card (press `x` to reset peaks).
+  - Made both Monitor sparkline charts selectable across `PPT`, `TDC`, `EDC`, and `Tctl` via `[` (left chart) and `]` (right chart).
+- **Ryzen 9000 Extended Curve Optimizer (`#46`):**
+  - Widened Zen 5 (`GraniteRidge`) hard Curve Optimizer floor to `-60` (keeping `soft_min = -35`, requiring explicit `Allow Extreme` / `--allow-extreme` below `-35`).
+- **Core-Cycler Core Picker & Human-Readable AMD MCE Decoder (`#46`):**
+  - Added per-core selection in `zensmu top` Core-Cycler (`↑`/`↓` cursor, `o` toggle core, `a` select all; all cores enabled by default).
+  - Added pure-Rust AMD MCA / EDAC error decoder (`decode_mce_lines`) surfaced in Memory Stress / Core-Cycler TUI & CLI reports, explaining bank subsystems (`LS`/`IF`/`L2`/`DE`/`EX`/`FP`/`L3`/`UMC`/`DF`) and noting when non-core UMC/DF errors are logged on `CPU 0` as the Linux polling CPU.
+- **In-TUI `sudo` Elevation & `--auto-driver` Lifecycle (`#46`):**
+  - Pressing `S` in unprivileged `zensmu top` cleanly suspends the terminal and re-launches elevated via `sudo` on the current tab and interval.
+  - Added `zensmu top --auto-driver` (and `--tab <TAB>`) to auto-load `ryzen_smu` via `modprobe` on launch (if unloaded) and unload it on exit only if loaded by `zensmu`.
+- **ZenTimings-Style Single-Channel Memory View & Resistances (`#46`):**
+  - Reorganized the `[3:Memory]` UMC timings panel into a ZenTimings-style single-channel layout with `ProcODT`, `RttNom`/`RttNomWr`/`RttNomRd`, `RttWr`, `RttPark`, `RttParkDqs`, `DataDrv`, and `CAD_BUS` (`Clk`/`AddrCmd`/`CsOdt`/`Cke`) resistances; press `c` to cycle channels (`Ch0 → Ch1 → All`).
+
 ## [v0.13.3] - 2026-12-13
 - **Make TUI `refresh_acpi_report()` hermetic in unit tests (`#47`):**
   - Guarded `App::refresh_acpi_report()` with `#[cfg(not(test))]` (matching `App::with_runtime()` and `App::poll_telemetry()`) so `cargo test` never reads host `/sys/devices/system/cpu/cpufreq/boost` and fails on machines with `boost=0`.
