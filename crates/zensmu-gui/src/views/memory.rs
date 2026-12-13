@@ -198,443 +198,508 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
         return;
     };
 
-    // Active UMC Timings Card (per-channel side by side + ALL registers + optional JEDEC Stock)
+    // Active UMC Timings Card (ZenTimings single-channel or all-channels side by side + optional JEDEC Stock)
     if !snap.umc_channels.is_empty() {
         ui.add_space(12.0);
-        let ch_list = &snap.umc_channels;
+        let all_chs = &snap.umc_channels;
         let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
+        let selected_idx = app.mem_channel_idx.map(|i| i.min(all_chs.len() - 1));
+        let ch_list = match selected_idx {
+            Some(i) => &all_chs[i..=i],
+            None => &all_chs[..],
+        };
+        let card_title = match selected_idx {
+            Some(i) => format!(
+                "Active Memory Timings — Ch {} (UMC{})",
+                (b'A' + all_chs[i].channel as u8) as char,
+                all_chs[i].channel
+            ),
+            None => format!("Active Memory Timings (UMC · {} Channel(s))", all_chs.len()),
+        };
 
-        collapsible_card(
-            ui,
-            "mem_timings_card",
-            format!("Active Memory Timings (UMC · {} Channel(s))", ch_list.len()),
-            true,
-            |ui| {
-                if let Some(p) = jedec_stock {
-                    muted_pill(
-                        ui,
-                        &format!(
-                            "Stock (JEDEC): {} ({}-{}-{}-{})",
-                            p.name, p.tcl, p.trcd, p.trp, p.tras
-                        ),
-                    );
+        collapsible_card(ui, "mem_timings_card", card_title, true, |ui| {
+            if all_chs.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Channel:").small().color(TEXT_MUTED));
+                    for (idx, ch) in all_chs.iter().enumerate() {
+                        let label = format!("Ch {}", (b'A' + ch.channel as u8) as char);
+                        ui.selectable_value(&mut app.mem_channel_idx, Some(idx), label);
+                    }
+                    ui.selectable_value(&mut app.mem_channel_idx, None, "All");
+                });
+                ui.add_space(6.0);
+            }
+            if let Some(p) = jedec_stock {
+                muted_pill(
+                    ui,
+                    &format!(
+                        "Stock (JEDEC): {} ({}-{}-{}-{})",
+                        p.name, p.tcl, p.trcd, p.trp, p.tras
+                    ),
+                );
+                ui.add_space(6.0);
+            } else if let Some(s) = snap.smbios_slots.iter().find(|s| s.is_populated()) {
+                if let Some(spd) = s.speed_mts {
+                    muted_pill(ui, &format!("Stock / Rated (DMI): {spd} MT/s"));
                     ui.add_space(6.0);
-                } else if let Some(s) = snap.smbios_slots.iter().find(|s| s.is_populated()) {
-                    if let Some(spd) = s.speed_mts {
-                        muted_pill(ui, &format!("Stock / Rated (DMI): {spd} MT/s"));
-                        ui.add_space(6.0);
-                    }
                 }
+            }
 
-                let fmt_with_ns = |clk: u32, mclk: f32| -> String {
-                    if mclk > 0.0 {
-                        format!("{clk} ({:.2} ns)", clk as f32 * (1000.0 / mclk))
-                    } else {
-                        clk.to_string()
-                    }
-                };
+            let fmt_with_ns = |clk: u32, mclk: f32| -> String {
+                if mclk > 0.0 {
+                    format!("{clk} ({:.2} ns)", clk as f32 * (1000.0 / mclk))
+                } else {
+                    clk.to_string()
+                }
+            };
 
-                let rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
-                    (
-                        "MCLK / Data Rate",
-                        ch_list
-                            .iter()
-                            .map(|c| format!("{:.0} MHz / {} MT/s", c.mclk_mhz, c.data_rate_mts))
-                            .collect(),
-                        jedec_stock.map(|p| format!("{:.0} / {}", p.mclk_mhz, p.data_rate_mts)),
-                    ),
-                    (
-                        "tCL",
-                        ch_list
-                            .iter()
-                            .map(|c| fmt_with_ns(c.tcl, c.mclk_mhz))
-                            .collect(),
-                        jedec_stock.map(|p| p.tcl.to_string()),
-                    ),
-                    (
-                        "tRCDRD / tRCDWR",
-                        ch_list
-                            .iter()
-                            .map(|c| format!("{} / {}", c.trcd_rd, c.trcd_wr))
-                            .collect(),
-                        jedec_stock.map(|p| p.trcd.to_string()),
-                    ),
-                    (
-                        "tRP / tRPpb",
-                        ch_list
-                            .iter()
-                            .map(|c| match c.trp_pb {
-                                Some(pb) => format!("{} / {pb}", fmt_with_ns(c.trp, c.mclk_mhz)),
-                                None => fmt_with_ns(c.trp, c.mclk_mhz),
-                            })
-                            .collect(),
-                        jedec_stock.map(|p| p.trp.to_string()),
-                    ),
-                    (
-                        "tRAS",
-                        ch_list
-                            .iter()
-                            .map(|c| fmt_with_ns(c.tras, c.mclk_mhz))
-                            .collect(),
-                        jedec_stock.map(|p| p.tras.to_string()),
-                    ),
-                    (
-                        "tRC / tRCpb",
-                        ch_list
-                            .iter()
-                            .map(|c| match c.trc_pb {
-                                Some(pb) => format!("{} / {pb}", fmt_with_ns(c.trc, c.mclk_mhz)),
-                                None => fmt_with_ns(c.trc, c.mclk_mhz),
-                            })
-                            .collect(),
-                        jedec_stock.and_then(|p| p.trc.map(|v| v.to_string())),
-                    ),
-                    (
-                        "tRRDS / tRRDL",
-                        ch_list
-                            .iter()
-                            .map(|c| format!("{} / {}", c.trrds, c.trrdl))
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tFAW",
-                        ch_list.iter().map(|c| c.tfaw.to_string()).collect(),
-                        None,
-                    ),
-                    (
-                        "tWTRS / tWTRL",
-                        ch_list
-                            .iter()
-                            .map(|c| format!("{} / {}", c.twtrs, c.twtrl))
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tWR",
-                        ch_list.iter().map(|c| c.twr.to_string()).collect(),
-                        jedec_stock.and_then(|p| p.twr.map(|v| v.to_string())),
-                    ),
-                    (
-                        "tRTP / tCWL",
-                        ch_list
-                            .iter()
-                            .map(|c| format!("{} / {}", c.trtp, c.tcwl))
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tREFI",
-                        ch_list
-                            .iter()
-                            .map(|c| match c.trefi_ns {
-                                Some(ns) => format!("{} ({:.2} µs)", c.trefi, ns as f32 / 1000.0),
-                                None => c.trefi.to_string(),
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tRFC1",
-                        ch_list
-                            .iter()
-                            .map(|c| match c.trfc1_ns {
-                                Some(ns) => format!("{} ({ns:.0} ns)", c.trfc1),
-                                None => c.trfc1.to_string(),
-                            })
-                            .collect(),
-                        jedec_stock.and_then(|p| p.trfc1.map(|v| v.to_string())),
-                    ),
-                    (
-                        "tRFC2 / tRFCsb",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{} / {}",
-                                    c.trfc2.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                    c.trfcsb_or_4
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        jedec_stock.map(|p| {
+            let rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
+                (
+                    "MCLK / Data Rate",
+                    ch_list
+                        .iter()
+                        .map(|c| format!("{:.0} MHz / {} MT/s", c.mclk_mhz, c.data_rate_mts))
+                        .collect(),
+                    jedec_stock.map(|p| format!("{:.0} / {}", p.mclk_mhz, p.data_rate_mts)),
+                ),
+                (
+                    "tCL",
+                    ch_list
+                        .iter()
+                        .map(|c| fmt_with_ns(c.tcl, c.mclk_mhz))
+                        .collect(),
+                    jedec_stock.map(|p| p.tcl.to_string()),
+                ),
+                (
+                    "tRCDRD / tRCDWR",
+                    ch_list
+                        .iter()
+                        .map(|c| format!("{} / {}", c.trcd_rd, c.trcd_wr))
+                        .collect(),
+                    jedec_stock.map(|p| p.trcd.to_string()),
+                ),
+                (
+                    "tRP / tRPpb",
+                    ch_list
+                        .iter()
+                        .map(|c| match c.trp_pb {
+                            Some(pb) => format!("{} / {pb}", fmt_with_ns(c.trp, c.mclk_mhz)),
+                            None => fmt_with_ns(c.trp, c.mclk_mhz),
+                        })
+                        .collect(),
+                    jedec_stock.map(|p| p.trp.to_string()),
+                ),
+                (
+                    "tRAS",
+                    ch_list
+                        .iter()
+                        .map(|c| fmt_with_ns(c.tras, c.mclk_mhz))
+                        .collect(),
+                    jedec_stock.map(|p| p.tras.to_string()),
+                ),
+                (
+                    "tRC / tRCpb",
+                    ch_list
+                        .iter()
+                        .map(|c| match c.trc_pb {
+                            Some(pb) => format!("{} / {pb}", fmt_with_ns(c.trc, c.mclk_mhz)),
+                            None => fmt_with_ns(c.trc, c.mclk_mhz),
+                        })
+                        .collect(),
+                    jedec_stock.and_then(|p| p.trc.map(|v| v.to_string())),
+                ),
+                (
+                    "tRRDS / tRRDL",
+                    ch_list
+                        .iter()
+                        .map(|c| format!("{} / {}", c.trrds, c.trrdl))
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tFAW",
+                    ch_list.iter().map(|c| c.tfaw.to_string()).collect(),
+                    None,
+                ),
+                (
+                    "tWTRS / tWTRL",
+                    ch_list
+                        .iter()
+                        .map(|c| format!("{} / {}", c.twtrs, c.twtrl))
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tWR",
+                    ch_list.iter().map(|c| c.twr.to_string()).collect(),
+                    jedec_stock.and_then(|p| p.twr.map(|v| v.to_string())),
+                ),
+                (
+                    "tRTP / tCWL",
+                    ch_list
+                        .iter()
+                        .map(|c| format!("{} / {}", c.trtp, c.tcwl))
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tREFI",
+                    ch_list
+                        .iter()
+                        .map(|c| match c.trefi_ns {
+                            Some(ns) => format!("{} ({:.2} µs)", c.trefi, ns as f32 / 1000.0),
+                            None => c.trefi.to_string(),
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tRFC1",
+                    ch_list
+                        .iter()
+                        .map(|c| match c.trfc1_ns {
+                            Some(ns) => format!("{} ({ns:.0} ns)", c.trfc1),
+                            None => c.trfc1.to_string(),
+                        })
+                        .collect(),
+                    jedec_stock.and_then(|p| p.trfc1.map(|v| v.to_string())),
+                ),
+                (
+                    "tRFC2 / tRFCsb",
+                    ch_list
+                        .iter()
+                        .map(|c| {
                             format!(
                                 "{} / {}",
-                                p.trfc2.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                p.trfc_sb_or_4
+                                c.trfc2.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                c.trfcsb_or_4
                                     .map(|v| v.to_string())
                                     .unwrap_or_else(|| "—".into()),
                             )
-                        }),
-                    ),
-                    (
-                        "tRDRD SCL/SC/SD/DD",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!("{}/{}/{}/{}", c.trdrdscl, c.trdrdsc, c.trdrdsd, c.trdrddd)
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tWRWR SCL/SC/SD/DD",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!("{}/{}/{}/{}", c.twrwrscl, c.twrwrsc, c.twrwrsd, c.twrwrdd)
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tWRRD / tRDWR",
-                        ch_list
-                            .iter()
-                            .map(|c| format!("{} / {}", c.twrrd, c.trdwr))
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tCKE / tXP / tMOD",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{} / {} / {}",
-                                    c.tcke,
-                                    c.txp.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                    c.tmod.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tMRD / MRDPDA / MODPDA",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{} / {} / {}",
-                                    c.tmrd.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                    c.tmrd_pda
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.tmod_pda
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "tSTAG / sb / CACSH / CPDED",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{}/{}/{}/{}",
-                                    c.tstag.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                    c.tstagsb
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.tcacsh
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.tcpded
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "RDDATA / WRL / RDL / WRD",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{}/{}/{}/{}",
-                                    c.rddata_en
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.tphywrl
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.tphyrdl
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.tphywrd
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "RDPRE/POST WRPRE/POST",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{}/{}/{}/{}",
-                                    c.trdpre
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.trdpost
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.twrpre
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.twrpost
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        None,
-                    ),
-                    (
-                        "Nitro Ctrl/Tx/Rx",
-                        ch_list
-                            .iter()
-                            .map(|c| {
-                                format!(
-                                    "{}/{}/{}",
-                                    c.nitro_ctrl_line
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.nitro_tx_data
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                    c.nitro_rx_data
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_else(|| "—".into()),
-                                )
-                            })
-                            .collect(),
-                        None,
-                    ),
-                ];
+                        })
+                        .collect(),
+                    jedec_stock.map(|p| {
+                        format!(
+                            "{} / {}",
+                            p.trfc2.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                            p.trfc_sb_or_4
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "—".into()),
+                        )
+                    }),
+                ),
+                (
+                    "tRDRD SCL/SC/SD/DD",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!("{}/{}/{}/{}", c.trdrdscl, c.trdrdsc, c.trdrdsd, c.trdrddd)
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tWRWR SCL/SC/SD/DD",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!("{}/{}/{}/{}", c.twrwrscl, c.twrwrsc, c.twrwrsd, c.twrwrdd)
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tWRRD / tRDWR",
+                    ch_list
+                        .iter()
+                        .map(|c| format!("{} / {}", c.twrrd, c.trdwr))
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tCKE / tXP / tMOD",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{} / {} / {}",
+                                c.tcke,
+                                c.txp.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                c.tmod.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tMRD / MRDPDA / MODPDA",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{} / {} / {}",
+                                c.tmrd.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                c.tmrd_pda
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.tmod_pda
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "tSTAG / sb / CACSH / CPDED",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{}/{}/{}/{}",
+                                c.tstag.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                c.tstagsb
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.tcacsh
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.tcpded
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "RDDATA / WRL / RDL / WRD",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{}/{}/{}/{}",
+                                c.rddata_en
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.tphywrl
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.tphyrdl
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.tphywrd
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "RDPRE/POST WRPRE/POST",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{}/{}/{}/{}",
+                                c.trdpre
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.trdpost
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.twrpre
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.twrpost
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+                (
+                    "Nitro Ctrl/Tx/Rx",
+                    ch_list
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{}/{}/{}",
+                                c.nitro_ctrl_line
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.nitro_tx_data
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                c.nitro_rx_data
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+            ];
 
-                let col_count = 1 + ch_list.len() + usize::from(jedec_stock.is_some());
-                egui::ScrollArea::horizontal()
-                    .id_salt("umc_timings_grid_scroll")
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        egui::Grid::new("umc_timings_grid")
-                            .num_columns(col_count)
-                            .striped(true)
-                            .spacing([18.0, 6.0])
-                            .show(ui, |ui| {
-                                let mut headers: Vec<String> = vec!["Timing".into()];
-                                for c in ch_list {
-                                    headers.push(format!(
-                                        "Ch {} (UMC{} · P{})",
-                                        (b'A' + c.channel as u8) as char,
-                                        c.channel,
-                                        c.pstate
-                                    ));
-                                }
-                                if jedec_stock.is_some() {
-                                    headers.push("Stock (JEDEC)".into());
-                                }
-                                let hdr_refs: Vec<&str> =
-                                    headers.iter().map(String::as_str).collect();
-                                grid_header_row(ui, &hdr_refs);
-
-                                for (name, vals, stock) in rows {
-                                    ui.label(RichText::new(name).color(TEXT_MUTED));
-                                    let first = vals.first().cloned().unwrap_or_default();
-                                    let any_diff = vals.iter().any(|v| v != &first);
-                                    for v in vals {
-                                        let color = if any_diff && v != first {
-                                            ACCENT_AMBER
-                                        } else {
-                                            TEXT_PRIMARY
-                                        };
-                                        ui.label(
-                                            RichText::new(v).monospace().strong().color(color),
-                                        );
-                                    }
-                                    if jedec_stock.is_some() {
-                                        ui.label(
-                                            RichText::new(stock.as_deref().unwrap_or("—"))
-                                                .monospace()
-                                                .color(ACCENT_CYAN),
-                                        );
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
-
-                if ch_list.iter().any(|c| c.cs_timings.len() > 1)
-                    || ch_list.first().is_some_and(|c| c.pstates.len() > 1)
-                {
-                    ui.add_space(8.0);
-                    for c in ch_list {
-                        if c.cs_timings.len() > 1 {
-                            let summary: Vec<String> = c
-                                .cs_timings
-                                .iter()
-                                .map(|cs| {
-                                    format!(
-                                        "DIMM {} Rank {} (CS{})={}/{}/{}",
-                                        cs.dimm,
-                                        cs.cs,
-                                        cs.cs,
-                                        cs.trfc1,
-                                        cs.trfc2
-                                            .map(|v| v.to_string())
-                                            .unwrap_or_else(|| "-".into()),
-                                        cs.trfcsb_or_4
-                                            .map(|v| v.to_string())
-                                            .unwrap_or_else(|| "-".into()),
-                                    )
-                                })
-                                .collect();
-                            ui.label(
-                                RichText::new(format!(
-                                    "Ch {} (UMC{}) Per-Rank Refresh: {}",
+            let col_count = 1 + ch_list.len() + usize::from(jedec_stock.is_some());
+            egui::ScrollArea::horizontal()
+                .id_salt("umc_timings_grid_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("umc_timings_grid")
+                        .num_columns(col_count)
+                        .striped(true)
+                        .spacing([18.0, 6.0])
+                        .show(ui, |ui| {
+                            let mut headers: Vec<String> = vec!["Timing".into()];
+                            for c in ch_list {
+                                headers.push(format!(
+                                    "Ch {} (UMC{} · P{})",
                                     (b'A' + c.channel as u8) as char,
                                     c.channel,
-                                    summary.join(" · ")
-                                ))
-                                .small()
-                                .monospace()
-                                .color(TEXT_MUTED),
-                            );
-                        }
-                    }
-                    if let Some(ch0) = ch_list.first().filter(|c| c.pstates.len() > 1) {
-                        let ps_str: Vec<String> = ch0
-                            .pstates
+                                    c.pstate
+                                ));
+                            }
+                            if jedec_stock.is_some() {
+                                headers.push("Stock (JEDEC)".into());
+                            }
+                            let hdr_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+                            grid_header_row(ui, &hdr_refs);
+
+                            for (name, vals, stock) in rows {
+                                ui.label(RichText::new(name).color(TEXT_MUTED));
+                                let first = vals.first().cloned().unwrap_or_default();
+                                let any_diff = vals.iter().any(|v| v != &first);
+                                for v in vals {
+                                    let color = if any_diff && v != first {
+                                        ACCENT_AMBER
+                                    } else {
+                                        TEXT_PRIMARY
+                                    };
+                                    ui.label(RichText::new(v).monospace().strong().color(color));
+                                }
+                                if jedec_stock.is_some() {
+                                    ui.label(
+                                        RichText::new(stock.as_deref().unwrap_or("—"))
+                                            .monospace()
+                                            .color(ACCENT_CYAN),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            let aod = &snap.aod_summary;
+            let fmt_opt = |v: Option<u32>| v.map(|x| x.to_string()).unwrap_or_else(|| "—".into());
+            let odt_items: Vec<(&str, String)> = vec![
+                ("ProcODT", fmt_opt(aod.proc_odt)),
+                (
+                    "RttNom",
+                    if aod.rtt_nom_wr.is_some() || aod.rtt_nom_rd.is_some() {
+                        format!(
+                            "Wr {} / Rd {}",
+                            fmt_opt(aod.rtt_nom_wr),
+                            fmt_opt(aod.rtt_nom_rd)
+                        )
+                    } else {
+                        fmt_opt(aod.rtt_nom)
+                    },
+                ),
+                ("RttWr", fmt_opt(aod.rtt_wr)),
+                ("RttPark", fmt_opt(aod.rtt_park)),
+                ("RttParkDqs", fmt_opt(aod.rtt_park_dqs)),
+                ("ProcDataDrv", fmt_opt(aod.proc_data_drv)),
+                ("DramDataDrv", fmt_opt(aod.dram_data_drv)),
+                ("CAD ClkDrv", fmt_opt(aod.cad_clk_drv)),
+                ("CAD AddrCmdDrv", fmt_opt(aod.cad_addr_cmd_drv)),
+                ("CAD CsOdtDrv", fmt_opt(aod.cad_cs_odt_drv)),
+                ("CAD CkeDrv", fmt_opt(aod.cad_cke_drv)),
+            ];
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Resistances & ODT (ProcODT / Rtt / CAD_BUS)")
+                    .small()
+                    .strong()
+                    .color(ACCENT_CYAN),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (label, val) in &odt_items {
+                    let color = if val == "—" {
+                        TEXT_MUTED
+                    } else {
+                        ACCENT_EMERALD
+                    };
+                    tinted_pill(
+                        ui,
+                        &format!("{label}: {val}"),
+                        color,
+                        if val == "—" { 18 } else { PILL_ALPHA_EMERALD },
+                    );
+                }
+            });
+
+            if ch_list.iter().any(|c| c.cs_timings.len() > 1)
+                || ch_list.first().is_some_and(|c| c.pstates.len() > 1)
+            {
+                ui.add_space(8.0);
+                for c in ch_list {
+                    if c.cs_timings.len() > 1 {
+                        let summary: Vec<String> = c
+                            .cs_timings
                             .iter()
-                            .map(|p| {
+                            .map(|cs| {
                                 format!(
-                                    "P{} {:.0}MHz ({}-{}-{}-{})",
-                                    p.pstate, p.mclk_mhz, p.tcl, p.trcd_rd, p.trp, p.tras
+                                    "DIMM {} Rank {} (CS{})={}/{}/{}",
+                                    cs.dimm,
+                                    cs.cs,
+                                    cs.cs,
+                                    cs.trfc1,
+                                    cs.trfc2
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_else(|| "-".into()),
+                                    cs.trfcsb_or_4
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_else(|| "-".into()),
                                 )
                             })
                             .collect();
                         ui.label(
-                            RichText::new(format!("Memory P-States: {}", ps_str.join(" · ")))
-                                .small()
-                                .monospace()
-                                .color(TEXT_MUTED),
+                            RichText::new(format!(
+                                "Ch {} (UMC{}) Per-Rank Refresh: {}",
+                                (b'A' + c.channel as u8) as char,
+                                c.channel,
+                                summary.join(" · ")
+                            ))
+                            .small()
+                            .monospace()
+                            .color(TEXT_MUTED),
                         );
                     }
                 }
-            },
-        );
+                if let Some(ch0) = ch_list.first().filter(|c| c.pstates.len() > 1) {
+                    let ps_str: Vec<String> = ch0
+                        .pstates
+                        .iter()
+                        .map(|p| {
+                            format!(
+                                "P{} {:.0}MHz ({}-{}-{}-{})",
+                                p.pstate, p.mclk_mhz, p.tcl, p.trcd_rd, p.trp, p.tras
+                            )
+                        })
+                        .collect();
+                    ui.label(
+                        RichText::new(format!("Memory P-States: {}", ps_str.join(" · ")))
+                            .small()
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                }
+            }
+        });
     }
 
     // SMBIOS & SPD Card

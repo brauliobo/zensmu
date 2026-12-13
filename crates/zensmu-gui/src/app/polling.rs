@@ -151,8 +151,13 @@ impl ZensmuApp {
             return;
         };
 
+        let selected = self.bench.selected_cores(hw.topology.physical_cores);
         let cfg = BenchConfig {
-            cores: Vec::new(),
+            cores: if selected.len() == hw.topology.physical_cores {
+                Vec::new()
+            } else {
+                selected
+            },
             duration_per_core_secs: self.bench.duration_per_core_secs,
             passes: self.bench.passes,
             workload: self.bench.workload,
@@ -575,6 +580,7 @@ impl ZensmuApp {
                     }
                     self.pbo_editor.sync_from_telemetry(&sample.snapshot);
                     self.apu_editor.sync_from_telemetry(&sample.snapshot);
+                    self.monitor_peaks.record(&sample.snapshot);
                     self.latest_telemetry = Some(sample.snapshot.clone());
                     self.telemetry_error = None;
                     self.telemetry_error_suggests_report = false;

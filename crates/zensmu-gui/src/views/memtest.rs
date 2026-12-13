@@ -299,6 +299,19 @@ pub(super) fn render_memory_stress_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &
                 ui.add_space(4.0);
                 ui.label(RichText::new(err).small().color(ACCENT_CRIMSON));
             }
+            let decoded = zensmu_core::bench::decode_mce_lines(&report.new_mce_lines);
+            for d in decoded.iter().take(4) {
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(format!("Decoded MCE: {}", d.summary_line()))
+                        .small()
+                        .strong()
+                        .color(ACCENT_AMBER),
+                );
+            }
+            for raw in report.new_mce_lines.iter().take(3) {
+                ui.label(RichText::new(raw).small().monospace().color(ACCENT_CRIMSON));
+            }
         }
     });
 

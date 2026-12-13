@@ -20,14 +20,25 @@ pub(super) struct RollingPlotSpec<'a> {
     pub(super) sub_pills: &'a [(String, Color32)],
 }
 
-pub(super) fn render_rolling_plot_card(ui: &mut Ui, spec: RollingPlotSpec<'_>) {
+pub(super) fn render_rolling_plot_card(
+    ui: &mut Ui,
+    spec: RollingPlotSpec<'_>,
+    metric_slot: &mut crate::app::MonitorChartMetric,
+) {
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         split_or_wrap_row(
             ui,
             ("plot_header", spec.plot_id),
             |ui| {
-                ui.label(RichText::new(spec.title).strong());
+                egui::ComboBox::from_id_salt(("plot_metric_combo", spec.plot_id))
+                    .width(156.0)
+                    .selected_text(RichText::new(spec.title).strong())
+                    .show_ui(ui, |ui| {
+                        for m in crate::app::MonitorChartMetric::ALL {
+                            ui.selectable_value(metric_slot, m, m.title());
+                        }
+                    });
             },
             |ui| {
                 if let Some(v) = spec.current {
@@ -89,12 +100,29 @@ pub(super) fn render_gauge_card(
     title: &str,
     value: Option<f32>,
     limit: Option<f32>,
+    peak: Option<f32>,
     unit: &str,
     accent: Color32,
 ) {
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).small().strong().color(TEXT_MUTED));
+        split_or_wrap_row(
+            ui,
+            ("gauge_title", title),
+            |ui| {
+                ui.label(RichText::new(title).small().strong().color(TEXT_MUTED));
+            },
+            |ui| {
+                if let Some(pk) = peak.filter(|v| v.is_finite()) {
+                    ui.label(
+                        RichText::new(format!("max {pk:.1}{unit}"))
+                            .small()
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                }
+            },
+        );
         ui.add_space(4.0);
         match (value, limit) {
             (Some(val), Some(lim)) if lim > 0.0 => {

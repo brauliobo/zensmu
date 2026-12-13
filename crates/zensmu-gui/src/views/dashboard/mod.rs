@@ -78,11 +78,31 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
     let snap = app.latest_telemetry.as_ref();
 
     // Row 1: Power / Thermal / Current Limit Gauges (4 columns wide, or 2×2 when narrow/zoomed)
+    if app.monitor_peaks.has_any() {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Power & Thermal Limits")
+                    .small()
+                    .strong()
+                    .color(TEXT_MUTED),
+            );
+            if ui
+                .small_button("Reset Max")
+                .on_hover_text("Reset session peak (max) values for PPT, TDC, EDC, and Tctl")
+                .clicked()
+            {
+                app.monitor_peaks.reset();
+            }
+        });
+        ui.add_space(4.0);
+    }
+
     let gauge_specs = [
         (
             "PPT Power",
             snap.and_then(|s| s.ppt_value_w),
             snap.and_then(|s| s.ppt_limit_w),
+            app.monitor_peaks.ppt_w,
             "W",
             ACCENT_CYAN,
         ),
@@ -90,6 +110,7 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
             "Tctl Temp",
             snap.and_then(|s| s.tctl_value_c),
             snap.and_then(|s| s.tctl_limit_c),
+            app.monitor_peaks.tctl_c,
             "°C",
             ACCENT_AMBER,
         ),
@@ -97,6 +118,7 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
             "TDC Current",
             snap.and_then(|s| s.tdc_value_a),
             snap.and_then(|s| s.tdc_limit_a),
+            app.monitor_peaks.tdc_a,
             "A",
             ACCENT_EMERALD,
         ),
@@ -104,28 +126,29 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
             "EDC Current",
             snap.and_then(|s| s.edc_value_a),
             snap.and_then(|s| s.edc_limit_a),
+            app.monitor_peaks.edc_a,
             "A",
             ACCENT_VIOLET,
         ),
     ];
     if ui.available_width() >= 680.0 {
         ui.columns(4, |cols| {
-            for (idx, (title, value, limit, unit, accent)) in gauge_specs.iter().enumerate() {
-                render_gauge_card(&mut cols[idx], title, *value, *limit, unit, *accent);
+            for (idx, (title, value, limit, peak, unit, accent)) in gauge_specs.iter().enumerate() {
+                render_gauge_card(&mut cols[idx], title, *value, *limit, *peak, unit, *accent);
             }
         });
     } else if ui.available_width() >= 360.0 {
         for pair in gauge_specs.chunks(2) {
             ui.columns(2, |cols| {
-                for (idx, (title, value, limit, unit, accent)) in pair.iter().enumerate() {
-                    render_gauge_card(&mut cols[idx], title, *value, *limit, unit, *accent);
+                for (idx, (title, value, limit, peak, unit, accent)) in pair.iter().enumerate() {
+                    render_gauge_card(&mut cols[idx], title, *value, *limit, *peak, unit, *accent);
                 }
             });
             ui.add_space(8.0);
         }
     } else {
-        for (title, value, limit, unit, accent) in &gauge_specs {
-            render_gauge_card(ui, title, *value, *limit, unit, *accent);
+        for (title, value, limit, peak, unit, accent) in &gauge_specs {
+            render_gauge_card(ui, title, *value, *limit, *peak, unit, *accent);
             ui.add_space(8.0);
         }
     }
@@ -240,28 +263,6 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
     let default_window_secs = ((app.poll_interval_ms as f64 / 1000.0) * 120.0).clamp(30.0, 120.0);
     let window_secs = (latest_t - earliest_t).max(default_window_secs).ceil();
 
-    let ppt_points: PlotPoints<'_> = app
-        .samples
-        .iter()
-        .filter_map(|s| {
-            s.snapshot
-                .ppt_value_w
-                .map(|v| [s.elapsed_s - latest_t, v as f64])
-        })
-        .collect();
-    let tctl_points: PlotPoints<'_> = app
-        .samples
-        .iter()
-        .filter_map(|s| {
-            s.snapshot
-                .tctl_value_c
-                .map(|v| [s.elapsed_s - latest_t, v as f64])
-        })
-        .collect();
-
-    let ppt_limit = snap.and_then(|s| s.ppt_limit_w).map(f64::from);
-    let tctl_limit = snap.and_then(|s| s.tctl_limit_c).map(f64::from);
-
     let ccd_temp_pills: Vec<(String, Color32)> = snap
         .filter(|s| s.ccd_temps_c.len() > 1)
         .map(|s| {
@@ -279,45 +280,87 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
         })
         .unwrap_or_default();
 
-    let ppt_spec = RollingPlotSpec {
-        plot_id: "ppt_plot",
-        title: "Package Power (PPT)",
-        series_name: "PPT (W)",
-        limit_name: "PPT Limit",
-        unit: "W",
-        accent: ACCENT_CYAN,
-        current: snap.and_then(|s| s.ppt_value_w),
-        limit: ppt_limit,
-        window_secs,
-        include_y: &[0.0],
-        points: ppt_points,
-        sub_pills: &[],
+    let build_plot_spec = |plot_id: &'static str, metric: crate::app::MonitorChartMetric| {
+        let points: PlotPoints<'_> = app
+            .samples
+            .iter()
+            .filter_map(|s| {
+                let val = match metric {
+                    crate::app::MonitorChartMetric::Ppt => s.snapshot.ppt_value_w,
+                    crate::app::MonitorChartMetric::Tdc => s.snapshot.tdc_value_a,
+                    crate::app::MonitorChartMetric::Edc => s.snapshot.edc_value_a,
+                    crate::app::MonitorChartMetric::Tctl => s.snapshot.tctl_value_c,
+                };
+                val.map(|v| [s.elapsed_s - latest_t, v as f64])
+            })
+            .collect();
+        let (current, limit, accent, limit_name, include_y, sub_pills) = match metric {
+            crate::app::MonitorChartMetric::Ppt => (
+                snap.and_then(|s| s.ppt_value_w),
+                snap.and_then(|s| s.ppt_limit_w).map(f64::from),
+                ACCENT_CYAN,
+                "PPT Limit",
+                &[0.0][..],
+                &[][..],
+            ),
+            crate::app::MonitorChartMetric::Tdc => (
+                snap.and_then(|s| s.tdc_value_a),
+                snap.and_then(|s| s.tdc_limit_a).map(f64::from),
+                ACCENT_EMERALD,
+                "TDC Limit",
+                &[0.0][..],
+                &[][..],
+            ),
+            crate::app::MonitorChartMetric::Edc => (
+                snap.and_then(|s| s.edc_value_a),
+                snap.and_then(|s| s.edc_limit_a).map(f64::from),
+                ACCENT_VIOLET,
+                "EDC Limit",
+                &[0.0][..],
+                &[][..],
+            ),
+            crate::app::MonitorChartMetric::Tctl => (
+                snap.and_then(|s| s.tctl_value_c),
+                snap.and_then(|s| s.tctl_limit_c).map(f64::from),
+                ACCENT_AMBER,
+                "Tctl Limit",
+                &[20.0, 100.0][..],
+                ccd_temp_pills.as_slice(),
+            ),
+        };
+        RollingPlotSpec {
+            plot_id,
+            title: metric.title(),
+            series_name: metric.short_label(),
+            limit_name,
+            unit: metric.unit(),
+            accent,
+            current,
+            limit,
+            window_secs,
+            include_y,
+            points,
+            sub_pills,
+        }
     };
-    let tctl_spec = RollingPlotSpec {
-        plot_id: "tctl_plot",
-        title: "CPU Temperature (Tctl)",
-        series_name: "Tctl (°C)",
-        limit_name: "Tctl Limit",
-        unit: "°C",
-        accent: ACCENT_AMBER,
-        current: snap.and_then(|s| s.tctl_value_c),
-        limit: tctl_limit,
-        window_secs,
-        include_y: &[20.0, 100.0],
-        points: tctl_points,
-        sub_pills: &ccd_temp_pills,
-    };
+
+    let left_spec = build_plot_spec("left_plot", app.monitor_chart_left);
+    let right_spec = build_plot_spec("right_plot", app.monitor_chart_right);
+    let mut left_metric = app.monitor_chart_left;
+    let mut right_metric = app.monitor_chart_right;
 
     if ui.available_width() >= 640.0 {
         ui.columns(2, |cols| {
-            render_rolling_plot_card(&mut cols[0], ppt_spec);
-            render_rolling_plot_card(&mut cols[1], tctl_spec);
+            render_rolling_plot_card(&mut cols[0], left_spec, &mut left_metric);
+            render_rolling_plot_card(&mut cols[1], right_spec, &mut right_metric);
         });
     } else {
-        render_rolling_plot_card(ui, ppt_spec);
+        render_rolling_plot_card(ui, left_spec, &mut left_metric);
         ui.add_space(12.0);
-        render_rolling_plot_card(ui, tctl_spec);
+        render_rolling_plot_card(ui, right_spec, &mut right_metric);
     }
+    app.monitor_chart_left = left_metric;
+    app.monitor_chart_right = right_metric;
 
     ui.add_space(12.0);
 

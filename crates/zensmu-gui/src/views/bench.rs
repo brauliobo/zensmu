@@ -108,6 +108,30 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
 
                 ui.checkbox(&mut app.bench.stop_on_error, "Stop on error");
             });
+
+            if let Some(hw) = &app.hw {
+                let total = hw.topology.physical_cores.max(1) as u32;
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Cores:").small().color(TEXT_MUTED));
+                    for core in 0..total {
+                        let mut enabled = !app.bench.excluded_cores.contains(&core);
+                        let resp = ui.checkbox(&mut enabled, format!("C{core}"));
+                        if resp.changed() {
+                            if enabled {
+                                app.bench.excluded_cores.remove(&core);
+                            } else if app.bench.selected_cores(total as usize).len() > 1 {
+                                app.bench.excluded_cores.insert(core);
+                            }
+                        }
+                    }
+                    if !app.bench.excluded_cores.is_empty()
+                        && ui.small_button("Select All").clicked()
+                    {
+                        app.bench.excluded_cores.clear();
+                    }
+                });
+            }
         });
 
         if running {
@@ -333,6 +357,22 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                                 }
                             });
                     });
+                let all_mce: Vec<String> = report
+                    .results
+                    .iter()
+                    .flat_map(|r| r.new_mce_lines.iter().cloned())
+                    .collect();
+                let decoded = zensmu_core::bench::decode_mce_lines(&all_mce);
+                if !decoded.is_empty() {
+                    ui.add_space(6.0);
+                    for d in decoded.iter().take(4) {
+                        ui.label(
+                            RichText::new(format!("Decoded MCE: {}", d.summary_line()))
+                                .small()
+                                .color(ACCENT_AMBER),
+                        );
+                    }
+                }
             }
         }
     });

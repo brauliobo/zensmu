@@ -16,10 +16,11 @@ pub use helpers::{
 };
 pub use prefs::GuiPrefs;
 pub use state::{
-    BenchUiState, CpufreqUiDraft, DryRunModal, MemTestUiState, PersistConfirmModal,
-    PersistConfirmTarget, ProfileEditorState, RecorderUiState, ReportModalState, StatusToast,
-    SweepUiState, Tab, TelemetrySample, ToastLevel, POLL_INTERVAL_OPTIONS_MS,
-    TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN, UI_ZOOM_STEP,
+    BenchUiState, CpufreqUiDraft, DryRunModal, MemTestUiState, MonitorChartMetric, MonitorPeaks,
+    PersistConfirmModal, PersistConfirmTarget, ProfileEditorState, RecorderUiState,
+    ReportModalState, StatusToast, SweepUiState, Tab, TelemetrySample, ToastLevel,
+    POLL_INTERVAL_OPTIONS_MS, TELEMETRY_RING_CAPACITY, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN,
+    UI_ZOOM_STEP,
 };
 pub use tuning::{
     ApuEditorState, CoEditorState, MemoryEditorState, PboEditorState, ShaperEditorState,
@@ -73,6 +74,10 @@ pub struct ZensmuApp {
     // Live unprivileged telemetry
     pub samples: VecDeque<TelemetrySample>,
     pub latest_telemetry: Option<TelemetrySnapshot>,
+    pub monitor_peaks: MonitorPeaks,
+    pub monitor_chart_left: MonitorChartMetric,
+    pub monitor_chart_right: MonitorChartMetric,
+    pub mem_channel_idx: Option<usize>,
     pub telemetry_error: Option<String>,
     pub telemetry_error_suggests_report: bool,
     pub telemetry_error_hint: Option<&'static str>,
@@ -155,6 +160,10 @@ impl ZensmuApp {
             persist_prefs: true,
             samples: VecDeque::with_capacity(TELEMETRY_RING_CAPACITY),
             latest_telemetry: None,
+            monitor_peaks: MonitorPeaks::default(),
+            monitor_chart_left: MonitorChartMetric::Ppt,
+            monitor_chart_right: MonitorChartMetric::Tctl,
+            mem_channel_idx: Some(0),
             telemetry_error: None,
             telemetry_error_suggests_report: false,
             telemetry_error_hint: None,
@@ -516,7 +525,9 @@ impl ZensmuApp {
             co_editor.per_core = vec![0; h.topology.physical_cores];
         }
         let mut samples = VecDeque::with_capacity(TELEMETRY_RING_CAPACITY);
+        let mut monitor_peaks = MonitorPeaks::default();
         if let Some(ref snap) = latest_telemetry {
+            monitor_peaks.record(snap);
             for i in 0..4 {
                 samples.push_back(TelemetrySample {
                     elapsed_s: i as f64 * 0.5,
@@ -562,6 +573,10 @@ impl ZensmuApp {
             persist_prefs: false,
             samples,
             latest_telemetry,
+            monitor_peaks,
+            monitor_chart_left: MonitorChartMetric::Ppt,
+            monitor_chart_right: MonitorChartMetric::Tctl,
+            mem_channel_idx: Some(0),
             telemetry_error: None,
             telemetry_error_suggests_report: false,
             telemetry_error_hint: None,

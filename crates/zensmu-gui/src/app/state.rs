@@ -55,6 +55,79 @@ pub enum Tab {
     System,
 }
 
+/// Selectable telemetry metric for Monitor rolling charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorChartMetric {
+    Ppt,
+    Tdc,
+    Edc,
+    Tctl,
+}
+
+impl MonitorChartMetric {
+    pub const ALL: [Self; 4] = [Self::Ppt, Self::Tdc, Self::Edc, Self::Tctl];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ppt => "Package Power (PPT)",
+            Self::Tdc => "TDC Current",
+            Self::Edc => "EDC Current",
+            Self::Tctl => "CPU Temperature (Tctl)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Ppt => "PPT (W)",
+            Self::Tdc => "TDC (A)",
+            Self::Edc => "EDC (A)",
+            Self::Tctl => "Tctl (°C)",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Ppt => "W",
+            Self::Tdc | Self::Edc => "A",
+            Self::Tctl => "°C",
+        }
+    }
+}
+
+/// Persistent session-high ("max") values for Monitor Power & Thermal gauges.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MonitorPeaks {
+    pub ppt_w: Option<f32>,
+    pub tdc_a: Option<f32>,
+    pub edc_a: Option<f32>,
+    pub tctl_c: Option<f32>,
+}
+
+impl MonitorPeaks {
+    pub fn record(&mut self, snap: &TelemetrySnapshot) {
+        let upd = |slot: &mut Option<f32>, val: Option<f32>| {
+            if let Some(v) = val.filter(|v| v.is_finite()) {
+                *slot = Some(slot.map_or(v, |cur| cur.max(v)));
+            }
+        };
+        upd(&mut self.ppt_w, snap.ppt_value_w);
+        upd(&mut self.tdc_a, snap.tdc_value_a);
+        upd(&mut self.edc_a, snap.edc_value_a);
+        upd(&mut self.tctl_c, snap.tctl_value_c);
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn has_any(&self) -> bool {
+        self.ppt_w.is_some()
+            || self.tdc_a.is_some()
+            || self.edc_a.is_some()
+            || self.tctl_c.is_some()
+    }
+}
+
 /// Timestamped telemetry sample stored in the Dashboard ring buffer.
 #[derive(Debug, Clone)]
 pub struct TelemetrySample {
@@ -308,6 +381,7 @@ pub struct BenchUiState {
     pub passes: u32,
     pub workload: BenchWorkload,
     pub stop_on_error: bool,
+    pub excluded_cores: std::collections::BTreeSet<u32>,
     pub progress: Option<BenchProgress>,
     pub last_report: Option<BenchReport>,
     pub error: Option<String>,
@@ -323,12 +397,22 @@ impl Default for BenchUiState {
             passes: 1,
             workload: BenchWorkload::Mixed,
             stop_on_error: true,
+            excluded_cores: std::collections::BTreeSet::new(),
             progress: None,
             last_report: None,
             error: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             rx: None,
         }
+    }
+}
+
+impl BenchUiState {
+    pub fn selected_cores(&self, total_cores: usize) -> Vec<u32> {
+        let total = total_cores.max(1) as u32;
+        (0..total)
+            .filter(|c| !self.excluded_cores.contains(c))
+            .collect()
     }
 }
 
