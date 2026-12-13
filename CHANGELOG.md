@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.3] - 2026-12-13
+- **Make TUI `refresh_acpi_report()` hermetic in unit tests (`#47`):**
+  - Guarded `App::refresh_acpi_report()` with `#[cfg(not(test))]` (matching `App::with_runtime()` and `App::poll_telemetry()`) so `cargo test` never reads host `/sys/devices/system/cpu/cpufreq/boost` and fails on machines with `boost=0`.
+- **GUI per-tab scroll isolation:**
+  - Isolated per-tab vertical scroll offsets in `zensmu-gui` so switching tabs preserves each tab's independent scroll position.
+
 ## [v0.13.2] - 2026-12-12
 - **Clarify unverified SMU writes & unexposed PM-table limit slots (`#46`):**
   - Marked CLI mutation output (`print_mutation` / `format_mutation`) as `[APPLIED (UNVERIFIED)]` with a clear warning whenever an SMU command succeeds without a readable PM-table or getter slot to confirm live enforcement (e.g. Vermeer `0x00380905` firmwares where `PPT_LIMIT` `0x000` remains `0.0` while `TDC`/`EDC` are active).
