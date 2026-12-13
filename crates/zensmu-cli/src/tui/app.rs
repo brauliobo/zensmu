@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zensmu_core::config::profile::Profile;
-use zensmu_core::debug::{collect_platform_thermal_report, PlatformThermalConflictReport};
+#[cfg(not(test))]
+use zensmu_core::debug::collect_platform_thermal_report;
+use zensmu_core::debug::PlatformThermalConflictReport;
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::ops::co::{self, CoSnapshot};
 use zensmu_core::ops::memory::{
@@ -200,7 +202,10 @@ impl App {
     }
 
     pub(super) fn refresh_acpi_report(&mut self) {
-        self.acpi_report = collect_platform_thermal_report();
+        #[cfg(not(test))]
+        {
+            self.acpi_report = collect_platform_thermal_report();
+        }
     }
 
     pub(super) fn sync_tracked_from_active_profile(&mut self) {

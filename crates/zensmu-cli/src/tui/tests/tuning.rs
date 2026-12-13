@@ -1065,6 +1065,10 @@ fn tune_hides_single_ccd_clutter_shows_stock_defaults_and_reverts_to_stock() {
     app.handle_key(press(KeyCode::Char('y')), &transport, &hw);
     assert!(app.confirm_modal.is_none());
     assert!(app.staged.is_empty());
+    assert!(
+        app.acpi_report.cpufreq.is_none(),
+        "refresh_acpi_report() must remain hermetic in tests and not read host cpufreq/boost"
+    );
     assert_eq!(app.tuned_param_count(&hw), 0);
     assert!(co::get_co(&transport, &hw)
         .unwrap()
