@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.6] - 2026-12-14
+- **Bursty AVX2/FMA Transient + FFT Core-Cycler Workload (`#46`):**
+  - Added `BenchWorkload::Transient` (`--workload transient` / `fft` / `avx2` across CLI, TUI, and GUI): executes a runtime-detected 256-bit `AVX2`/`FMA` FP64 radix-2 FFT butterfly + dense YMM FMA burst with dual-pass bit-exact verification interleaved with micro-idle transitions to trigger Ryzen peak-boost-to-AVX2 Vdroop transients.
+- **Automated Per-Core Curve Optimizer Sweep (`--per-core`, `#46`):**
+  - Added `zensmu sweep --per-core` (plus `Scope[P]: Per-Core` in `zensmu top` and `Per-Core Auto-Tune` in `zensmu-gui`): steps through CO offsets per active core, immediately backs off any failing core to its last passing offset, continues pushing deeper on remaining healthy cores, and reports/applies (`--keep-last-passed`) the resulting per-core curve (`C0:-25, C1:-28, ...`).
+
 ## [v0.13.5] - 2026-12-14
 - **Fix `--auto-driver` unload on `sudo` expiry and in-TUI elevation (`#46`):**
   - Hand off `ryzen_smu` unload ownership across `S` (`sudo`) elevation so the elevated root child cleanly unloads `ryzen_smu` on exit (and keep parent ownership if elevation is cancelled).
