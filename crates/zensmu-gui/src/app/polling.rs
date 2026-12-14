@@ -152,6 +152,12 @@ impl ZensmuApp {
         };
 
         let selected = self.bench.selected_cores(hw.topology.physical_cores);
+        if selected.is_empty() {
+            let msg = "Select at least one core before starting Core-Cycler.".to_string();
+            self.bench.error = Some(msg.clone());
+            self.set_toast(ToastLevel::Warning, msg);
+            return;
+        }
         let cfg = BenchConfig {
             cores: if selected.len() == hw.topology.physical_cores {
                 Vec::new()

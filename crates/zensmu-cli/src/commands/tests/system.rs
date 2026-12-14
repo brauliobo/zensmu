@@ -42,10 +42,12 @@ fn parses_telemetry_top_profile_rollback_reset_completions() {
         Command::Top {
             interval,
             auto_driver,
+            auto_driver_owned,
             tab,
         } => {
             assert_eq!(interval, "200ms");
             assert!(auto_driver);
+            assert!(!auto_driver_owned);
             assert_eq!(tab.as_deref(), Some("cpu"));
         }
         other => panic!("unexpected command: {other:?}"),

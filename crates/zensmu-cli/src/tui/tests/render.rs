@@ -663,6 +663,12 @@ fn issue46_monitor_peaks_charts_core_picker_memory_channel_and_elevate() {
     assert_eq!(app.bench.selected_cores(&hw).len(), 6);
     app.handle_key(press(KeyCode::Char('a')), &transport, &hw);
     assert_eq!(app.bench.selected_cores(&hw).len(), 8);
+    app.handle_key(press(KeyCode::Char('N')), &transport, &hw);
+    assert!(app.bench.selected_cores(&hw).is_empty());
+    app.handle_key(press(KeyCode::Char('g')), &transport, &hw);
+    assert!(!app.bench.running);
+    app.handle_key(press(KeyCode::Char('a')), &transport, &hw);
+    assert_eq!(app.bench.selected_cores(&hw).len(), 8);
 
     // Phase 4: Memory ZenTimings single-channel view + channel cycling
     app.active_tab = ViewTab::Memory;

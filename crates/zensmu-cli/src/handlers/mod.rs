@@ -125,8 +125,16 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
         Command::Top {
             interval,
             auto_driver,
+            auto_driver_owned,
             tab,
-        } => monitoring::cmd_top(cli, &transport, interval, *auto_driver, tab.as_deref()),
+        } => monitoring::cmd_top(
+            cli,
+            &transport,
+            interval,
+            *auto_driver,
+            *auto_driver_owned,
+            tab.as_deref(),
+        ),
         Command::Profile { action } => profile::cmd_profile(cli, &transport, action),
         Command::Persist(persist_cmd) => persist::cmd_persist(cli, &transport, persist_cmd),
         Command::Rollback => persist::cmd_rollback(cli, &transport),

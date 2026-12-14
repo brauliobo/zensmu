@@ -49,17 +49,25 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                     {
                         stop_clicked = true;
                     }
-                } else if ui
-                    .add_enabled(
-                        app.hw.is_some() && !app.memtest.running && !app.runner.is_busy(),
-                        cta_button("Run Core-Cycler", CTA_EMERALD),
-                    )
-                    .on_hover_text(
-                        "Pin deterministic self-checking stress threads core-by-core without root",
-                    )
-                    .clicked()
-                {
-                    start_clicked = true;
+                } else {
+                    let has_selected_cores = app
+                        .hw
+                        .as_ref()
+                        .is_some_and(|hw| !app.bench.selected_cores(hw.topology.physical_cores).is_empty());
+                    if ui
+                        .add_enabled(
+                            has_selected_cores && !app.memtest.running && !app.runner.is_busy(),
+                            cta_button("Run Core-Cycler", CTA_EMERALD),
+                        )
+                        .on_hover_text(if has_selected_cores {
+                            "Pin deterministic self-checking stress threads core-by-core without root"
+                        } else {
+                            "Select at least one core below to run Core-Cycler"
+                        })
+                        .clicked()
+                    {
+                        start_clicked = true;
+                    }
                 }
             },
         );
@@ -120,15 +128,18 @@ pub(super) fn render_core_cycler_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &eg
                         if resp.changed() {
                             if enabled {
                                 app.bench.excluded_cores.remove(&core);
-                            } else if app.bench.selected_cores(total as usize).len() > 1 {
+                            } else {
                                 app.bench.excluded_cores.insert(core);
                             }
                         }
                     }
-                    if !app.bench.excluded_cores.is_empty()
-                        && ui.small_button("Select All").clicked()
-                    {
+                    if !app.bench.excluded_cores.is_empty() && ui.small_button("All").clicked() {
                         app.bench.excluded_cores.clear();
+                    }
+                    if !app.bench.selected_cores(total as usize).is_empty()
+                        && ui.small_button("None").clicked()
+                    {
+                        app.bench.excluded_cores = (0..total).collect();
                     }
                 });
             }

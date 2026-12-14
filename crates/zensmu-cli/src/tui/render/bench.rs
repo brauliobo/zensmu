@@ -266,7 +266,7 @@ fn build_controls_lines(
         let total = hw.topology.physical_cores.max(1) as u32;
         let cursor = app.bench.core_cursor.min(total - 1);
         let mut core_spans = vec![Span::styled(
-            "Cores [↑/↓ o:toggle a:all]: ",
+            "Cores [↑/↓ o:toggle a:all N:none]: ",
             Style::default().fg(palette::MUTED),
         )];
         for core in 0..total {

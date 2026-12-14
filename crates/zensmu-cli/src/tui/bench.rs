@@ -375,11 +375,6 @@ impl App {
                 if self.bench.excluded_cores.contains(&core) {
                     self.bench.excluded_cores.remove(&core);
                     self.set_flash(format!("Core {core} enabled for Core-Cycler"));
-                } else if self.bench.selected_cores(hw).len() <= 1 {
-                    self.set_flash_kind(
-                        "At least one core must remain selected for Core-Cycler",
-                        FlashKind::Warn,
-                    );
                 } else {
                     self.bench.excluded_cores.insert(core);
                     self.set_flash(format!("Core {core} excluded from Core-Cycler"));
@@ -391,6 +386,13 @@ impl App {
                     "All {} physical cores selected for Core-Cycler",
                     hw.topology.physical_cores
                 ));
+            }
+            KeyCode::Char('N') | KeyCode::Char('u')
+                if self.bench.mode == TuiTestMode::CoreCycler =>
+            {
+                let total = hw.topology.physical_cores.max(1) as u32;
+                self.bench.excluded_cores = (0..total).collect();
+                self.set_flash("All cores unchecked — toggle cores with 'o' or press 'a' for all");
             }
             KeyCode::Char('k') if self.bench.mode == TuiTestMode::UndervoltSweep => {
                 self.bench.keep_last_passed = !self.bench.keep_last_passed;
@@ -439,6 +441,13 @@ impl App {
             return;
         }
         let selected = self.bench.selected_cores(hw);
+        if selected.is_empty() {
+            self.set_flash_kind(
+                "No cores selected — toggle at least one core ('o') or press 'a' for all",
+                FlashKind::Warn,
+            );
+            return;
+        }
         let cfg = BenchConfig {
             cores: if selected.len() == hw.topology.physical_cores {
                 Vec::new()

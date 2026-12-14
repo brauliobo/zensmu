@@ -138,7 +138,10 @@ struct AutoDriverGuard {
 }
 
 impl AutoDriverGuard {
-    fn acquire(auto_driver: bool, sysfs_path: &Path) -> Result<Self> {
+    fn acquire(auto_driver: bool, auto_driver_owned: bool, sysfs_path: &Path) -> Result<Self> {
+        if auto_driver_owned {
+            return Ok(Self { loaded_by_us: true });
+        }
         if !auto_driver || sysfs_path.exists() {
             return Ok(Self {
                 loaded_by_us: false,
@@ -160,8 +163,42 @@ impl AutoDriverGuard {
 
 impl Drop for AutoDriverGuard {
     fn drop(&mut self) {
-        if self.loaded_by_us {
-            let _ = run_modprobe(&["-r", "ryzen_smu"]);
+        if !self.loaded_by_us {
+            return;
+        }
+        if crate::doctor::is_effective_root() {
+            match std::process::Command::new("modprobe")
+                .args(["-r", "ryzen_smu"])
+                .status()
+            {
+                Ok(s) if s.success() => {}
+                Ok(s) => eprintln!(
+                    "zensmu: warning: failed to unload ryzen_smu (modprobe exited with {s})"
+                ),
+                Err(e) => eprintln!("zensmu: warning: failed to unload ryzen_smu: {e}"),
+            }
+            return;
+        }
+
+        // Try cached sudo credentials silently first; if expired, prompt clearly on stderr.
+        let non_interactive_ok = std::process::Command::new("sudo")
+            .args(["-n", "modprobe", "-r", "ryzen_smu"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if non_interactive_ok {
+            return;
+        }
+
+        eprintln!("zensmu: sudo credentials expired — enter password to unload ryzen_smu:");
+        match std::process::Command::new("sudo")
+            .args(["modprobe", "-r", "ryzen_smu"])
+            .status()
+        {
+            Ok(s) if s.success() => {}
+            _ => eprintln!(
+                "zensmu: warning: could not unload ryzen_smu (run `sudo modprobe -r ryzen_smu` manually)"
+            ),
         }
     }
 }
@@ -185,6 +222,7 @@ pub(super) fn cmd_top(
     transport: &zensmu_core::transport::sysfs::SysfsTransport,
     interval: &str,
     auto_driver: bool,
+    auto_driver_owned: bool,
     tab: Option<&str>,
 ) -> Result<CliOutcome> {
     let interval_ms = bounds::parse_duration_ms(interval)?;
@@ -192,7 +230,8 @@ pub(super) fn cmd_top(
         .sysfs_path
         .as_deref()
         .unwrap_or_else(|| Path::new(zensmu_core::transport::sysfs::DEFAULT_SYSFS_PATH));
-    let mut driver_guard = AutoDriverGuard::acquire(auto_driver, effective_sysfs)?;
+    let mut driver_guard =
+        AutoDriverGuard::acquire(auto_driver, auto_driver_owned, effective_sysfs)?;
     let hw = probe_hw(cli, transport)?;
     let elevated = tui::run_tui(
         std::sync::Arc::new(transport.clone()),
@@ -201,13 +240,14 @@ pub(super) fn cmd_top(
             interval_ms,
             initial_tab: tab.map(str::to_string),
             auto_driver,
+            auto_driver_owned: driver_guard.loaded_by_us,
             sysfs_path: cli.sysfs_path.clone(),
         },
         zensmu_core::safety::snapshot::SnapshotStore::new(super::state_dir(cli)),
         super::persist_paths(cli),
     )?;
     if elevated {
-        // Elevated child took ownership of --auto-driver if enabled.
+        // Elevated root child took ownership of unloading ryzen_smu on exit.
         driver_guard.disarm();
     }
     Ok(CliOutcome::Success)

@@ -47,13 +47,14 @@ pub struct TuiLaunchOptions {
     pub interval_ms: u64,
     pub initial_tab: Option<String>,
     pub auto_driver: bool,
+    pub auto_driver_owned: bool,
     pub sysfs_path: Option<std::path::PathBuf>,
 }
 
 /// Run the interactive `zensmu top` terminal dashboard.
 ///
 /// Returns `Ok(true)` if the user triggered seamless `sudo` privilege elevation
-/// (`'E'` key while unprivileged) and the elevated child process ran to completion.
+/// (`'S'` key while unprivileged) and the elevated child process ran to completion.
 pub fn run_tui(
     runtime_transport: std::sync::Arc<dyn zensmu_core::transport::SmuTransport>,
     hw: &zensmu_core::hw::identity::HardwareContext,
@@ -104,10 +105,13 @@ pub fn run_tui(
         if opts.auto_driver {
             cmd.arg("--auto-driver");
         }
-        let _ = cmd.status().map_err(|e| {
+        if opts.auto_driver_owned {
+            cmd.arg("--auto-driver-owned");
+        }
+        let status = cmd.status().map_err(|e| {
             zensmu_core::Error::InvalidInput(format!("failed to launch sudo elevation: {e}"))
         })?;
-        return Ok(true);
+        return Ok(status.success());
     }
 
     Ok(false)

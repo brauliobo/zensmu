@@ -494,7 +494,10 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
         ),
         help_entry("[ / ] / x", "Monitor: Left/Right chart metric · Reset session max peaks"),
         help_entry("c / v / b", "Memory: Cycle channel (ZenTimings/All) · Extra view · BIOS AOD"),
-        help_entry("↑/↓ / o / a", "Test (Core-Cycler): Select core · Toggle core · Select all"),
+        help_entry(
+            "↑/↓ / o / a / N",
+            "Test (Core-Cycler): Select · Toggle · All · None",
+        ),
         help_entry("k / e", "Test: keep deepest CO · Export sweep Markdown"),
         help_entry(
             "P / E / s / C",

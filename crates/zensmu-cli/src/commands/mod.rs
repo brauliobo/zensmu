@@ -208,6 +208,9 @@ pub enum Command {
         /// Auto-load ryzen_smu on launch (if unloaded) and unload it on exit
         #[arg(long)]
         auto_driver: bool,
+        /// Internal: handed off across sudo elevation when the parent loaded ryzen_smu
+        #[arg(long, hide = true)]
+        auto_driver_owned: bool,
         /// Initial tab to open (monitor, cpu, memory, test, system)
         #[arg(long, value_name = "TAB")]
         tab: Option<String>,
