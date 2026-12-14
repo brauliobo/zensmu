@@ -67,6 +67,7 @@ fn validate_sweep_config_checks_co_bounds_and_inputs() {
         cooldown_secs: 0,
         allow_extreme: false,
         inherit_cmd_output: false,
+        per_core: false,
     };
     let ops = validate_sweep_config(&transport, &cfg, &hw).unwrap();
     assert_eq!(ops.len(), 3);
@@ -113,6 +114,7 @@ fn run_undervolt_sweep_builtin_workload_with_mock_transport() {
         cooldown_secs: 0,
         allow_extreme: false,
         inherit_cmd_output: false,
+        per_core: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let mut progress_count = 0usize;
@@ -160,6 +162,7 @@ fn run_undervolt_sweep_custom_command_stops_on_nonzero_exit() {
         cooldown_secs: 0,
         allow_extreme: false,
         inherit_cmd_output: false,
+        per_core: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let report = run_undervolt_sweep(&transport, &hw, &cfg, &stop, |_| {}).unwrap();
@@ -191,6 +194,8 @@ fn format_sweep_markdown_renders_comparison_table() {
         cancelled: false,
         dmesg_readable: true,
         last_passed_co: Some(-30),
+        per_core: false,
+        recommended_per_core: std::collections::BTreeMap::new(),
         restored_state: Some("restored pre-sweep CO snapshot".into()),
         results: vec![
             SweepStepResult {
@@ -260,6 +265,7 @@ fn successful_workload_does_not_mask_failed_recovery() {
         cooldown_secs: 0,
         allow_extreme: false,
         inherit_cmd_output: false,
+        per_core: false,
     };
     let before = capture_snapshot(&mock, &hw).unwrap();
     let planned = validate_sweep_config(&mock, &config, &hw).unwrap();
@@ -317,6 +323,7 @@ fn inherited_tostop_terminal_rejects_external_sweep_before_any_write() {
             cooldown_secs: 0,
             allow_extreme: false,
             inherit_cmd_output: true,
+            per_core: false,
         };
         let err = run_undervolt_sweep(&mock, &hw, &cfg, &Arc::new(AtomicBool::new(false)), |_| {})
             .unwrap_err();
@@ -397,6 +404,7 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
             cooldown_secs: 0,
             allow_extreme: false,
             inherit_cmd_output: false,
+            per_core: false,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let timeout_stop = stop.clone();
@@ -423,4 +431,35 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
             }
         }
     }
+}
+
+#[test]
+fn per_core_sweep_with_transient_workload_records_recommended_curve() {
+    let mock = MockTransport::granite_ridge_9700x();
+    let mut hw = mock_hw(Codename::GraniteRidge, &mock);
+    hw.topology = CpuTopology::synthetic(1, 2, 1);
+
+    let cfg = SweepConfig {
+        steps: vec![0, -10],
+        workload: SweepWorkload::BuiltIn {
+            workload: BenchWorkload::Transient,
+            duration_secs: 1,
+            threads: None,
+        },
+        sample_interval_ms: 100,
+        cooldown_secs: 0,
+        allow_extreme: false,
+        inherit_cmd_output: false,
+        per_core: true,
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let report = run_undervolt_sweep(&mock, &hw, &cfg, &stop, |_| {}).unwrap();
+    assert!(report.passed);
+    assert!(report.per_core);
+    assert_eq!(report.recommended_per_core.get(&0), Some(&-10));
+    assert_eq!(report.recommended_per_core.get(&1), Some(&-10));
+    let md = format_sweep_markdown(&report);
+    assert!(md.contains("Recommended per-core CO"), "{md}");
+    assert!(md.contains("C0:-10"), "{md}");
 }

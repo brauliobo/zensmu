@@ -54,16 +54,19 @@ pub enum BenchWorkload {
     Cache,
     /// Large-working-set DRAM / IMC / FCLK stress exceeding CPU L3 cache with bit-exact verification.
     Memory,
+    /// Bursty AVX2/FMA FP64 FFT + idle-to-boost transient stress tailored to expose Curve Optimizer Vdroop.
+    Transient,
 }
 
 impl BenchWorkload {
     /// Ordered list of all built-in deterministic stress workloads.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Mixed,
         Self::Integer,
         Self::FloatingPoint,
         Self::Cache,
         Self::Memory,
+        Self::Transient,
     ];
 
     /// Cycle to the next built-in workload in [`Self::ALL`].
@@ -73,7 +76,8 @@ impl BenchWorkload {
             Self::Integer => Self::FloatingPoint,
             Self::FloatingPoint => Self::Cache,
             Self::Cache => Self::Memory,
-            Self::Memory => Self::Mixed,
+            Self::Memory => Self::Transient,
+            Self::Transient => Self::Mixed,
         }
     }
 
@@ -85,6 +89,7 @@ impl BenchWorkload {
             Self::FloatingPoint => "fp",
             Self::Cache => "cache",
             Self::Memory => "memory",
+            Self::Transient => "transient",
         }
     }
 
@@ -96,6 +101,7 @@ impl BenchWorkload {
             Self::FloatingPoint => "floating-point",
             Self::Cache => "cache",
             Self::Memory => "memory",
+            Self::Transient => "transient",
         }
     }
 
@@ -107,11 +113,12 @@ impl BenchWorkload {
             Self::FloatingPoint => "FP",
             Self::Cache => "Cache",
             Self::Memory => "Memory (DRAM)",
+            Self::Transient => "Transient (AVX2/FFT)",
         }
     }
 
     /// Parse a workload name case-insensitively (`mixed`, `integer`/`int`,
-    /// `floating-point`/`fp`/`float`, `cache`, `memory`/`mem`/`dram`).
+    /// `floating-point`/`fp`/`float`, `cache`, `memory`/`mem`/`dram`, `transient`/`fft`/`avx2`).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "mixed" => Some(Self::Mixed),
@@ -119,6 +126,7 @@ impl BenchWorkload {
             "floating-point" | "floating_point" | "fp" | "float" => Some(Self::FloatingPoint),
             "cache" => Some(Self::Cache),
             "memory" | "mem" | "dram" => Some(Self::Memory),
+            "transient" | "fft" | "avx2" => Some(Self::Transient),
             _ => None,
         }
     }

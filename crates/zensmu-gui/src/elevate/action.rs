@@ -154,6 +154,7 @@ pub enum CliAction {
         workload: BenchWorkload,
         cooldown_secs: u64,
         keep_last_passed: bool,
+        per_core: bool,
         allow_extreme: bool,
         custom_cmd: Option<String>,
         dry_run: bool,
@@ -473,6 +474,7 @@ impl CliAction {
                 workload,
                 cooldown_secs,
                 keep_last_passed,
+                per_core,
                 allow_extreme,
                 custom_cmd,
                 ..
@@ -482,6 +484,7 @@ impl CliAction {
                 workload,
                 cooldown_secs,
                 keep_last_passed,
+                per_core,
                 allow_extreme,
                 custom_cmd,
                 dry_run: false,
@@ -943,6 +946,7 @@ impl CliAction {
                 workload,
                 cooldown_secs,
                 keep_last_passed,
+                per_core,
                 allow_extreme,
                 custom_cmd,
                 dry_run,
@@ -968,6 +972,9 @@ impl CliAction {
                 }
                 args.push("--cooldown".into());
                 args.push(format!("{cooldown_secs}s"));
+                if *per_core {
+                    args.push("--per-core".into());
+                }
                 if *keep_last_passed {
                     args.push("--keep-last-passed".into());
                 }

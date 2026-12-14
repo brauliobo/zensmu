@@ -19,10 +19,20 @@ use crate::ops::co;
 use crate::transport::SmuTransport;
 use crate::types::PlannedOp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 pub use format::format_sweep_markdown;
 pub use runner::run_undervolt_sweep;
+
+/// Format a per-core Curve Optimizer map as a compact `C0:-25, C1:-28, ...` summary.
+pub fn format_per_core_curve(curve: &BTreeMap<u32, i32>) -> String {
+    curve
+        .iter()
+        .map(|(c, m)| format!("C{c}:{m:+}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Finish a sweep before reporting its result. Even keep-last-passed needs a
 /// recovery plan when the first step fails or the selected CO cannot be applied.
@@ -35,19 +45,41 @@ pub fn finish_sweep(
     allow_extreme: bool,
     rollback: &crate::session::ConfirmationRollback,
 ) -> bool {
-    let keep_error = match report.last_passed_co.filter(|_| keep_last_passed) {
-        Some(co) => match co::set_co_all(transport, hw, co, allow_extreme, false) {
-            Ok(_) => {
-                report.restored_state = Some(format!("kept deepest passing CO {co:+}"));
-                return true;
+    let keep_error =
+        if keep_last_passed && report.per_core && !report.recommended_per_core.is_empty() {
+            let updates: Vec<(u32, i32)> = report
+                .recommended_per_core
+                .iter()
+                .map(|(&c, &m)| (c, m))
+                .collect();
+            match co::set_co_cores(transport, hw, &updates, allow_extreme, false) {
+                Ok(_) => {
+                    report.restored_state = Some(format!(
+                        "kept per-core CO [{}]",
+                        format_per_core_curve(&report.recommended_per_core)
+                    ));
+                    return true;
+                }
+                Err(error) => {
+                    report.passed = false;
+                    Some(format!("failed to apply per-core CO: {error}"))
+                }
             }
-            Err(error) => {
-                report.passed = false;
-                Some(format!("failed to apply CO {co:+}: {error}"))
+        } else {
+            match report.last_passed_co.filter(|_| keep_last_passed) {
+                Some(co) => match co::set_co_all(transport, hw, co, allow_extreme, false) {
+                    Ok(_) => {
+                        report.restored_state = Some(format!("kept deepest passing CO {co:+}"));
+                        return true;
+                    }
+                    Err(error) => {
+                        report.passed = false;
+                        Some(format!("failed to apply CO {co:+}: {error}"))
+                    }
+                },
+                None => None,
             }
-        },
-        None => None,
-    };
+        };
     let result = rollback.restore(transport, hw);
     let completed = keep_error.is_none() && result.is_ok();
     let restore = match result {
@@ -139,6 +171,10 @@ pub struct SweepConfig {
     pub allow_extreme: bool,
     /// Forward external command stdout/stderr directly to the terminal instead of capturing it.
     pub inherit_cmd_output: bool,
+    /// When true, test each core individually per step and automatically back off failing cores
+    /// while deeper offsets continue on remaining healthy cores.
+    #[serde(default)]
+    pub per_core: bool,
 }
 
 /// Outcome of a single CO step in an undervolt sweep.
@@ -259,6 +295,10 @@ pub struct SweepReport {
     pub cancelled: bool,
     pub dmesg_readable: bool,
     pub last_passed_co: Option<i32>,
+    #[serde(default)]
+    pub per_core: bool,
+    #[serde(default)]
+    pub recommended_per_core: BTreeMap<u32, i32>,
     pub restored_state: Option<String>,
     pub results: Vec<SweepStepResult>,
 }
@@ -438,7 +478,11 @@ pub fn validate_sweep_config(
 
     let mut planned = Vec::with_capacity(config.steps.len());
     for &margin in &config.steps {
-        let step_ops = co::set_co_all(transport, hw, margin, config.allow_extreme, true)?;
+        let step_ops = if config.per_core {
+            co::set_co_cores(transport, hw, &[(0, margin)], config.allow_extreme, true)?
+        } else {
+            co::set_co_all(transport, hw, margin, config.allow_extreme, true)?
+        };
         planned.extend(step_ops);
     }
 

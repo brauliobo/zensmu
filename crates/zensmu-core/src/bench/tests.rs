@@ -159,6 +159,7 @@ fn all_five_workloads_pass_deterministic_self_check() {
         BenchWorkload::FloatingPoint,
         BenchWorkload::Cache,
         BenchWorkload::Memory,
+        BenchWorkload::Transient,
     ] {
         for batch in 0..3u64 {
             let res = run_workload_batch(workload, &mut cache_buf, batch);
@@ -251,6 +252,9 @@ fn workload_and_status_display_parse_and_serde_roundtrip() {
     assert_eq!(BenchWorkload::FloatingPoint.to_string(), "floating-point");
     assert_eq!(BenchWorkload::Cache.to_string(), "cache");
     assert_eq!(BenchWorkload::Memory.to_string(), "memory");
+    assert_eq!(BenchWorkload::Transient.to_string(), "transient");
+    assert_eq!(BenchWorkload::parse("fft"), Some(BenchWorkload::Transient));
+    assert_eq!(BenchWorkload::parse("avx2"), Some(BenchWorkload::Transient));
 
     assert_eq!(
         BenchWorkload::parse("FP"),

@@ -59,6 +59,13 @@ pub fn format_sweep_markdown(report: &SweepReport) -> String {
     if let Some(best) = report.last_passed_co {
         let _ = writeln!(out, "- **Deepest passing CO:** `{best}`");
     }
+    if report.per_core && !report.recommended_per_core.is_empty() {
+        let _ = writeln!(
+            out,
+            "- **Recommended per-core CO:** `{}`",
+            super::format_per_core_curve(&report.recommended_per_core)
+        );
+    }
     if let Some(ref restored) = report.restored_state {
         let _ = writeln!(out, "- **Post-sweep state:** {restored}");
     }
@@ -66,7 +73,12 @@ pub fn format_sweep_markdown(report: &SweepReport) -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "| CO (all-core) | Status | Tctl peak / avg | Avg all-core clock | PPT peak / avg | Duration | MCEs |"
+        "| {} | Status | Tctl peak / avg | Avg all-core clock | PPT peak / avg | Duration | MCEs |",
+        if report.per_core {
+            "CO (per-core)"
+        } else {
+            "CO (all-core)"
+        }
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
 

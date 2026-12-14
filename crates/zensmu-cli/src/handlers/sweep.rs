@@ -85,6 +85,7 @@ pub(super) fn cmd_sweep(
         cooldown_secs,
         allow_extreme: cli.allow_extreme,
         inherit_cmd_output: sweep.show_cmd_output,
+        per_core: sweep.per_core,
     };
 
     // Upfront dry-run validation of every CO step + bounds + capability checks.

@@ -360,6 +360,8 @@ fn tui_test_sweep_tab_controls_dry_run_modal_results_and_markdown_export() {
         cancelled: false,
         dmesg_readable: true,
         last_passed_co: Some(-20),
+        per_core: false,
+        recommended_per_core: std::collections::BTreeMap::new(),
         restored_state: Some("kept deepest passing CO -20 (--keep-last-passed)".into()),
         results: vec![SweepStepResult {
             step_index: 1,
@@ -536,6 +538,8 @@ fn tui_responsive_across_ultra_narrow_standard_and_wide_terminals() {
         cancelled: false,
         dmesg_readable: true,
         last_passed_co: Some(-20),
+        per_core: false,
+        recommended_per_core: std::collections::BTreeMap::new(),
         restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
         results: vec![SweepStepResult {
             step_index: 1,

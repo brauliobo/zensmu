@@ -145,6 +145,9 @@ pub enum BenchWorkloadArg {
     /// Large-working-set DRAM / UMC / FCLK stress exceeding L3 cache
     #[value(name = "memory", aliases = ["mem", "dram"])]
     Memory,
+    /// Bursty AVX2/FMA FP64 FFT + idle-to-boost transient stress for Curve Optimizer Vdroop
+    #[value(name = "transient", aliases = ["fft", "avx2"])]
+    Transient,
 }
 
 impl From<BenchWorkloadArg> for BenchWorkload {
@@ -155,6 +158,7 @@ impl From<BenchWorkloadArg> for BenchWorkload {
             BenchWorkloadArg::Fp => BenchWorkload::FloatingPoint,
             BenchWorkloadArg::Cache => BenchWorkload::Cache,
             BenchWorkloadArg::Memory => BenchWorkload::Memory,
+            BenchWorkloadArg::Transient => BenchWorkload::Transient,
         }
     }
 }
@@ -173,7 +177,7 @@ pub struct TestCommand {
     #[arg(short = 'p', long, default_value_t = 1, value_name = "N")]
     pub passes: u32,
 
-    /// Deterministic self-verifying stress workload (mixed, integer, fp, cache, memory)
+    /// Deterministic self-verifying stress workload (mixed, integer, fp, cache, memory, transient)
     #[arg(short = 'w', long, value_enum, default_value_t = BenchWorkloadArg::Mixed)]
     pub workload: BenchWorkloadArg,
 
@@ -218,9 +222,13 @@ pub struct SweepCommand {
     #[arg(short = 'd', long, default_value = "30s", value_name = "DURATION")]
     pub duration: String,
 
-    /// Built-in deterministic all-core stress workload (mixed, integer, fp, cache, memory)
+    /// Built-in deterministic stress workload (mixed, integer, fp, cache, memory, transient)
     #[arg(short = 'w', long, value_enum, default_value_t = BenchWorkloadArg::Mixed)]
     pub workload: BenchWorkloadArg,
+
+    /// Automatically tune each physical core individually: backs off failing cores to their last passing CO while remaining cores push deeper
+    #[arg(long)]
+    pub per_core: bool,
 
     /// Worker thread count for the built-in all-core workload (default: all logical CPUs)
     #[arg(short = 't', long, value_name = "N")]

@@ -230,6 +230,19 @@ fn build_controls_lines(
                         palette::GREEN
                     }),
                 ),
+                Span::styled("  Scope[P]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    if app.bench.sweep_per_core {
+                        "Per-Core"
+                    } else {
+                        "All-Core"
+                    },
+                    Style::default().fg(if app.bench.sweep_per_core {
+                        palette::TEAL
+                    } else {
+                        palette::FG
+                    }),
+                ),
             ])
         }
     };

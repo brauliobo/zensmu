@@ -637,6 +637,10 @@ where
 {
     validate_sweep_config(transport, config, hw)?;
 
+    if config.per_core {
+        return run_per_core_sweep(transport, hw, config, stop_flag, on_progress);
+    }
+
     let suite_start = Instant::now();
     let total_steps = config.steps.len();
     let sample_interval = Duration::from_millis(config.sample_interval_ms);
@@ -793,36 +797,24 @@ where
         }
 
         // Cooldown between consecutive steps (skip after the final step).
-        if step_index < total_steps && !cooldown.is_zero() {
-            let cd_start = Instant::now();
-            while cd_start.elapsed() < cooldown {
-                if stop_flag.load(Ordering::Relaxed) {
-                    cancelled = true;
-                    break;
-                }
-                let tctl = pm_table::read_telemetry(transport, hw)
-                    .ok()
-                    .and_then(|s| s.tctl_value_c);
-                on_progress(&SweepProgress {
-                    step_index,
-                    total_steps,
-                    co_margin,
-                    phase: SweepPhase::Cooldown,
-                    elapsed_secs: cd_start.elapsed().as_secs_f64(),
-                    target_secs: Some(config.cooldown_secs),
-                    latest_all_core_mhz: None,
-                    latest_temp_c: tctl,
-                    latest_power_w: None,
-                });
-                let left = cooldown.saturating_sub(cd_start.elapsed());
-                if left.is_zero() {
-                    break;
-                }
-                thread::sleep(left.min(sample_interval).min(poll_slice * 4));
-            }
-            if cancelled {
-                break;
-            }
+        if step_index < total_steps
+            && !cooldown.is_zero()
+            && run_sweep_cooldown(
+                transport,
+                hw,
+                step_index,
+                total_steps,
+                co_margin,
+                cooldown,
+                config.cooldown_secs,
+                sample_interval,
+                poll_slice,
+                stop_flag,
+                &mut on_progress,
+            )
+        {
+            cancelled = true;
+            break;
         }
     }
 
@@ -837,7 +829,370 @@ where
         cancelled,
         dmesg_readable: any_dmesg_readable,
         last_passed_co,
+        per_core: false,
+        recommended_per_core: std::collections::BTreeMap::new(),
         restored_state: None,
         results,
     })
+}
+
+/// Automated per-core Curve Optimizer sweep: applies each CO step to all still-active
+/// cores, tests each active core individually, backs off any failing core immediately to
+/// its last passing offset, and continues pushing deeper on the remaining healthy cores.
+fn run_per_core_sweep<F>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    config: &SweepConfig,
+    stop_flag: &Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<SweepReport>
+where
+    F: FnMut(&SweepProgress),
+{
+    use crate::bench::{run_core_cycler, BenchConfig, CoreBenchStatus};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let suite_start = Instant::now();
+    let total_steps = config.steps.len();
+    let sample_interval = Duration::from_millis(config.sample_interval_ms);
+    let cooldown = Duration::from_secs(config.cooldown_secs);
+    let poll_slice = Duration::from_millis(POLL_SLICE_MS);
+
+    let total_cores = hw.topology.physical_cores.max(1) as u32;
+    let mut active_cores: BTreeSet<u32> = (0..total_cores).collect();
+    let mut best_per_core: BTreeMap<u32, i32> = BTreeMap::new();
+    let mut results = Vec::with_capacity(total_steps);
+    let mut last_passed_co: Option<i32> = None;
+    let mut cancelled = false;
+    let mut any_dmesg_readable = false;
+
+    for (idx, &co_margin) in config.steps.iter().enumerate() {
+        let step_index = idx + 1;
+        if active_cores.is_empty() {
+            break;
+        }
+        if stop_flag.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+
+        let active_vec: Vec<u32> = active_cores.iter().copied().collect();
+        on_progress(&SweepProgress {
+            step_index,
+            total_steps,
+            co_margin,
+            phase: SweepPhase::Applying,
+            elapsed_secs: 0.0,
+            target_secs: config.workload.target_duration_secs(),
+            latest_all_core_mhz: None,
+            latest_temp_c: None,
+            latest_power_w: None,
+        });
+
+        let updates: Vec<(u32, i32)> = active_vec.iter().map(|&c| (c, co_margin)).collect();
+        if let Err(err) = co::set_co_cores(transport, hw, &updates, config.allow_extreme, false) {
+            results.push(SweepStepResult {
+                step_index,
+                co_margin,
+                status: SweepStepStatus::FailedApply,
+                exit_code: None,
+                duration_secs: 0.0,
+                iterations: None,
+                peak_temp_c: None,
+                avg_temp_c: None,
+                peak_all_core_mhz: None,
+                avg_all_core_mhz: None,
+                peak_power_w: None,
+                avg_power_w: None,
+                mce_delta_corrected: 0,
+                mce_delta_uncorrected: 0,
+                new_mce_lines: Vec::new(),
+                error: Some(err.to_string()),
+            });
+            break;
+        }
+
+        let step_start = Instant::now();
+        let mut step_peak_temp: Option<f32> = None;
+        let mut step_peak_power: Option<f32> = None;
+        let mut step_peak_mhz: Option<f32> = None;
+        let mut step_iters = 0u64;
+        let mut step_ce = 0u64;
+        let mut step_ue = 0u64;
+        let mut step_mce_lines: Vec<String> = Vec::new();
+        let mut failed_this_step: Vec<u32> = Vec::new();
+        let mut passed_this_step = 0usize;
+
+        match &config.workload {
+            SweepWorkload::BuiltIn {
+                workload,
+                duration_secs,
+                ..
+            } => {
+                let bench_cfg = BenchConfig {
+                    cores: active_vec.clone(),
+                    duration_per_core_secs: *duration_secs,
+                    passes: 1,
+                    workload: *workload,
+                    sample_interval_ms: config.sample_interval_ms,
+                    stop_on_error: false,
+                };
+                let target_total_secs = (*duration_secs).saturating_mul(active_vec.len() as u64);
+                let bench_report = run_core_cycler(transport, hw, &bench_cfg, stop_flag, |p| {
+                    on_progress(&SweepProgress {
+                        step_index,
+                        total_steps,
+                        co_margin,
+                        phase: SweepPhase::Running,
+                        elapsed_secs: step_start.elapsed().as_secs_f64(),
+                        target_secs: Some(target_total_secs),
+                        latest_all_core_mhz: p.latest_freq_mhz,
+                        latest_temp_c: p.latest_temp_c,
+                        latest_power_w: None,
+                    });
+                })?;
+
+                any_dmesg_readable |= bench_report.dmesg_readable;
+                if bench_report.cancelled {
+                    cancelled = true;
+                }
+                for r in &bench_report.results {
+                    step_iters = step_iters.saturating_add(r.iterations);
+                    step_ce = step_ce.saturating_add(r.mce_delta_corrected);
+                    step_ue = step_ue.saturating_add(r.mce_delta_uncorrected);
+                    step_mce_lines.extend(r.new_mce_lines.iter().cloned());
+                    if let Some(t) = r.peak_temp_c {
+                        update_max(&mut step_peak_temp, t);
+                    }
+                    if let Some(p) = r.peak_power_w {
+                        update_max(&mut step_peak_power, p);
+                    }
+                    if let Some(m) = r.peak_freq_mhz {
+                        update_max(&mut step_peak_mhz, m);
+                    }
+                    match r.status {
+                        CoreBenchStatus::Passed => {
+                            best_per_core.insert(r.core_index, co_margin);
+                            passed_this_step += 1;
+                        }
+                        CoreBenchStatus::Cancelled => {
+                            cancelled = true;
+                        }
+                        CoreBenchStatus::FailedMce | CoreBenchStatus::FailedCompute => {
+                            failed_this_step.push(r.core_index);
+                        }
+                    }
+                }
+            }
+            SweepWorkload::ShellCommand { .. } | SweepWorkload::Command { .. } => {
+                // External command in per-core mode: run once per active core, setting
+                // ZENSMU_SWEEP_CORE so scripts (e.g. taskset / y-cruncher) can pin to that core.
+                for &core in &active_vec {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        cancelled = true;
+                        break;
+                    }
+                    let mce_before = read_mce_counters();
+                    any_dmesg_readable |= mce_before.dmesg_readable;
+                    let step_ctx = StepContext {
+                        transport,
+                        hw,
+                        sample_interval,
+                        step_index,
+                        total_steps,
+                        co_margin,
+                        mce_baseline: (mce_before.corrected_errors, mce_before.uncorrected_errors),
+                        stop_flag,
+                    };
+                    let run = run_external_command(
+                        &step_ctx,
+                        &config.workload,
+                        config.inherit_cmd_output,
+                        &mut on_progress,
+                    );
+                    let mce_after = read_mce_counters();
+                    any_dmesg_readable |= mce_after.dmesg_readable;
+                    let ce = mce_after
+                        .corrected_errors
+                        .saturating_sub(mce_before.corrected_errors);
+                    let ue = mce_after
+                        .uncorrected_errors
+                        .saturating_sub(mce_before.uncorrected_errors);
+                    let lines =
+                        diff_mce_lines(&mce_before.dmesg_mce_lines, &mce_after.dmesg_mce_lines);
+                    step_ce = step_ce.saturating_add(ce);
+                    step_ue = step_ue.saturating_add(ue);
+                    let mce_failed = ce > 0 || ue > 0 || !lines.is_empty();
+                    step_mce_lines.extend(lines);
+                    if let Some(t) = run.telemetry.temp.peak {
+                        update_max(&mut step_peak_temp, t);
+                    }
+                    if let Some(p) = run.telemetry.power.peak {
+                        update_max(&mut step_peak_power, p);
+                    }
+                    if let Some(m) = run.telemetry.clock.peak {
+                        update_max(&mut step_peak_mhz, m);
+                    }
+                    if run.status == SweepStepStatus::Cancelled {
+                        cancelled = true;
+                        break;
+                    } else if mce_failed || run.status != SweepStepStatus::Passed {
+                        failed_this_step.push(core);
+                    } else {
+                        best_per_core.insert(core, co_margin);
+                        passed_this_step += 1;
+                    }
+                }
+            }
+        }
+
+        // Immediately back off any core that failed at this step to its last passing CO.
+        if !failed_this_step.is_empty() {
+            let revert_updates: Vec<(u32, i32)> = failed_this_step
+                .iter()
+                .map(|&c| {
+                    active_cores.remove(&c);
+                    let safe_margin = best_per_core.get(&c).copied().unwrap_or(0);
+                    (c, safe_margin)
+                })
+                .collect();
+            let _ = co::set_co_cores(transport, hw, &revert_updates, config.allow_extreme, false);
+        }
+
+        if passed_this_step > 0 {
+            last_passed_co = Some(co_margin);
+        }
+
+        let status = if cancelled {
+            SweepStepStatus::Cancelled
+        } else if failed_this_step.is_empty() {
+            SweepStepStatus::Passed
+        } else if step_ce > 0 || step_ue > 0 || !step_mce_lines.is_empty() {
+            SweepStepStatus::FailedMce
+        } else {
+            SweepStepStatus::FailedCompute
+        };
+
+        let error = if !failed_this_step.is_empty() {
+            let list: Vec<String> = failed_this_step
+                .iter()
+                .map(|c| {
+                    let prev = best_per_core.get(c).copied().unwrap_or(0);
+                    format!("C{c}→{prev:+}")
+                })
+                .collect();
+            Some(format!(
+                "backed off {} core(s): [{}] ({} core(s) still advancing)",
+                failed_this_step.len(),
+                list.join(", "),
+                active_cores.len()
+            ))
+        } else {
+            None
+        };
+
+        results.push(SweepStepResult {
+            step_index,
+            co_margin,
+            status,
+            exit_code: None,
+            duration_secs: step_start.elapsed().as_secs_f64(),
+            iterations: Some(step_iters),
+            peak_temp_c: step_peak_temp,
+            avg_temp_c: step_peak_temp,
+            peak_all_core_mhz: step_peak_mhz,
+            avg_all_core_mhz: step_peak_mhz,
+            peak_power_w: step_peak_power,
+            avg_power_w: step_peak_power,
+            mce_delta_corrected: step_ce,
+            mce_delta_uncorrected: step_ue,
+            new_mce_lines: step_mce_lines,
+            error,
+        });
+
+        if cancelled || active_cores.is_empty() {
+            break;
+        }
+
+        if step_index < total_steps
+            && !cooldown.is_zero()
+            && run_sweep_cooldown(
+                transport,
+                hw,
+                step_index,
+                total_steps,
+                co_margin,
+                cooldown,
+                config.cooldown_secs,
+                sample_interval,
+                poll_slice,
+                stop_flag,
+                &mut on_progress,
+            )
+        {
+            cancelled = true;
+            break;
+        }
+    }
+
+    let passed = !cancelled && !best_per_core.is_empty();
+    Ok(SweepReport {
+        cpu_brand: hw.cpuid.as_ref().map(|c| c.brand.clone()),
+        codename: hw.codename.display_name().to_string(),
+        workload_label: format!(
+            "per-core {}",
+            config.workload.label(hw.topology.logical_cpus)
+        ),
+        total_duration_secs: suite_start.elapsed().as_secs_f64(),
+        passed,
+        cancelled,
+        dmesg_readable: any_dmesg_readable,
+        last_passed_co,
+        per_core: true,
+        recommended_per_core: best_per_core,
+        restored_state: None,
+        results,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sweep_cooldown<F: FnMut(&SweepProgress)>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    step_index: usize,
+    total_steps: usize,
+    co_margin: i32,
+    cooldown: Duration,
+    cooldown_secs: u64,
+    sample_interval: Duration,
+    poll_slice: Duration,
+    stop_flag: &Arc<AtomicBool>,
+    on_progress: &mut F,
+) -> bool {
+    let cd_start = Instant::now();
+    while cd_start.elapsed() < cooldown {
+        if stop_flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        let tctl = pm_table::read_telemetry(transport, hw)
+            .ok()
+            .and_then(|s| s.tctl_value_c);
+        on_progress(&SweepProgress {
+            step_index,
+            total_steps,
+            co_margin,
+            phase: SweepPhase::Cooldown,
+            elapsed_secs: cd_start.elapsed().as_secs_f64(),
+            target_secs: Some(cooldown_secs),
+            latest_all_core_mhz: None,
+            latest_temp_c: tctl,
+            latest_power_w: None,
+        });
+        let left = cooldown.saturating_sub(cd_start.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        thread::sleep(left.min(sample_interval).min(poll_slice * 4));
+    }
+    false
 }

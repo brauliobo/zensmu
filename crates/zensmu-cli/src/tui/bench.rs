@@ -85,6 +85,7 @@ pub(super) struct TuiBenchState {
     pub(super) sweep_duration_secs: u64,
     pub(super) sweep_cooldown_secs: u64,
     pub(super) keep_last_passed: bool,
+    pub(super) sweep_per_core: bool,
     // Live progress & last reports
     pub(super) core_progress: Option<BenchProgress>,
     pub(super) core_report: Option<BenchReport>,
@@ -118,6 +119,7 @@ impl Default for TuiBenchState {
             sweep_duration_secs: DEFAULT_SWEEP_DURATION_SECS,
             sweep_cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
             keep_last_passed: false,
+            sweep_per_core: false,
             core_progress: None,
             worker: None,
             core_report: None,
@@ -402,6 +404,14 @@ impl App {
                     "Post-sweep: restore pre-sweep snapshot"
                 });
             }
+            KeyCode::Char('P') if self.bench.mode == TuiTestMode::UndervoltSweep => {
+                self.bench.sweep_per_core = !self.bench.sweep_per_core;
+                self.set_flash(if self.bench.sweep_per_core {
+                    "Sweep mode: Per-Core (auto-backs off failing cores)"
+                } else {
+                    "Sweep mode: All-Core (fail-fast)"
+                });
+            }
             KeyCode::Char('x') => {
                 self.allow_extreme = !self.allow_extreme;
                 self.set_flash_kind(
@@ -572,6 +582,7 @@ impl App {
             cooldown_secs: self.bench.sweep_cooldown_secs,
             allow_extreme: self.allow_extreme,
             inherit_cmd_output: false,
+            per_core: self.bench.sweep_per_core,
         };
 
         match sweep::validate_sweep_config(transport, &config, hw) {

@@ -21,7 +21,7 @@ pub(super) fn buffer_words_for(workload: BenchWorkload, threads: usize) -> usize
                 MEMORY_MULTI_BUFFER_WORDS
             }
         }
-        BenchWorkload::Integer | BenchWorkload::FloatingPoint => 0,
+        BenchWorkload::Integer | BenchWorkload::FloatingPoint | BenchWorkload::Transient => 0,
     }
 }
 
@@ -346,6 +346,7 @@ pub(super) fn run_workload_batch(
         BenchWorkload::FloatingPoint => run_fp_batch(batch_idx),
         BenchWorkload::Cache => run_cache_batch(cache_buf, batch_idx),
         BenchWorkload::Memory => run_memory_batch(cache_buf, batch_idx),
+        BenchWorkload::Transient => run_transient_fft_batch(batch_idx),
         BenchWorkload::Mixed => {
             let d_int = run_integer_batch(batch_idx)?;
             let d_fp = run_fp_batch(batch_idx)?;
@@ -355,4 +356,179 @@ pub(super) fn run_workload_batch(
             ))
         }
     }
+}
+
+/// 256-point radix-2 complex FFT butterfly + dense AVX2/FMA kernel with dual-pass
+/// bit-exact verification and periodic micro-idle transitions to trigger Ryzen
+/// Curve Optimizer boost-to-AVX2 Vdroop transients.
+const FFT_N: usize = 256;
+
+fn fft_seed_arrays(batch_idx: u64) -> ([f64; FFT_N], [f64; FFT_N]) {
+    let mut re = [0.0f64; FFT_N];
+    let mut im = [0.0f64; FFT_N];
+    let phase = ((batch_idx & 0xFF) as f64 + 1.0) * 0.007_812_5;
+    for i in 0..FFT_N {
+        let t = (i as f64) * 0.024_543_692_606_170_26 + phase;
+        re[i] = t.cos() + 0.5 * (3.0 * t).sin();
+        im[i] = t.sin() - 0.25 * (5.0 * t).cos();
+    }
+    (black_box(re), black_box(im))
+}
+
+fn fft_butterfly_scalar(re: &mut [f64; FFT_N], im: &mut [f64; FFT_N]) {
+    // Bit-reversal permutation
+    let mut j = 0usize;
+    for i in 1..FFT_N {
+        let mut bit = FFT_N >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= FFT_N {
+        let half = len >> 1;
+        let ang = -std::f64::consts::TAU / (len as f64);
+        let wlen_re = ang.cos();
+        let wlen_im = ang.sin();
+        let mut start = 0usize;
+        while start < FFT_N {
+            let mut w_re = 1.0f64;
+            let mut w_im = 0.0f64;
+            for k in 0..half {
+                let u_re = re[start + k];
+                let u_im = im[start + k];
+                let vr = re[start + k + half];
+                let vi = im[start + k + half];
+                let t_re = vr.mul_add(w_re, -(vi * w_im));
+                let t_im = vr.mul_add(w_im, vi * w_re);
+                re[start + k] = u_re + t_re;
+                im[start + k] = u_im + t_im;
+                re[start + k + half] = u_re - t_re;
+                im[start + k + half] = u_im - t_im;
+                let next_w_re = w_re.mul_add(wlen_re, -(w_im * wlen_im));
+                let next_w_im = w_re.mul_add(wlen_im, w_im * wlen_re);
+                w_re = next_w_re;
+                w_im = next_w_im;
+            }
+            start += len;
+        }
+        len <<= 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn avx2_fma_burst_pass(re: &mut [f64; FFT_N], im: &mut [f64; FFT_N]) {
+    use std::arch::x86_64::*;
+
+    // Run 8-register unrolled 256-bit YMM FMA chains over the FFT spectrum to maximize
+    // instantaneous AVX2/FMA current draw (di/dt) while remaining bounded and deterministic.
+    let scale = _mm256_set1_pd(0.999_511_718_75);
+    let bias_re = _mm256_setr_pd(
+        0.000_244_140_625,
+        -0.000_122_070_312_5,
+        0.000_366_210_937_5,
+        -0.000_244_140_625,
+    );
+    let bias_im = _mm256_setr_pd(
+        -0.000_183_105_468_75,
+        0.000_305_175_781_25,
+        -0.000_122_070_312_5,
+        0.000_244_140_625,
+    );
+
+    for _round in 0..48 {
+        let mut i = 0usize;
+        while i < FFT_N {
+            let r = _mm256_loadu_pd(re.as_ptr().add(i));
+            let m = _mm256_loadu_pd(im.as_ptr().add(i));
+            let nr = _mm256_fmadd_pd(r, scale, _mm256_fmadd_pd(m, bias_re, bias_im));
+            let nm = _mm256_fmsub_pd(m, scale, _mm256_fmadd_pd(r, bias_im, bias_re));
+            _mm256_storeu_pd(re.as_mut_ptr().add(i), nr);
+            _mm256_storeu_pd(im.as_mut_ptr().add(i), nm);
+            i += 4;
+        }
+    }
+}
+
+fn scalar_fma_burst_pass(re: &mut [f64; FFT_N], im: &mut [f64; FFT_N]) {
+    let scale = 0.999_511_718_75;
+    let bias_re = [
+        0.000_244_140_625,
+        -0.000_122_070_312_5,
+        0.000_366_210_937_5,
+        -0.000_244_140_625,
+    ];
+    let bias_im = [
+        -0.000_183_105_468_75,
+        0.000_305_175_781_25,
+        -0.000_122_070_312_5,
+        0.000_244_140_625,
+    ];
+    for _round in 0..48 {
+        for i in 0..FFT_N {
+            let r = re[i];
+            let m = im[i];
+            let br = bias_re[i & 3];
+            let bi = bias_im[i & 3];
+            re[i] = r.mul_add(scale, m.mul_add(br, bi));
+            im[i] = m.mul_add(scale, -r.mul_add(bi, br));
+        }
+    }
+}
+
+fn execute_transient_pass(batch_idx: u64) -> ([f64; FFT_N], [f64; FFT_N]) {
+    let (mut re, mut im) = fft_seed_arrays(batch_idx);
+    fft_butterfly_scalar(&mut re, &mut im);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: runtime-guarded by `is_x86_feature_detected!("avx2")` and `"fma"`,
+            // and `FFT_N == 256` is a multiple of 4 (`__m256d`).
+            unsafe { avx2_fma_burst_pass(&mut re, &mut im) };
+            return (black_box(re), black_box(im));
+        }
+    }
+    scalar_fma_burst_pass(&mut re, &mut im);
+    (black_box(re), black_box(im))
+}
+
+fn run_transient_fft_batch(batch_idx: u64) -> std::result::Result<u64, String> {
+    // Periodic micro-idle forces C-state / peak-boost -> AVX2/FMA Vdroop load steps
+    // that expose borderline Curve Optimizer offsets far better than steady-state loops.
+    if batch_idx > 0 && batch_idx.is_multiple_of(12) {
+        std::thread::sleep(std::time::Duration::from_micros(250));
+    }
+
+    let (re_a, im_a) = execute_transient_pass(black_box(batch_idx));
+    let (re_b, im_b) = execute_transient_pass(black_box(batch_idx));
+
+    let mut digest = 0u64;
+    for i in 0..FFT_N {
+        if !re_a[i].is_finite()
+            || !im_a[i].is_finite()
+            || re_a[i].to_bits() != re_b[i].to_bits()
+            || im_a[i].to_bits() != im_b[i].to_bits()
+        {
+            return Err(format!(
+                "AVX2/FFT transient self-check mismatch on batch {batch_idx} bin {i}: \
+                 pass_a=({:#018x}, {:#018x}) vs pass_b=({:#018x}, {:#018x})",
+                re_a[i].to_bits(),
+                im_a[i].to_bits(),
+                re_b[i].to_bits(),
+                im_b[i].to_bits()
+            ));
+        }
+        digest ^= re_a[i].to_bits().rotate_left((i as u32) & 63)
+            ^ im_a[i].to_bits().rotate_right(((i * 3) as u32) & 63);
+    }
+
+    Ok(black_box(digest))
 }

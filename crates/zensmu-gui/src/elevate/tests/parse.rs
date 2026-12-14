@@ -343,6 +343,8 @@ fn parse_sweep_report_decodes_passed_failed_and_error_json() {
         cancelled: false,
         dmesg_readable: true,
         last_passed_co: Some(-15),
+        per_core: false,
+        recommended_per_core: std::collections::BTreeMap::new(),
         restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
         results: vec![SweepStepResult {
             step_index: 1,

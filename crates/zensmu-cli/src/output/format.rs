@@ -593,6 +593,15 @@ pub fn format_sweep_report(report: &SweepReport) -> String {
         }
     }
 
+    if report.per_core && !report.recommended_per_core.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Recommended Per-Core CO: {}",
+            zensmu_core::bench::sweep::format_per_core_curve(&report.recommended_per_core)
+        );
+    }
+
     let failures: Vec<_> = report
         .results
         .iter()

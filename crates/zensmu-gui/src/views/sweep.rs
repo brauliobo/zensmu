@@ -168,6 +168,10 @@ pub(super) fn render_undervolt_sweep_card(
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(
+                    &mut app.sweep.per_core,
+                    "Per-Core Auto-Tune (back off failing cores individually)",
+                );
+                ui.checkbox(
                     &mut app.sweep.keep_last_passed,
                     "Keep deepest passing CO after sweep",
                 );
@@ -392,6 +396,7 @@ pub(super) fn render_undervolt_sweep_card(
                     workload: app.sweep.workload,
                     cooldown_secs: app.sweep.cooldown_secs,
                     keep_last_passed: app.sweep.keep_last_passed,
+                    per_core: app.sweep.per_core,
                     allow_extreme: app.sweep.allow_extreme,
                     custom_cmd: app
                         .sweep
