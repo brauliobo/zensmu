@@ -2,6 +2,17 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.5] - 2026-12-14
+- **Fix `--auto-driver` unload on `sudo` expiry and in-TUI elevation (`#46`):**
+  - Hand off `ryzen_smu` unload ownership across `S` (`sudo`) elevation so the elevated root child cleanly unloads `ryzen_smu` on exit (and keep parent ownership if elevation is cancelled).
+  - When running unprivileged `--auto-driver` past `sudo`'s credential cache timeout, try `sudo -n modprobe -r ryzen_smu` silently first and prompt clearly on `stderr` if re-authentication is required (instead of silently failing).
+- **Core-Cycler "None" (Uncheck All) Toggle (`#46`):**
+  - Added `N` / `u` in `zensmu top` (`a:all N:none`) and a `None` button alongside `All` in `zensmu-gui` so testing 1–2 specific cores is instant, with clear validation if 0 cores are selected.
+- **Full `zensmu-gui` Parity with `v0.13.4` TUI (`#46`):**
+  - Added Monitor session peak (`max`) readouts + `Reset Max`, selectable left/right rolling charts (`PPT`/`TDC`/`EDC`/`Tctl`), Core-Cycler per-core checkboxes, decoded AMD MCE summaries in Core-Cycler & Memory Stress, and Memory channel selector (`Ch A`/`Ch B`/`All`) with `ProcODT`/`Rtt`/`CAD_BUS` resistance pills.
+- **Automated APT & RPM Repository Publishing:**
+  - Trigger `Publish APT & RPM Repositories` automatically on `Release` workflow completion so Debian/Ubuntu and Fedora/RHEL repos update on every release.
+
 ## [v0.13.4] - 2026-12-13
 - **Monitor Session Peaks & Selectable Charts (`#46`):**
   - Added persistent session peak (`max`) readouts for `PPT`, `TDC`, `EDC`, and `Tctl` in the Monitor `Power & Thermal Limits` card (press `x` to reset peaks).
