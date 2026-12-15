@@ -649,6 +649,7 @@ where
 
     let mut results = Vec::with_capacity(total_steps);
     let mut last_passed_co: Option<i32> = None;
+    let mut first_failed_co: Option<i32> = None;
     let mut cancelled = false;
     let mut any_failed = false;
     let mut any_dmesg_readable = false;
@@ -770,6 +771,9 @@ where
             | SweepStepStatus::FailedCommand
             | SweepStepStatus::FailedApply => {
                 any_failed = true;
+                if first_failed_co.is_none() {
+                    first_failed_co = Some(co_margin);
+                }
             }
         }
 
@@ -818,6 +822,133 @@ where
         }
     }
 
+    // Optional step-1 refinement between last_passed_co and first_failed_co
+    if config.refine_step_one && !cancelled {
+        if let (Some(passed_co), Some(failed_co)) = (last_passed_co, first_failed_co) {
+            let fine_steps = super::fine_steps_between(passed_co, failed_co);
+            let fine_total = results.len() + fine_steps.len();
+            for co_margin in fine_steps {
+                if stop_flag.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                let step_index = results.len() + 1;
+                on_progress(&SweepProgress {
+                    step_index,
+                    total_steps: fine_total,
+                    co_margin,
+                    phase: SweepPhase::Applying,
+                    elapsed_secs: 0.0,
+                    target_secs: config.workload.target_duration_secs(),
+                    latest_all_core_mhz: None,
+                    latest_temp_c: None,
+                    latest_power_w: None,
+                });
+                if let Err(err) =
+                    co::set_co_all(transport, hw, co_margin, config.allow_extreme, false)
+                {
+                    results.push(SweepStepResult {
+                        step_index,
+                        co_margin,
+                        status: SweepStepStatus::FailedApply,
+                        exit_code: None,
+                        duration_secs: 0.0,
+                        iterations: None,
+                        peak_temp_c: None,
+                        avg_temp_c: None,
+                        peak_all_core_mhz: None,
+                        avg_all_core_mhz: None,
+                        peak_power_w: None,
+                        avg_power_w: None,
+                        mce_delta_corrected: 0,
+                        mce_delta_uncorrected: 0,
+                        new_mce_lines: Vec::new(),
+                        error: Some(err.to_string()),
+                    });
+                    break;
+                }
+                let mce_before = read_mce_counters();
+                let mce_baseline = (mce_before.corrected_errors, mce_before.uncorrected_errors);
+                any_dmesg_readable |= mce_before.dmesg_readable;
+                let step_ctx = StepContext {
+                    transport,
+                    hw,
+                    sample_interval,
+                    step_index,
+                    total_steps: fine_total,
+                    co_margin,
+                    mce_baseline,
+                    stop_flag,
+                };
+                let run = match &config.workload {
+                    SweepWorkload::BuiltIn {
+                        workload,
+                        duration_secs,
+                        threads,
+                    } => run_builtin_all_core(
+                        &step_ctx,
+                        *workload,
+                        *duration_secs,
+                        *threads,
+                        &mut on_progress,
+                    ),
+                    SweepWorkload::ShellCommand { .. } | SweepWorkload::Command { .. } => {
+                        run_external_command(
+                            &step_ctx,
+                            &config.workload,
+                            config.inherit_cmd_output,
+                            &mut on_progress,
+                        )
+                    }
+                };
+                let mce_after = read_mce_counters();
+                any_dmesg_readable |= mce_after.dmesg_readable;
+                let ce = mce_after
+                    .corrected_errors
+                    .saturating_sub(mce_before.corrected_errors);
+                let ue = mce_after
+                    .uncorrected_errors
+                    .saturating_sub(mce_before.uncorrected_errors);
+                let lines = diff_mce_lines(&mce_before.dmesg_mce_lines, &mce_after.dmesg_mce_lines);
+                let mce_failed = ce > 0 || ue > 0 || !lines.is_empty();
+                let (status, error) = if mce_failed {
+                    (
+                        SweepStepStatus::FailedMce,
+                        Some(format!("refine MCE at CO {co_margin} (CE +{ce}, UE +{ue})")),
+                    )
+                } else {
+                    (run.status, run.error)
+                };
+                if status == SweepStepStatus::Passed {
+                    last_passed_co = Some(co_margin);
+                } else if status == SweepStepStatus::Cancelled {
+                    cancelled = true;
+                }
+                results.push(SweepStepResult {
+                    step_index,
+                    co_margin,
+                    status,
+                    exit_code: run.exit_code,
+                    duration_secs: run.duration_secs,
+                    iterations: run.iterations,
+                    peak_temp_c: run.telemetry.temp.peak,
+                    avg_temp_c: run.telemetry.temp.avg(),
+                    peak_all_core_mhz: run.telemetry.clock.peak,
+                    avg_all_core_mhz: run.telemetry.clock.avg(),
+                    peak_power_w: run.telemetry.power.peak,
+                    avg_power_w: run.telemetry.power.avg(),
+                    mce_delta_corrected: ce,
+                    mce_delta_uncorrected: ue,
+                    new_mce_lines: lines,
+                    error,
+                });
+                if cancelled || status != SweepStepStatus::Passed {
+                    break;
+                }
+            }
+        }
+    }
+
     let passed = !cancelled && !any_failed && !results.is_empty();
 
     Ok(SweepReport {
@@ -861,6 +992,7 @@ where
     let total_cores = hw.topology.physical_cores.max(1) as u32;
     let mut active_cores: BTreeSet<u32> = (0..total_cores).collect();
     let mut best_per_core: BTreeMap<u32, i32> = BTreeMap::new();
+    let mut failed_bounds: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
     let mut results = Vec::with_capacity(total_steps);
     let mut last_passed_co: Option<i32> = None;
     let mut cancelled = false;
@@ -1053,6 +1185,7 @@ where
                 .map(|&c| {
                     active_cores.remove(&c);
                     let safe_margin = best_per_core.get(&c).copied().unwrap_or(0);
+                    failed_bounds.insert(c, (safe_margin, co_margin));
                     (c, safe_margin)
                 })
                 .collect();
@@ -1132,6 +1265,182 @@ where
         {
             cancelled = true;
             break;
+        }
+    }
+
+    // Optional step-1 per-core refinement for any core whose coarse pass->fail gap > 1.
+    if config.refine_step_one && !cancelled && !failed_bounds.is_empty() {
+        for (core, (passed_co, failed_co)) in failed_bounds {
+            if cancelled {
+                break;
+            }
+            let fine_steps = super::fine_steps_between(passed_co, failed_co);
+            for co_margin in fine_steps {
+                if stop_flag.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                let step_index = results.len() + 1;
+                if co::set_co_cores(
+                    transport,
+                    hw,
+                    &[(core, co_margin)],
+                    config.allow_extreme,
+                    false,
+                )
+                .is_err()
+                {
+                    break;
+                }
+                let step_start = Instant::now();
+                let mut core_passed = false;
+                let mut step_ce = 0u64;
+                let mut step_ue = 0u64;
+                let mut step_mce_lines = Vec::new();
+                let mut step_peak_temp = None;
+                let mut step_peak_power = None;
+                let mut step_peak_mhz = None;
+                let mut step_iters = 0u64;
+
+                match &config.workload {
+                    SweepWorkload::BuiltIn {
+                        workload,
+                        duration_secs,
+                        ..
+                    } => {
+                        let bench_cfg = BenchConfig {
+                            cores: vec![core],
+                            duration_per_core_secs: *duration_secs,
+                            passes: 1,
+                            workload: *workload,
+                            sample_interval_ms: config.sample_interval_ms,
+                            stop_on_error: true,
+                        };
+                        let bench_report =
+                            run_core_cycler(transport, hw, &bench_cfg, stop_flag, |p| {
+                                on_progress(&SweepProgress {
+                                    step_index,
+                                    total_steps: step_index,
+                                    co_margin,
+                                    phase: SweepPhase::Running,
+                                    elapsed_secs: step_start.elapsed().as_secs_f64(),
+                                    target_secs: Some(*duration_secs),
+                                    latest_all_core_mhz: p.latest_freq_mhz,
+                                    latest_temp_c: p.latest_temp_c,
+                                    latest_power_w: None,
+                                });
+                            })?;
+                        any_dmesg_readable |= bench_report.dmesg_readable;
+                        if bench_report.cancelled {
+                            cancelled = true;
+                        }
+                        if let Some(r) = bench_report.results.first() {
+                            step_iters = r.iterations;
+                            step_ce = r.mce_delta_corrected;
+                            step_ue = r.mce_delta_uncorrected;
+                            step_mce_lines = r.new_mce_lines.clone();
+                            step_peak_temp = r.peak_temp_c;
+                            step_peak_power = r.peak_power_w;
+                            step_peak_mhz = r.peak_freq_mhz;
+                            core_passed = r.status == CoreBenchStatus::Passed;
+                        }
+                    }
+                    SweepWorkload::ShellCommand { .. } | SweepWorkload::Command { .. } => {
+                        let mce_before = read_mce_counters();
+                        any_dmesg_readable |= mce_before.dmesg_readable;
+                        let step_ctx = StepContext {
+                            transport,
+                            hw,
+                            sample_interval,
+                            step_index,
+                            total_steps: step_index,
+                            co_margin,
+                            mce_baseline: (
+                                mce_before.corrected_errors,
+                                mce_before.uncorrected_errors,
+                            ),
+                            stop_flag,
+                        };
+                        let run = run_external_command(
+                            &step_ctx,
+                            &config.workload,
+                            config.inherit_cmd_output,
+                            &mut on_progress,
+                        );
+                        let mce_after = read_mce_counters();
+                        any_dmesg_readable |= mce_after.dmesg_readable;
+                        step_ce = mce_after
+                            .corrected_errors
+                            .saturating_sub(mce_before.corrected_errors);
+                        step_ue = mce_after
+                            .uncorrected_errors
+                            .saturating_sub(mce_before.uncorrected_errors);
+                        step_mce_lines =
+                            diff_mce_lines(&mce_before.dmesg_mce_lines, &mce_after.dmesg_mce_lines);
+                        step_peak_temp = run.telemetry.temp.peak;
+                        step_peak_power = run.telemetry.power.peak;
+                        step_peak_mhz = run.telemetry.clock.peak;
+                        if run.status == SweepStepStatus::Cancelled {
+                            cancelled = true;
+                        }
+                        core_passed = run.status == SweepStepStatus::Passed
+                            && step_ce == 0
+                            && step_ue == 0
+                            && step_mce_lines.is_empty();
+                    }
+                }
+
+                let status = if cancelled {
+                    SweepStepStatus::Cancelled
+                } else if core_passed {
+                    best_per_core.insert(core, co_margin);
+                    SweepStepStatus::Passed
+                } else {
+                    let safe_margin = best_per_core.get(&core).copied().unwrap_or(passed_co);
+                    let _ = co::set_co_cores(
+                        transport,
+                        hw,
+                        &[(core, safe_margin)],
+                        config.allow_extreme,
+                        false,
+                    );
+                    if step_ce > 0 || step_ue > 0 || !step_mce_lines.is_empty() {
+                        SweepStepStatus::FailedMce
+                    } else {
+                        SweepStepStatus::FailedCompute
+                    }
+                };
+
+                results.push(SweepStepResult {
+                    step_index,
+                    co_margin,
+                    status,
+                    exit_code: None,
+                    duration_secs: step_start.elapsed().as_secs_f64(),
+                    iterations: Some(step_iters),
+                    peak_temp_c: step_peak_temp,
+                    avg_temp_c: step_peak_temp,
+                    peak_all_core_mhz: step_peak_mhz,
+                    avg_all_core_mhz: step_peak_mhz,
+                    peak_power_w: step_peak_power,
+                    avg_power_w: step_peak_power,
+                    mce_delta_corrected: step_ce,
+                    mce_delta_uncorrected: step_ue,
+                    new_mce_lines: step_mce_lines,
+                    error: if core_passed {
+                        None
+                    } else {
+                        let safe = best_per_core.get(&core).copied().unwrap_or(passed_co);
+                        Some(format!(
+                            "refine C{core}: failed at {co_margin:+}, locked at {safe:+}"
+                        ))
+                    },
+                });
+
+                if cancelled || !core_passed {
+                    break;
+                }
+            }
         }
     }
 

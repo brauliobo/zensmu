@@ -86,6 +86,7 @@ pub(super) struct TuiBenchState {
     pub(super) sweep_cooldown_secs: u64,
     pub(super) keep_last_passed: bool,
     pub(super) sweep_per_core: bool,
+    pub(super) sweep_refine: bool,
     // Live progress & last reports
     pub(super) core_progress: Option<BenchProgress>,
     pub(super) core_report: Option<BenchReport>,
@@ -120,6 +121,7 @@ impl Default for TuiBenchState {
             sweep_cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
             keep_last_passed: false,
             sweep_per_core: false,
+            sweep_refine: false,
             core_progress: None,
             worker: None,
             core_report: None,
@@ -213,7 +215,7 @@ impl TuiBenchState {
 
     /// Return `(preset_name, co_steps)` for the currently selected sweep preset.
     pub(super) fn sweep_preset(&self, hw: &HardwareContext) -> (&'static str, Vec<i32>) {
-        match self.sweep_preset_idx % 4 {
+        match self.sweep_preset_idx % 5 {
             0 => ("Safe default", sweep::default_co_steps(hw)),
             1 => ("Conservative", vec![0, -10, -15, -20]),
             2 => {
@@ -223,6 +225,14 @@ impl TuiBenchState {
                     .filter(|&v| v >= soft_min)
                     .collect();
                 ("Fine 5-step", steps)
+            }
+            3 => {
+                let soft_min = hw.capabilities.co_bounds.map(|b| b.soft_min).unwrap_or(-25);
+                let start = (soft_min + 10).min(-15);
+                let steps = sweep::build_co_range(start, soft_min, 1).unwrap_or_else(|_| {
+                    vec![-15, -16, -17, -18, -19, -20, -21, -22, -23, -24, -25]
+                });
+                ("Fine 1-step", steps)
             }
             _ => ("Deep (extreme)", vec![0, -15, -25, -30, -35, -40]),
         }
@@ -349,7 +359,7 @@ impl App {
                 }
                 TuiTestMode::MemoryStress => {}
                 TuiTestMode::UndervoltSweep => {
-                    self.bench.sweep_preset_idx = (self.bench.sweep_preset_idx + 1) % 4;
+                    self.bench.sweep_preset_idx = (self.bench.sweep_preset_idx + 1) % 5;
                     let (name, steps) = self.bench.sweep_preset(hw);
                     let list = steps
                         .iter()
@@ -410,6 +420,14 @@ impl App {
                     "Sweep mode: Per-Core (auto-backs off failing cores)"
                 } else {
                     "Sweep mode: All-Core (fail-fast)"
+                });
+            }
+            KeyCode::Char('f') if self.bench.mode == TuiTestMode::UndervoltSweep => {
+                self.bench.sweep_refine = !self.bench.sweep_refine;
+                self.set_flash(if self.bench.sweep_refine {
+                    "Sweep Step-1 Refine: ON (auto-refines failing coarse gaps by 1)"
+                } else {
+                    "Sweep Step-1 Refine: OFF"
                 });
             }
             KeyCode::Char('x') => {
@@ -583,6 +601,7 @@ impl App {
             allow_extreme: self.allow_extreme,
             inherit_cmd_output: false,
             per_core: self.bench.sweep_per_core,
+            refine_step_one: self.bench.sweep_refine,
         };
 
         match sweep::validate_sweep_config(transport, &config, hw) {

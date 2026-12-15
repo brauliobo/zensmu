@@ -68,6 +68,7 @@ fn validate_sweep_config_checks_co_bounds_and_inputs() {
         allow_extreme: false,
         inherit_cmd_output: false,
         per_core: false,
+        refine_step_one: false,
     };
     let ops = validate_sweep_config(&transport, &cfg, &hw).unwrap();
     assert_eq!(ops.len(), 3);
@@ -115,6 +116,7 @@ fn run_undervolt_sweep_builtin_workload_with_mock_transport() {
         allow_extreme: false,
         inherit_cmd_output: false,
         per_core: false,
+        refine_step_one: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let mut progress_count = 0usize;
@@ -163,6 +165,7 @@ fn run_undervolt_sweep_custom_command_stops_on_nonzero_exit() {
         allow_extreme: false,
         inherit_cmd_output: false,
         per_core: false,
+        refine_step_one: false,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let report = run_undervolt_sweep(&transport, &hw, &cfg, &stop, |_| {}).unwrap();
@@ -266,6 +269,7 @@ fn successful_workload_does_not_mask_failed_recovery() {
         allow_extreme: false,
         inherit_cmd_output: false,
         per_core: false,
+        refine_step_one: false,
     };
     let before = capture_snapshot(&mock, &hw).unwrap();
     let planned = validate_sweep_config(&mock, &config, &hw).unwrap();
@@ -324,6 +328,7 @@ fn inherited_tostop_terminal_rejects_external_sweep_before_any_write() {
             allow_extreme: false,
             inherit_cmd_output: true,
             per_core: false,
+            refine_step_one: false,
         };
         let err = run_undervolt_sweep(&mock, &hw, &cfg, &Arc::new(AtomicBool::new(false)), |_| {})
             .unwrap_err();
@@ -405,6 +410,7 @@ fn a_launcher_must_wait_for_its_workload_before_its_step_can_pass() {
             allow_extreme: false,
             inherit_cmd_output: false,
             per_core: false,
+            refine_step_one: false,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let timeout_stop = stop.clone();
@@ -451,6 +457,7 @@ fn per_core_sweep_with_transient_workload_records_recommended_curve() {
         allow_extreme: false,
         inherit_cmd_output: false,
         per_core: true,
+        refine_step_one: true,
     };
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -462,4 +469,6 @@ fn per_core_sweep_with_transient_workload_records_recommended_curve() {
     let md = format_sweep_markdown(&report);
     assert!(md.contains("Recommended per-core CO"), "{md}");
     assert!(md.contains("C0:-10"), "{md}");
+    assert_eq!(fine_steps_between(-25, -30), vec![-26, -27, -28, -29]);
+    assert!(fine_steps_between(-29, -30).is_empty());
 }

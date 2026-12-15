@@ -230,6 +230,10 @@ pub struct SweepCommand {
     #[arg(long)]
     pub per_core: bool,
 
+    /// Automatically refine in 1-unit increments between the last passing CO and first failing CO whenever the coarse step gap is > 1
+    #[arg(long)]
+    pub refine: bool,
+
     /// Worker thread count for the built-in all-core workload (default: all logical CPUs)
     #[arg(short = 't', long, value_name = "N")]
     pub threads: Option<usize>,

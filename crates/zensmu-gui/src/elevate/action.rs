@@ -155,6 +155,7 @@ pub enum CliAction {
         cooldown_secs: u64,
         keep_last_passed: bool,
         per_core: bool,
+        refine_step_one: bool,
         allow_extreme: bool,
         custom_cmd: Option<String>,
         dry_run: bool,
@@ -475,6 +476,7 @@ impl CliAction {
                 cooldown_secs,
                 keep_last_passed,
                 per_core,
+                refine_step_one,
                 allow_extreme,
                 custom_cmd,
                 ..
@@ -485,6 +487,7 @@ impl CliAction {
                 cooldown_secs,
                 keep_last_passed,
                 per_core,
+                refine_step_one,
                 allow_extreme,
                 custom_cmd,
                 dry_run: false,
@@ -947,6 +950,7 @@ impl CliAction {
                 cooldown_secs,
                 keep_last_passed,
                 per_core,
+                refine_step_one,
                 allow_extreme,
                 custom_cmd,
                 dry_run,
@@ -974,6 +978,9 @@ impl CliAction {
                 args.push(format!("{cooldown_secs}s"));
                 if *per_core {
                     args.push("--per-core".into());
+                }
+                if *refine_step_one {
+                    args.push("--refine".into());
                 }
                 if *keep_last_passed {
                     args.push("--keep-last-passed".into());

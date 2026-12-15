@@ -175,6 +175,28 @@ pub struct SweepConfig {
     /// while deeper offsets continue on remaining healthy cores.
     #[serde(default)]
     pub per_core: bool,
+    /// When true, automatically refine in 1-unit increments between the last passing CO
+    /// and first failing CO whenever the coarse step gap is > 1.
+    #[serde(default)]
+    pub refine_step_one: bool,
+}
+
+/// Compute intermediate 1-unit refinement steps strictly between `passed_co` and `failed_co`.
+///
+/// For example, `fine_steps_between(-25, -30)` returns `[-26, -27, -28, -29]`.
+pub fn fine_steps_between(passed_co: i32, failed_co: i32) -> Vec<i32> {
+    let diff = failed_co - passed_co;
+    if diff.abs() <= 1 {
+        return Vec::new();
+    }
+    let dir = diff.signum();
+    let mut out = Vec::with_capacity((diff.abs() - 1) as usize);
+    let mut cur = passed_co + dir;
+    while cur != failed_co {
+        out.push(cur);
+        cur += dir;
+    }
+    out
 }
 
 /// Outcome of a single CO step in an undervolt sweep.

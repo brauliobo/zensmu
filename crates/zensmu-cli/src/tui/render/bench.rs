@@ -243,6 +243,19 @@ fn build_controls_lines(
                         palette::FG
                     }),
                 ),
+                Span::styled("  Refine[f]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    if app.bench.sweep_refine {
+                        "Step-1"
+                    } else {
+                        "Off"
+                    },
+                    Style::default().fg(if app.bench.sweep_refine {
+                        palette::CYAN
+                    } else {
+                        palette::DIM
+                    }),
+                ),
             ])
         }
     };
@@ -817,9 +830,13 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
 
+    let has_per_core_curve = report.per_core && !report.recommended_per_core.is_empty();
     let split = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(3), Constraint::Length(2)])
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(if has_per_core_curve { 3 } else { 2 }),
+        ])
         .split(inner);
 
     let compact_cols = inner.width < 84;
@@ -930,7 +947,7 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
         .restored_state
         .as_deref()
         .unwrap_or("pre-sweep state unchanged");
-    let summary = vec![
+    let mut summary = vec![
         Line::from(vec![
             Span::styled("Deepest PASS: ", Style::default().fg(palette::MUTED)),
             Span::styled(
@@ -957,6 +974,18 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(palette::MUTED),
         )),
     ];
+    if has_per_core_curve {
+        let curve = zensmu_core::bench::sweep::format_per_core_curve(&report.recommended_per_core);
+        summary.push(Line::from(vec![
+            Span::styled("Per-Core CO: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                curve,
+                Style::default()
+                    .fg(palette::TEAL)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
     frame.render_widget(Paragraph::new(summary), split[1]);
 }
 

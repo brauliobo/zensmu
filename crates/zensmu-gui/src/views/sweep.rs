@@ -117,6 +117,24 @@ pub(super) fn render_undervolt_sweep_card(
                         .collect::<Vec<_>>()
                         .join(",");
                 }
+                if ui
+                    .button("Fine 1-step")
+                    .on_hover_text("Populate 1-unit steps down to this CPU's soft floor")
+                    .clicked()
+                {
+                    let start = (bounds.soft_min + 10).min(-15);
+                    if let Ok(steps) = zensmu_core::bench::sweep::build_co_range(
+                        start,
+                        bounds.soft_min,
+                        1,
+                    ) {
+                        app.sweep.steps_input = steps
+                            .into_iter()
+                            .map(|s| s.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                    }
+                }
 
                 ui.label(RichText::new("Cooldown:").small().color(TEXT_MUTED));
                 egui::ComboBox::from_id_salt("co_sweep_cooldown_combo")
@@ -170,6 +188,10 @@ pub(super) fn render_undervolt_sweep_card(
                 ui.checkbox(
                     &mut app.sweep.per_core,
                     "Per-Core Auto-Tune (back off failing cores individually)",
+                );
+                ui.checkbox(
+                    &mut app.sweep.refine_step_one,
+                    "Step-1 Refine (auto-refine failing coarse gaps by 1)",
                 );
                 ui.checkbox(
                     &mut app.sweep.keep_last_passed,
@@ -258,6 +280,19 @@ pub(super) fn render_undervolt_sweep_card(
                     }
                 },
             );
+
+            if report.per_core && !report.recommended_per_core.is_empty() {
+                ui.add_space(4.0);
+                let curve =
+                    zensmu_core::bench::sweep::format_per_core_curve(&report.recommended_per_core);
+                ui.label(
+                    RichText::new(format!("Recommended Per-Core CO: {curve}"))
+                        .small()
+                        .strong()
+                        .monospace()
+                        .color(ACCENT_EMERALD),
+                );
+            }
 
             if let Some(restored) = &report.restored_state {
                 ui.add_space(3.0);
@@ -397,6 +432,7 @@ pub(super) fn render_undervolt_sweep_card(
                     cooldown_secs: app.sweep.cooldown_secs,
                     keep_last_passed: app.sweep.keep_last_passed,
                     per_core: app.sweep.per_core,
+                    refine_step_one: app.sweep.refine_step_one,
                     allow_extreme: app.sweep.allow_extreme,
                     custom_cmd: app
                         .sweep

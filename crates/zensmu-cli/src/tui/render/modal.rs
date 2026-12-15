@@ -498,7 +498,10 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
             "↑/↓ / o / a / N",
             "Test (Core-Cycler): Select · Toggle · All · None",
         ),
-        help_entry("k / e", "Test: keep deepest CO · Export sweep Markdown"),
+        help_entry(
+            "P / f / k / e",
+            "Test (Sweep): Per-Core · Step-1 Refine · Keep best · Export MD",
+        ),
         help_entry(
             "P / E / s / C",
             "System: Persist+Enable · Toggle Svc · Save TOML · Clear Guard",
