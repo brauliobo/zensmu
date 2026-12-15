@@ -2,6 +2,12 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.7] - 2026-12-15
+- **Coarse-to-Fine Step-1 CO Refinement (`--refine`, `#46`):**
+  - Added `--refine` to `zensmu sweep` (and matching `Refine[f]: Step-1` toggle in `zensmu top` + `Step-1 Refine` checkbox in `zensmu-gui`): whenever a coarse step fails with a gap > 1 from the last passing CO (e.g. `-25` pass → `-30` fail), automatically refines in 1-unit increments (`-26, -27, -28, -29`) per failing core (or all-core) until the exact deepest stable offset is locked.
+- **Fine 1-Step Presets & Per-Core Curve Parity (`#46`):**
+  - Added a `Fine 1-step` preset in both `zensmu top` (`Steps [v]`) and `zensmu-gui` (`Fine 1-step` button), and surfaced the `Recommended Per-Core CO` summary directly in both TUI and GUI sweep result views.
+
 ## [v0.13.6] - 2026-12-14
 - **Bursty AVX2/FMA Transient + FFT Core-Cycler Workload (`#46`):**
   - Added `BenchWorkload::Transient` (`--workload transient` / `fft` / `avx2` across CLI, TUI, and GUI): executes a runtime-detected 256-bit `AVX2`/`FMA` FP64 radix-2 FFT butterfly + dense YMM FMA burst with dual-pass bit-exact verification interleaved with micro-idle transitions to trigger Ryzen peak-boost-to-AVX2 Vdroop transients.
