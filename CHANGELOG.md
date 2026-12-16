@@ -2,6 +2,14 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.13.8] - 2026-12-16
+- **Fix 100% CPU Busy-Spin When `zensmu top` Is Paused (`#46`):**
+  - Fixed `run_event_loop` in `zensmu top` so pausing telemetry (`p` / `Space`) sleeps cleanly (`250ms` poll timeout, redrawing only on input) instead of falling through to `Duration::ZERO` and pegging a CPU core at 100%.
+- **Continuous All-Core Burst Soak (`--soak`) with `+1` Per-Core Auto-Backoff & Live Stability Timer (`#46`):**
+  - Added `zensmu sweep --soak` (plus `Soak[o]: Burst` in `zensmu top` and `Burst Soak` checkbox in `zensmu-gui`): runs repeated all-core stress bursts with `0.5s` idle gaps between bursts to trigger repeated peak load-step transients, backs off only the failing core(s) by `+1` toward `0` while keeping all cores running, and displays the live per-core curve and error-free stability duration (`stable Xm YYs`) until stopped by the user.
+- **Initial vs. Final Performance Delta & Clock-Stretching Warning (`#46`):**
+  - Automatically measures baseline (`CO 0`) vs. final stabilized throughput (`iter/s` and `%` delta) across sweep modes and surfaces a clock-stretching warning whenever throughput drops > 2% in CLI, Markdown, TUI, and GUI reports.
+
 ## [v0.13.7] - 2026-12-15
 - **Coarse-to-Fine Step-1 CO Refinement (`--refine`, `#46`):**
   - Added `--refine` to `zensmu sweep` (and matching `Refine[f]: Step-1` toggle in `zensmu top` + `Step-1 Refine` checkbox in `zensmu-gui`): whenever a coarse step fails with a gap > 1 from the last passing CO (e.g. `-25` pass → `-30` fail), automatically refines in 1-unit increments (`-26, -27, -28, -29`) per failing core (or all-core) until the exact deepest stable offset is locked.
