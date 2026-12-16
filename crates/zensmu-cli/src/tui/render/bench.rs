@@ -256,6 +256,15 @@ fn build_controls_lines(
                         palette::DIM
                     }),
                 ),
+                Span::styled("  Soak[o]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    if app.bench.sweep_soak { "Burst" } else { "Off" },
+                    Style::default().fg(if app.bench.sweep_soak {
+                        palette::YELLOW
+                    } else {
+                        palette::DIM
+                    }),
+                ),
             ])
         }
     };
@@ -485,7 +494,15 @@ fn draw_progress_bar(frame: &mut Frame, area: Rect, app: &App) {
                     .latest_power_w
                     .map(|w| format!(" · {w:.1} W"))
                     .unwrap_or_default();
-                (
+                let label = if let Some(stable) = p.stable_secs {
+                    let mins = (stable / 60.0).floor() as u64;
+                    let secs = (stable % 60.0).round() as u64;
+                    let curve = zensmu_core::bench::sweep::format_per_core_curve(&p.per_core_curve);
+                    format!(
+                        "Soak Burst #{} · stable {mins}m {secs:02}s · [{curve}]{freq}{temp}{pwr}",
+                        p.step_index
+                    )
+                } else {
                     format!(
                         "Step {}/{} · CO {:+} · {} · {:.1}s{freq}{temp}{pwr}",
                         p.step_index,
@@ -493,9 +510,9 @@ fn draw_progress_bar(frame: &mut Frame, area: Rect, app: &App) {
                         p.co_margin,
                         p.phase.as_str(),
                         p.elapsed_secs
-                    ),
-                    frac,
-                )
+                    )
+                };
+                (label, frac)
             } else {
                 ("Initializing fail-fast Undervolt Sweep…".into(), 0.0)
             }
@@ -831,12 +848,11 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let has_per_core_curve = report.per_core && !report.recommended_per_core.is_empty();
+    let perf_line = zensmu_core::bench::sweep::format_perf_summary(report);
+    let summary_rows = 2u16 + u16::from(has_per_core_curve) + u16::from(perf_line.is_some());
     let split = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(3),
-            Constraint::Length(if has_per_core_curve { 3 } else { 2 }),
-        ])
+        .constraints([Constraint::Min(3), Constraint::Length(summary_rows)])
         .split(inner);
 
     let compact_cols = inner.width < 84;
@@ -976,13 +992,35 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
     ];
     if has_per_core_curve {
         let curve = zensmu_core::bench::sweep::format_per_core_curve(&report.recommended_per_core);
+        let stable_tag = report
+            .soak_stable_secs
+            .map(|s| {
+                let m = (s / 60.0).floor() as u64;
+                let sec = (s % 60.0).round() as u64;
+                format!("  (stable {m}m {sec:02}s)")
+            })
+            .unwrap_or_default();
         summary.push(Line::from(vec![
             Span::styled("Per-Core CO: ", Style::default().fg(palette::MUTED)),
             Span::styled(
-                curve,
+                format!("{curve}{stable_tag}"),
                 Style::default()
                     .fg(palette::TEAL)
                     .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
+    if let Some(perf) = perf_line {
+        let stretched = report.perf_delta_pct.is_some_and(|d| d < -2.0);
+        summary.push(Line::from(vec![
+            Span::styled("Perf: ", Style::default().fg(palette::MUTED)),
+            Span::styled(
+                perf,
+                Style::default().fg(if stretched {
+                    palette::YELLOW
+                } else {
+                    palette::GREEN
+                }),
             ),
         ]));
     }

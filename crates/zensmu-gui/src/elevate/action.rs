@@ -156,6 +156,7 @@ pub enum CliAction {
         keep_last_passed: bool,
         per_core: bool,
         refine_step_one: bool,
+        soak: bool,
         allow_extreme: bool,
         custom_cmd: Option<String>,
         dry_run: bool,
@@ -477,6 +478,7 @@ impl CliAction {
                 keep_last_passed,
                 per_core,
                 refine_step_one,
+                soak,
                 allow_extreme,
                 custom_cmd,
                 ..
@@ -488,6 +490,7 @@ impl CliAction {
                 keep_last_passed,
                 per_core,
                 refine_step_one,
+                soak,
                 allow_extreme,
                 custom_cmd,
                 dry_run: false,
@@ -951,6 +954,7 @@ impl CliAction {
                 keep_last_passed,
                 per_core,
                 refine_step_one,
+                soak,
                 allow_extreme,
                 custom_cmd,
                 dry_run,
@@ -981,6 +985,9 @@ impl CliAction {
                 }
                 if *refine_step_one {
                     args.push("--refine".into());
+                }
+                if *soak {
+                    args.push("--soak".into());
                 }
                 if *keep_last_passed {
                     args.push("--keep-last-passed".into());

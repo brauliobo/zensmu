@@ -66,6 +66,17 @@ pub fn format_sweep_markdown(report: &SweepReport) -> String {
             super::format_per_core_curve(&report.recommended_per_core)
         );
     }
+    if let Some(stable) = report.soak_stable_secs {
+        let mins = (stable / 60.0).floor() as u64;
+        let secs = (stable % 60.0).round() as u64;
+        let _ = writeln!(
+            out,
+            "- **Error-free stability window:** `{mins}m {secs:02}s`"
+        );
+    }
+    if let Some(perf) = super::format_perf_summary(report) {
+        let _ = writeln!(out, "- **Performance (baseline → final):** {perf}");
+    }
     if let Some(ref restored) = report.restored_state {
         let _ = writeln!(out, "- **Post-sweep state:** {restored}");
     }

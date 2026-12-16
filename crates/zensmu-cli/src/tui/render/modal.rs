@@ -499,8 +499,8 @@ pub(super) fn draw_help_popup(frame: &mut Frame, root: Rect, scroll: u16) {
             "Test (Core-Cycler): Select · Toggle · All · None",
         ),
         help_entry(
-            "P / f / k / e",
-            "Test (Sweep): Per-Core · Step-1 Refine · Keep best · Export MD",
+            "P / f / o / k / e",
+            "Test (Sweep): Per-Core · Step-1 Refine · Burst Soak · Keep best · Export MD",
         ),
         help_entry(
             "P / E / s / C",

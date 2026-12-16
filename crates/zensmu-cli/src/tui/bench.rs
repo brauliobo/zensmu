@@ -87,6 +87,7 @@ pub(super) struct TuiBenchState {
     pub(super) keep_last_passed: bool,
     pub(super) sweep_per_core: bool,
     pub(super) sweep_refine: bool,
+    pub(super) sweep_soak: bool,
     // Live progress & last reports
     pub(super) core_progress: Option<BenchProgress>,
     pub(super) core_report: Option<BenchReport>,
@@ -122,6 +123,7 @@ impl Default for TuiBenchState {
             keep_last_passed: false,
             sweep_per_core: false,
             sweep_refine: false,
+            sweep_soak: false,
             core_progress: None,
             worker: None,
             core_report: None,
@@ -430,6 +432,14 @@ impl App {
                     "Sweep Step-1 Refine: OFF"
                 });
             }
+            KeyCode::Char('o') if self.bench.mode == TuiTestMode::UndervoltSweep => {
+                self.bench.sweep_soak = !self.bench.sweep_soak;
+                self.set_flash(if self.bench.sweep_soak {
+                    "Sweep Continuous Burst Soak: ON (all-core bursts +0.5s gap, +1 per-core back-off until stopped)"
+                } else {
+                    "Sweep Continuous Burst Soak: OFF"
+                });
+            }
             KeyCode::Char('x') => {
                 self.allow_extreme = !self.allow_extreme;
                 self.set_flash_kind(
@@ -602,6 +612,7 @@ impl App {
             inherit_cmd_output: false,
             per_core: self.bench.sweep_per_core,
             refine_step_one: self.bench.sweep_refine,
+            soak: self.bench.sweep_soak,
         };
 
         match sweep::validate_sweep_config(transport, &config, hw) {

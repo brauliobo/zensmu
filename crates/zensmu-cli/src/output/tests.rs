@@ -392,6 +392,10 @@ fn sweep_report_format_renders_table_and_failure_details() {
         last_passed_co: Some(-20),
         per_core: false,
         recommended_per_core: std::collections::BTreeMap::new(),
+        soak_stable_secs: None,
+        baseline_perf_iter_s: None,
+        final_perf_iter_s: None,
+        perf_delta_pct: None,
         restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
         results: vec![
             SweepStepResult {

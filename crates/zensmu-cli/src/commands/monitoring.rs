@@ -234,6 +234,10 @@ pub struct SweepCommand {
     #[arg(long)]
     pub refine: bool,
 
+    /// Continuous all-core burst soak (repeated bursts with 0.5s pauses), auto-backing off any failing core by +1 until Ctrl-C, tracking live stability time & baseline-vs-final throughput
+    #[arg(long)]
+    pub soak: bool,
+
     /// Worker thread count for the built-in all-core workload (default: all logical CPUs)
     #[arg(short = 't', long, value_name = "N")]
     pub threads: Option<usize>,

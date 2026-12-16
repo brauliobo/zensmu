@@ -194,6 +194,10 @@ pub(super) fn render_undervolt_sweep_card(
                     "Step-1 Refine (auto-refine failing coarse gaps by 1)",
                 );
                 ui.checkbox(
+                    &mut app.sweep.soak,
+                    "Burst Soak (continuous +0.5s gap, +1 per-core back-off)",
+                );
+                ui.checkbox(
                     &mut app.sweep.keep_last_passed,
                     "Keep deepest passing CO after sweep",
                 );
@@ -285,12 +289,34 @@ pub(super) fn render_undervolt_sweep_card(
                 ui.add_space(4.0);
                 let curve =
                     zensmu_core::bench::sweep::format_per_core_curve(&report.recommended_per_core);
+                let stable_tag = report
+                    .soak_stable_secs
+                    .map(|s| {
+                        let m = (s / 60.0).floor() as u64;
+                        let sec = (s % 60.0).round() as u64;
+                        format!("  ·  Error-free: {m}m {sec:02}s")
+                    })
+                    .unwrap_or_default();
                 ui.label(
-                    RichText::new(format!("Recommended Per-Core CO: {curve}"))
+                    RichText::new(format!("Recommended Per-Core CO: {curve}{stable_tag}"))
                         .small()
                         .strong()
                         .monospace()
                         .color(ACCENT_EMERALD),
+                );
+            }
+            if let Some(perf) = zensmu_core::bench::sweep::format_perf_summary(report) {
+                ui.add_space(3.0);
+                let stretched = report.perf_delta_pct.is_some_and(|d| d < -2.0);
+                ui.label(
+                    RichText::new(format!("Performance (baseline → final): {perf}"))
+                        .small()
+                        .monospace()
+                        .color(if stretched {
+                            ACCENT_AMBER
+                        } else {
+                            ACCENT_CYAN
+                        }),
                 );
             }
 
@@ -433,6 +459,7 @@ pub(super) fn render_undervolt_sweep_card(
                     keep_last_passed: app.sweep.keep_last_passed,
                     per_core: app.sweep.per_core,
                     refine_step_one: app.sweep.refine_step_one,
+                    soak: app.sweep.soak,
                     allow_extreme: app.sweep.allow_extreme,
                     custom_cmd: app
                         .sweep

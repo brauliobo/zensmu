@@ -179,6 +179,11 @@ pub struct SweepConfig {
     /// and first failing CO whenever the coarse step gap is > 1.
     #[serde(default)]
     pub refine_step_one: bool,
+    /// When true, run continuous all-core bursts (with 0.5s idle gaps between bursts),
+    /// backing off any failing core by +1 toward 0 while keeping all cores running until
+    /// stopped by the user, tracking live stability duration and baseline-vs-final throughput.
+    #[serde(default)]
+    pub soak: bool,
 }
 
 /// Compute intermediate 1-unit refinement steps strictly between `passed_co` and `failed_co`.
@@ -283,6 +288,10 @@ pub struct SweepProgress {
     pub latest_all_core_mhz: Option<f32>,
     pub latest_temp_c: Option<f32>,
     pub latest_power_w: Option<f32>,
+    #[serde(default)]
+    pub per_core_curve: BTreeMap<u32, i32>,
+    #[serde(default)]
+    pub stable_secs: Option<f64>,
 }
 
 /// Measured result for one Curve Optimizer offset step.
@@ -321,8 +330,63 @@ pub struct SweepReport {
     pub per_core: bool,
     #[serde(default)]
     pub recommended_per_core: BTreeMap<u32, i32>,
+    #[serde(default)]
+    pub soak_stable_secs: Option<f64>,
+    #[serde(default)]
+    pub baseline_perf_iter_s: Option<f64>,
+    #[serde(default)]
+    pub final_perf_iter_s: Option<f64>,
+    #[serde(default)]
+    pub perf_delta_pct: Option<f64>,
     pub restored_state: Option<String>,
     pub results: Vec<SweepStepResult>,
+}
+
+/// Compute `(baseline_iter_s, final_iter_s, delta_pct)` from passing built-in sweep steps.
+pub fn compute_perf_summary(
+    results: &[SweepStepResult],
+) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let rate = |r: &SweepStepResult| -> Option<f64> {
+        let iters = r.iterations.filter(|&n| n > 0)?;
+        if r.duration_secs > 0.05 {
+            Some(iters as f64 / r.duration_secs)
+        } else {
+            None
+        }
+    };
+    let passing: Vec<f64> = results
+        .iter()
+        .filter(|r| r.status == SweepStepStatus::Passed)
+        .filter_map(rate)
+        .collect();
+    if passing.len() < 2 {
+        return (passing.first().copied(), passing.last().copied(), None);
+    }
+    let base = passing[0];
+    let fin = *passing.last().unwrap_or(&base);
+    let delta = if base > 0.0 {
+        Some(((fin - base) / base) * 100.0)
+    } else {
+        None
+    };
+    (Some(base), Some(fin), delta)
+}
+
+/// Format a human-readable performance comparison summary (flagging potential clock stretching).
+pub fn format_perf_summary(report: &SweepReport) -> Option<String> {
+    let (base, fin, delta) = (
+        report.baseline_perf_iter_s?,
+        report.final_perf_iter_s?,
+        report.perf_delta_pct?,
+    );
+    let stretch = if delta < -2.0 {
+        " ⚠ possible clock stretching — consider a more conservative CO"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{base:.0} → {fin:.0} iter/s ({delta:+.1}%){stretch}"
+    ))
 }
 
 /// Return a sensible default CO sweep sequence tailored to the CPU's conservative soft floor.
@@ -500,7 +564,7 @@ pub fn validate_sweep_config(
 
     let mut planned = Vec::with_capacity(config.steps.len());
     for &margin in &config.steps {
-        let step_ops = if config.per_core {
+        let step_ops = if config.per_core || config.soak {
             co::set_co_cores(transport, hw, &[(0, margin)], config.allow_extreme, true)?
         } else {
             co::set_co_all(transport, hw, margin, config.allow_extreme, true)?

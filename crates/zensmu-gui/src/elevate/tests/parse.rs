@@ -345,6 +345,10 @@ fn parse_sweep_report_decodes_passed_failed_and_error_json() {
         last_passed_co: Some(-15),
         per_core: false,
         recommended_per_core: std::collections::BTreeMap::new(),
+        soak_stable_secs: None,
+        baseline_perf_iter_s: None,
+        final_perf_iter_s: None,
+        perf_delta_pct: None,
         restored_state: Some("restored pre-sweep SMU snapshot (1 op(s))".into()),
         results: vec![SweepStepResult {
             step_index: 1,

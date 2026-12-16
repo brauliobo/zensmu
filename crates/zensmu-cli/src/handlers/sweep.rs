@@ -87,6 +87,7 @@ pub(super) fn cmd_sweep(
         inherit_cmd_output: sweep.show_cmd_output,
         per_core: sweep.per_core,
         refine_step_one: sweep.refine,
+        soak: sweep.soak,
     };
 
     // Upfront dry-run validation of every CO step + bounds + capability checks.
@@ -172,17 +173,31 @@ pub(super) fn cmd_sweep(
                 Some(t) => format!("{:>5.1}/{t}s", p.elapsed_secs),
                 None => format!("{:>5.1}s", p.elapsed_secs),
             };
-            eprint!(
-                "\rStep {}/{} | CO {:>3} | {:<8} | {} | {} | {} | {}   ",
-                p.step_index,
-                p.total_steps,
-                p.co_margin,
-                p.phase.as_str(),
-                time_part,
-                freq,
-                temp,
-                pwr
-            );
+            if let Some(stable) = p.stable_secs {
+                let mins = (stable / 60.0).floor() as u64;
+                let secs = (stable % 60.0).round() as u64;
+                let curve = if p.per_core_curve.is_empty() {
+                    format!("CO {:>3}", p.co_margin)
+                } else {
+                    sweep::format_per_core_curve(&p.per_core_curve)
+                };
+                eprint!(
+                    "\rBurst #{} | {} | stable {mins}m {secs:02}s | {} | {} | {} | {}   ",
+                    p.step_index, curve, time_part, freq, temp, pwr
+                );
+            } else {
+                eprint!(
+                    "\rStep {}/{} | CO {:>3} | {:<8} | {} | {} | {} | {}   ",
+                    p.step_index,
+                    p.total_steps,
+                    p.co_margin,
+                    p.phase.as_str(),
+                    time_part,
+                    freq,
+                    temp,
+                    pwr
+                );
+            }
             let _ = io::stderr().flush();
         } else if p.phase == SweepPhase::Applying && last_logged_step != Some(p.step_index) {
             last_logged_step = Some(p.step_index);

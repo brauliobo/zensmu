@@ -117,6 +117,28 @@ pub fn run_tui(
     Ok(false)
 }
 
+fn compute_event_poll_timeout(
+    paused: bool,
+    bench_running: bool,
+    interval_ms: u64,
+    elapsed_since_tick: Duration,
+) -> Duration {
+    if paused {
+        // Never busy-spin at Duration::ZERO while paused; wake periodically only
+        // for responsive key input (or background bench progress updates).
+        return if bench_running {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(250)
+        };
+    }
+    let tick_duration = Duration::from_millis(interval_ms);
+    tick_duration
+        .checked_sub(elapsed_since_tick)
+        .unwrap_or(Duration::ZERO)
+        .min(Duration::from_millis(100))
+}
+
 fn run_event_loop(
     guard: &mut TerminalGuard,
     app: &mut App,
@@ -124,16 +146,23 @@ fn run_event_loop(
     hw: &zensmu_core::hw::identity::HardwareContext,
 ) -> std::io::Result<()> {
     let mut last_tick = Instant::now();
+    let mut needs_draw = true;
 
     loop {
+        let prev_running = app.bench.running;
         app.drain_bench_events(transport, hw);
-        guard.terminal.draw(|frame| draw_ui(frame, app, hw))?;
+        if app.bench.running || prev_running || needs_draw {
+            guard.terminal.draw(|frame| draw_ui(frame, app, hw))?;
+            needs_draw = false;
+        }
 
         let tick_duration = Duration::from_millis(app.interval_ms);
-        let timeout = tick_duration
-            .checked_sub(last_tick.elapsed())
-            .unwrap_or(Duration::ZERO)
-            .min(Duration::from_millis(100));
+        let timeout = compute_event_poll_timeout(
+            app.paused,
+            app.bench.running,
+            app.interval_ms,
+            last_tick.elapsed(),
+        );
 
         if event::poll(timeout)? {
             match event::read()? {
@@ -141,11 +170,16 @@ fn run_event_loop(
                 Event::Mouse(mouse) if app.handle_mouse(mouse, transport, hw) => break,
                 _ => {}
             }
+            needs_draw = true;
         }
 
-        if !app.paused && last_tick.elapsed() >= tick_duration {
+        if app.paused {
+            // Keep last_tick fresh so resuming starts cleanly without a burst tick.
+            last_tick = Instant::now();
+        } else if last_tick.elapsed() >= tick_duration {
             app.poll_telemetry(transport, hw);
             last_tick = Instant::now();
+            needs_draw = true;
         }
     }
 
@@ -165,5 +199,22 @@ fn finish_tui(app: &mut App, terminal_result: std::io::Result<()>) -> zensmu_cor
         ))),
         (Err(terminal), Ok(())) => Err(tty_io_err(terminal)),
         (Ok(()), shutdown) => shutdown,
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::compute_event_poll_timeout;
+    use std::time::Duration;
+
+    #[test]
+    fn paused_event_loop_never_busy_spins_at_zero_timeout() {
+        let idle = compute_event_poll_timeout(true, false, 500, Duration::from_secs(60));
+        assert!(idle >= Duration::from_millis(200), "got {idle:?}");
+        let with_bench = compute_event_poll_timeout(true, true, 500, Duration::from_secs(60));
+        assert!(
+            with_bench >= Duration::from_millis(50),
+            "got {with_bench:?}"
+        );
     }
 }

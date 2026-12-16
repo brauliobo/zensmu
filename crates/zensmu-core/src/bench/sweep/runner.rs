@@ -128,6 +128,8 @@ impl StepContext<'_> {
             latest_all_core_mhz: sample.0,
             latest_temp_c: sample.1,
             latest_power_w: sample.2,
+            per_core_curve: std::collections::BTreeMap::new(),
+            stable_secs: None,
         });
     }
 }
@@ -637,6 +639,10 @@ where
 {
     validate_sweep_config(transport, config, hw)?;
 
+    if config.soak {
+        return run_continuous_soak(transport, hw, config, stop_flag, on_progress);
+    }
+
     if config.per_core {
         return run_per_core_sweep(transport, hw, config, stop_flag, on_progress);
     }
@@ -671,6 +677,8 @@ where
             latest_all_core_mhz: None,
             latest_temp_c: None,
             latest_power_w: None,
+            per_core_curve: std::collections::BTreeMap::new(),
+            stable_secs: None,
         });
 
         if let Err(err) = co::set_co_all(transport, hw, co_margin, config.allow_extreme, false) {
@@ -843,6 +851,8 @@ where
                     latest_all_core_mhz: None,
                     latest_temp_c: None,
                     latest_power_w: None,
+                    per_core_curve: std::collections::BTreeMap::new(),
+                    stable_secs: None,
                 });
                 if let Err(err) =
                     co::set_co_all(transport, hw, co_margin, config.allow_extreme, false)
@@ -950,6 +960,8 @@ where
     }
 
     let passed = !cancelled && !any_failed && !results.is_empty();
+    let (baseline_perf_iter_s, final_perf_iter_s, perf_delta_pct) =
+        super::compute_perf_summary(&results);
 
     Ok(SweepReport {
         cpu_brand: hw.cpuid.as_ref().map(|c| c.brand.clone()),
@@ -962,6 +974,10 @@ where
         last_passed_co,
         per_core: false,
         recommended_per_core: std::collections::BTreeMap::new(),
+        soak_stable_secs: None,
+        baseline_perf_iter_s,
+        final_perf_iter_s,
+        perf_delta_pct,
         restored_state: None,
         results,
     })
@@ -1019,6 +1035,8 @@ where
             latest_all_core_mhz: None,
             latest_temp_c: None,
             latest_power_w: None,
+            per_core_curve: std::collections::BTreeMap::new(),
+            stable_secs: None,
         });
 
         let updates: Vec<(u32, i32)> = active_vec.iter().map(|&c| (c, co_margin)).collect();
@@ -1081,6 +1099,8 @@ where
                         latest_all_core_mhz: p.latest_freq_mhz,
                         latest_temp_c: p.latest_temp_c,
                         latest_power_w: None,
+                        per_core_curve: std::collections::BTreeMap::new(),
+                        stable_secs: None,
                     });
                 })?;
 
@@ -1328,6 +1348,8 @@ where
                                     latest_all_core_mhz: p.latest_freq_mhz,
                                     latest_temp_c: p.latest_temp_c,
                                     latest_power_w: None,
+                                    per_core_curve: std::collections::BTreeMap::new(),
+                                    stable_secs: None,
                                 });
                             })?;
                         any_dmesg_readable |= bench_report.dmesg_readable;
@@ -1445,6 +1467,8 @@ where
     }
 
     let passed = !cancelled && !best_per_core.is_empty();
+    let (baseline_perf_iter_s, final_perf_iter_s, perf_delta_pct) =
+        super::compute_perf_summary(&results);
     Ok(SweepReport {
         cpu_brand: hw.cpuid.as_ref().map(|c| c.brand.clone()),
         codename: hw.codename.display_name().to_string(),
@@ -1459,9 +1483,359 @@ where
         last_passed_co,
         per_core: true,
         recommended_per_core: best_per_core,
+        soak_stable_secs: None,
+        baseline_perf_iter_s,
+        final_perf_iter_s,
+        perf_delta_pct,
         restored_state: None,
         results,
     })
+}
+
+/// Continuous all-core burst soak with live `+1` per-core auto-backoff:
+///
+/// 1. Measures an initial stock (`CO 0`) throughput baseline (`iter/s`).
+/// 2. Applies the target starting CO (deepest offset in `config.steps`) to all physical cores.
+/// 3. Runs repeated all-core bursts (`duration_secs` each, with a 500ms idle gap between bursts
+///    to force peak-boost-to-load transients) with 1 pinned worker per physical core.
+/// 4. Whenever a core fails compute verification or an MCE maps to that core, backs off ONLY
+///    the failing core(s) by `+1` toward `0`, resets the error-free stability timer, and keeps
+///    running all cores until the user stops it (`stop_flag`).
+fn run_continuous_soak<F>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    config: &SweepConfig,
+    stop_flag: &Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<SweepReport>
+where
+    F: FnMut(&SweepProgress),
+{
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let suite_start = Instant::now();
+    let sample_interval = Duration::from_millis(config.sample_interval_ms);
+    let poll_slice = Duration::from_millis(POLL_SLICE_MS);
+    let burst_pause = Duration::from_millis(500);
+
+    let (workload, burst_secs) = match &config.workload {
+        SweepWorkload::BuiltIn {
+            workload,
+            duration_secs,
+            ..
+        } => (*workload, *duration_secs),
+        _ => (BenchWorkload::Transient, 30),
+    };
+
+    let total_cores = hw.topology.physical_cores.max(1) as u32;
+    let target_start_co = config.steps.iter().copied().min().unwrap_or(-20);
+
+    let mut curve: BTreeMap<u32, i32> = (0..total_cores).map(|c| (c, target_start_co)).collect();
+    let mut results = Vec::new();
+    let mut any_dmesg_readable = false;
+    let mut cancelled = false;
+
+    // Step 1: Quick baseline burst at CO 0 (capped at 5s) to measure initial performance.
+    let baseline_secs = burst_secs.min(5);
+    let mut baseline_perf_iter_s: Option<f64> = None;
+    if !stop_flag.load(Ordering::Relaxed)
+        && co::set_co_all(transport, hw, 0, config.allow_extreme, false).is_ok()
+    {
+        let (iters, dur, _, _, _, _) = run_soak_burst(
+            transport,
+            hw,
+            workload,
+            baseline_secs,
+            sample_interval,
+            0,
+            0,
+            &BTreeMap::new(),
+            None,
+            stop_flag,
+            &mut on_progress,
+        );
+        if dur > 0.05 && iters > 0 {
+            baseline_perf_iter_s = Some(iters as f64 / dur);
+        }
+    }
+
+    // Step 2: Apply target starting CO across all cores and start continuous soak bursts.
+    let init_updates: Vec<(u32, i32)> = curve.iter().map(|(&c, &m)| (c, m)).collect();
+    co::set_co_cores(transport, hw, &init_updates, config.allow_extreme, false)?;
+
+    let mut stable_since = Instant::now();
+    let mut burst_idx = 0usize;
+    let mut final_perf_iter_s: Option<f64> = None;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        burst_idx += 1;
+        let mce_before = read_mce_counters();
+        any_dmesg_readable |= mce_before.dmesg_readable;
+
+        let (iters, dur, failed_compute_cores, telem, burst_cancelled, _) = run_soak_burst(
+            transport,
+            hw,
+            workload,
+            burst_secs,
+            sample_interval,
+            burst_idx,
+            target_start_co,
+            &curve,
+            Some(stable_since.elapsed().as_secs_f64()),
+            stop_flag,
+            &mut on_progress,
+        );
+
+        let mce_after = read_mce_counters();
+        any_dmesg_readable |= mce_after.dmesg_readable;
+        let ce = mce_after
+            .corrected_errors
+            .saturating_sub(mce_before.corrected_errors);
+        let ue = mce_after
+            .uncorrected_errors
+            .saturating_sub(mce_before.uncorrected_errors);
+        let new_lines = diff_mce_lines(&mce_before.dmesg_mce_lines, &mce_after.dmesg_mce_lines);
+        let mce_failed = ce > 0 || ue > 0 || !new_lines.is_empty();
+
+        let mut failing_cores: BTreeSet<u32> = failed_compute_cores.into_iter().collect();
+        if mce_failed {
+            for d in crate::bench::decode_mce_lines(&new_lines) {
+                if let Some(cpu) = d.reporting_cpu {
+                    if let Some(core) = hw
+                        .topology
+                        .cores
+                        .iter()
+                        .find(|c| c.linux_cpus.contains(&cpu))
+                    {
+                        failing_cores.insert(core.index);
+                    }
+                }
+            }
+            if failing_cores.is_empty() {
+                // MCE did not pinpoint a specific core — back off all cores by +1.
+                failing_cores.extend(0..total_cores);
+            }
+        }
+
+        let mut error_note = None;
+        let status = if burst_cancelled {
+            cancelled = true;
+            SweepStepStatus::Cancelled
+        } else if !failing_cores.is_empty() {
+            let mut backed_off = Vec::new();
+            let mut updates = Vec::new();
+            for c in &failing_cores {
+                if let Some(margin) = curve.get_mut(c) {
+                    let next = (*margin + 1).min(0);
+                    *margin = next;
+                    updates.push((*c, next));
+                    backed_off.push(format!("C{c}→{next:+}"));
+                }
+            }
+            let _ = co::set_co_cores(transport, hw, &updates, config.allow_extreme, false);
+            stable_since = Instant::now();
+            error_note = Some(format!(
+                "burst #{burst_idx}: backed off [{}] (+1), stability timer reset",
+                backed_off.join(", ")
+            ));
+            if mce_failed {
+                SweepStepStatus::FailedMce
+            } else {
+                SweepStepStatus::FailedCompute
+            }
+        } else {
+            if dur > 0.05 && iters > 0 {
+                final_perf_iter_s = Some(iters as f64 / dur);
+            }
+            SweepStepStatus::Passed
+        };
+
+        let avg_co = (curve.values().sum::<i32>() as f32 / total_cores as f32).round() as i32;
+        results.push(SweepStepResult {
+            step_index: burst_idx,
+            co_margin: avg_co,
+            status,
+            exit_code: None,
+            duration_secs: dur,
+            iterations: Some(iters),
+            peak_temp_c: telem.temp.peak,
+            avg_temp_c: telem.temp.avg(),
+            peak_all_core_mhz: telem.clock.peak,
+            avg_all_core_mhz: telem.clock.avg(),
+            peak_power_w: telem.power.peak,
+            avg_power_w: telem.power.avg(),
+            mce_delta_corrected: ce,
+            mce_delta_uncorrected: ue,
+            new_mce_lines: new_lines,
+            error: error_note,
+        });
+
+        if cancelled || stop_flag.load(Ordering::Relaxed) {
+            break;
+        }
+
+        // 0.5s idle pause between bursts so each burst creates a fresh peak-boost-to-load transient.
+        let pause_start = Instant::now();
+        while pause_start.elapsed() < burst_pause {
+            if stop_flag.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            thread::sleep(poll_slice.min(burst_pause.saturating_sub(pause_start.elapsed())));
+        }
+    }
+
+    let perf_delta_pct = match (baseline_perf_iter_s, final_perf_iter_s) {
+        (Some(b), Some(f)) if b > 0.0 => Some(((f - b) / b) * 100.0),
+        _ => None,
+    };
+    let avg_final_co = (curve.values().sum::<i32>() as f32 / total_cores as f32).round() as i32;
+    let stable_secs = stable_since.elapsed().as_secs_f64();
+
+    Ok(SweepReport {
+        cpu_brand: hw.cpuid.as_ref().map(|c| c.brand.clone()),
+        codename: hw.codename.display_name().to_string(),
+        workload_label: format!("continuous burst soak ({workload}, {burst_secs}s + 0.5s gap)"),
+        total_duration_secs: suite_start.elapsed().as_secs_f64(),
+        passed: !results.is_empty(),
+        cancelled,
+        dmesg_readable: any_dmesg_readable,
+        last_passed_co: Some(avg_final_co),
+        per_core: true,
+        recommended_per_core: curve,
+        soak_stable_secs: Some(stable_secs),
+        baseline_perf_iter_s,
+        final_perf_iter_s,
+        perf_delta_pct,
+        restored_state: None,
+        results,
+    })
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn run_soak_burst<F: FnMut(&SweepProgress)>(
+    transport: &dyn SmuTransport,
+    hw: &HardwareContext,
+    workload: BenchWorkload,
+    burst_secs: u64,
+    sample_interval: Duration,
+    burst_idx: usize,
+    co_margin: i32,
+    curve: &std::collections::BTreeMap<u32, i32>,
+    stable_base_secs: Option<f64>,
+    stop_flag: &Arc<AtomicBool>,
+    on_progress: &mut F,
+) -> (
+    u64,
+    f64,
+    Vec<u32>,
+    TelemetryAccumulator,
+    bool,
+    Option<String>,
+) {
+    let target = Duration::from_secs(burst_secs.max(1));
+    let poll_slice = Duration::from_millis(POLL_SLICE_MS);
+    let burst_stop = Arc::new(AtomicBool::new(false));
+    let total_iters = Arc::new(AtomicU64::new(0));
+    let failed_cores: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let core_targets: Vec<(u32, u32)> = if hw.topology.cores.is_empty() {
+        vec![(0, 0)]
+    } else {
+        hw.topology
+            .cores
+            .iter()
+            .map(|c| (c.index, c.linux_cpus.first().copied().unwrap_or(c.index)))
+            .collect()
+    };
+    let buf_words = buffer_words_for(workload, core_targets.len());
+
+    let mut handles = Vec::with_capacity(core_targets.len());
+    for (core_idx, linux_cpu) in core_targets {
+        let stop_w = Arc::clone(&burst_stop);
+        let global_stop = Arc::clone(stop_flag);
+        let iters_w = Arc::clone(&total_iters);
+        let failed_w = Arc::clone(&failed_cores);
+        if let Ok(h) = thread::Builder::new()
+            .name(format!("zensmu-soak-c{core_idx}"))
+            .spawn(move || {
+                let _ = pin_current_thread_to_cpu(linux_cpu);
+                let mut buf = vec![0u64; buf_words];
+                let mut batch = 0u64;
+                while !stop_w.load(Ordering::Relaxed) && !global_stop.load(Ordering::Relaxed) {
+                    match run_workload_batch(workload, &mut buf, batch) {
+                        Ok(d) => {
+                            let _ = black_box(d);
+                            batch = batch.wrapping_add(1);
+                            iters_w.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            if let Ok(mut guard) = failed_w.lock() {
+                                guard.push(core_idx);
+                            }
+                            stop_w.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                }
+            })
+        {
+            handles.push(h);
+        }
+    }
+
+    let start = Instant::now();
+    let mut telem = TelemetryAccumulator::default();
+    let mut last_sample = Instant::now();
+    let mut burst_cancelled = false;
+
+    while start.elapsed() < target {
+        if stop_flag.load(Ordering::Relaxed) {
+            burst_cancelled = true;
+            break;
+        }
+        if burst_stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if last_sample.elapsed() >= sample_interval {
+            let elapsed = start.elapsed().as_secs_f64();
+            let sample = telem.sample(
+                transport,
+                hw,
+                start.elapsed() >= Duration::from_millis(AVERAGE_WARMUP_MS),
+            );
+            on_progress(&SweepProgress {
+                step_index: burst_idx,
+                total_steps: burst_idx,
+                co_margin,
+                phase: SweepPhase::Running,
+                elapsed_secs: elapsed,
+                target_secs: Some(burst_secs),
+                latest_all_core_mhz: sample.0,
+                latest_temp_c: sample.1,
+                latest_power_w: sample.2,
+                per_core_curve: curve.clone(),
+                stable_secs: stable_base_secs.map(|b| b + elapsed),
+            });
+            last_sample = Instant::now();
+        }
+        thread::sleep(poll_slice);
+    }
+
+    burst_stop.store(true, Ordering::Release);
+    for h in handles {
+        let _ = h.join();
+    }
+
+    let failed = failed_cores.lock().map(|g| g.clone()).unwrap_or_default();
+    (
+        total_iters.load(Ordering::Relaxed),
+        start.elapsed().as_secs_f64(),
+        failed,
+        telem,
+        burst_cancelled,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1496,6 +1870,8 @@ fn run_sweep_cooldown<F: FnMut(&SweepProgress)>(
             latest_all_core_mhz: None,
             latest_temp_c: tctl,
             latest_power_w: None,
+            per_core_curve: std::collections::BTreeMap::new(),
+            stable_secs: None,
         });
         let left = cooldown.saturating_sub(cd_start.elapsed());
         if left.is_zero() {
