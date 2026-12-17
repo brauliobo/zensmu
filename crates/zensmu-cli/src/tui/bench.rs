@@ -16,8 +16,9 @@ use zensmu_core::bench::sweep::{
     DEFAULT_SWEEP_COOLDOWN_SECS, DEFAULT_SWEEP_DURATION_SECS, DEFAULT_SWEEP_INTERVAL_MS,
 };
 use zensmu_core::bench::{
-    run_core_cycler, run_memory_stress, BenchConfig, BenchProgress, BenchReport, BenchWorkload,
-    MemoryTestConfig, MemoryTestProgress, MemoryTestReport,
+    format_memory_percent_label, run_core_cycler, run_memory_stress, BenchConfig, BenchProgress,
+    BenchReport, BenchWorkload, MemoryTestConfig, MemoryTestProgress, MemoryTestReport,
+    MEMORY_PERCENT_PRESETS,
 };
 use zensmu_core::hw::identity::HardwareContext;
 use zensmu_core::session;
@@ -80,6 +81,7 @@ pub(super) struct TuiBenchState {
     // Memory Stress settings
     pub(super) memtest_duration_secs: u64,
     pub(super) memtest_threads: Option<usize>,
+    pub(super) memory_percent: Option<u8>,
     // Undervolt Sweep settings
     pub(super) sweep_preset_idx: usize,
     pub(super) sweep_duration_secs: u64,
@@ -94,6 +96,7 @@ pub(super) struct TuiBenchState {
     pub(super) memtest_progress: Option<MemoryTestProgress>,
     pub(super) memtest_report: Option<MemoryTestReport>,
     pub(super) sweep_progress: Option<SweepProgress>,
+    pub(super) sweep_events: Vec<String>,
     pub(super) sweep_report: Option<SweepReport>,
     pub(super) error: Option<String>,
     sweep_exit_error: Option<String>,
@@ -117,6 +120,7 @@ impl Default for TuiBenchState {
             core_cursor: 0,
             memtest_duration_secs: 30,
             memtest_threads: None,
+            memory_percent: None,
             sweep_preset_idx: 0,
             sweep_duration_secs: DEFAULT_SWEEP_DURATION_SECS,
             sweep_cooldown_secs: DEFAULT_SWEEP_COOLDOWN_SECS,
@@ -130,6 +134,7 @@ impl Default for TuiBenchState {
             memtest_progress: None,
             memtest_report: None,
             sweep_progress: None,
+            sweep_events: Vec::new(),
             sweep_report: None,
             error: None,
             sweep_exit_error: None,
@@ -283,7 +288,7 @@ impl App {
         }
 
         match code {
-            KeyCode::Char('m') | KeyCode::Char('M') => {
+            KeyCode::Char('m') => {
                 self.bench.mode = self.bench.mode.next();
                 self.set_flash(format!("Test mode: {}", self.bench.mode.label()));
             }
@@ -440,6 +445,23 @@ impl App {
                     "Sweep Continuous Burst Soak: OFF"
                 });
             }
+            KeyCode::Char('M')
+                if matches!(
+                    self.bench.mode,
+                    TuiTestMode::MemoryStress | TuiTestMode::UndervoltSweep
+                ) =>
+            {
+                let idx = MEMORY_PERCENT_PRESETS
+                    .iter()
+                    .position(|&p| p == self.bench.memory_percent)
+                    .unwrap_or(0);
+                self.bench.memory_percent =
+                    MEMORY_PERCENT_PRESETS[(idx + 1) % MEMORY_PERCENT_PRESETS.len()];
+                self.set_flash(format!(
+                    "Memory stress RAM target: {}",
+                    format_memory_percent_label(self.bench.memory_percent)
+                ));
+            }
             KeyCode::Char('x') => {
                 self.allow_extreme = !self.allow_extreme;
                 self.set_flash_kind(
@@ -545,6 +567,7 @@ impl App {
             duration_secs: self.bench.memtest_duration_secs,
             threads: self.bench.memtest_threads,
             sample_interval_ms: 500,
+            memory_percent: self.bench.memory_percent,
         };
         let hw_clone = hw.clone();
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -613,6 +636,7 @@ impl App {
             per_core: self.bench.sweep_per_core,
             refine_step_one: self.bench.sweep_refine,
             soak: self.bench.sweep_soak,
+            memory_percent: self.bench.memory_percent,
         };
 
         match sweep::validate_sweep_config(transport, &config, hw) {
@@ -729,6 +753,7 @@ impl App {
             Ok(worker) => {
                 self.bench.begin_run(worker, stop_flag, rx);
                 self.bench.sweep_progress = None;
+                self.bench.sweep_events.clear();
                 self.bench.sweep_report = None;
                 self.set_flash_kind(
                     "Started fail-fast undervolt sweep (press 's' or Esc to stop)",
@@ -870,6 +895,12 @@ impl App {
                     self.set_flash_kind(format!("Memory Stress error: {err}"), FlashKind::Error);
                 }
                 TuiBenchMsg::SweepProgress(p) => {
+                    if let Some(ref note) = p.event_note {
+                        self.bench.sweep_events.push(note.clone());
+                        if self.bench.sweep_events.len() > 12 {
+                            self.bench.sweep_events.remove(0);
+                        }
+                    }
                     self.bench.sweep_progress = Some(p);
                 }
                 TuiBenchMsg::SweepFinished(Ok(report)) => {

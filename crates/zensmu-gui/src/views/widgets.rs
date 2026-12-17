@@ -73,6 +73,30 @@ pub(in crate::views) fn render_workload_combo(
         });
 }
 
+/// Shared RAM footprint picker (`Auto`, `10%`, `20%`, `30%`, `50%`) for `Memory` workloads.
+pub(in crate::views) fn render_memory_percent_combo(
+    ui: &mut Ui,
+    id_salt: &str,
+    width: f32,
+    memory_percent: &mut Option<u8>,
+) {
+    ui.label(RichText::new("RAM:").small().color(TEXT_MUTED));
+    egui::ComboBox::from_id_salt(id_salt)
+        .width(width)
+        .selected_text(zensmu_core::bench::format_memory_percent_label(
+            *memory_percent,
+        ))
+        .show_ui(ui, |ui| {
+            for &opt in zensmu_core::bench::MEMORY_PERCENT_PRESETS {
+                ui.selectable_value(
+                    memory_percent,
+                    opt,
+                    zensmu_core::bench::format_memory_percent_label(opt),
+                );
+            }
+        });
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SplitRowMemory {
     single_line_width: f32,

@@ -131,6 +131,13 @@ pub(super) fn render_memory_stress_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &
                             ui.selectable_value(&mut app.memtest.threads, *opt, lbl);
                         }
                     });
+
+                super::widgets::render_memory_percent_combo(
+                    ui,
+                    "mem_stress_ram_combo",
+                    74.0,
+                    &mut app.memtest.memory_percent,
+                );
             });
         });
 

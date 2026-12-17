@@ -169,6 +169,7 @@ pub(super) fn cmd_memory(
             duration,
             threads,
             interval,
+            mem_percent,
         }) => {
             let hw_ctx = probe_hw(cli, transport)?;
             let duration_secs = bounds::parse_duration_secs(duration)?;
@@ -177,6 +178,7 @@ pub(super) fn cmd_memory(
                 duration_secs,
                 threads: *threads,
                 sample_interval_ms,
+                memory_percent: *mem_percent,
             };
             let sig_bridge = SignalStopBridge::install()?;
             let show_progress = !cli.json && !cli.quiet && io::stderr().is_terminal();

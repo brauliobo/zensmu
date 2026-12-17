@@ -88,6 +88,7 @@ pub(super) fn cmd_sweep(
         per_core: sweep.per_core,
         refine_step_one: sweep.refine,
         soak: sweep.soak,
+        memory_percent: sweep.mem_percent,
     };
 
     // Upfront dry-run validation of every CO step + bounds + capability checks.
@@ -109,7 +110,9 @@ pub(super) fn cmd_sweep(
             operations: planned,
             note: Some(format!(
                 "steps=[{step_list}], workload='{}', cooldown={}s, requires a restorable CPU CO baseline",
-                config.workload.label(hw.topology.logical_cpus),
+                config
+                    .workload
+                    .label_with_mem(hw.topology.logical_cpus, config.memory_percent),
                 config.cooldown_secs
             )),
         };
@@ -135,10 +138,19 @@ pub(super) fn cmd_sweep(
             .map(|s| s.to_string())
             .collect::<Vec<_>>()
             .join(", ");
+        let mode_hint = if config.soak {
+            "continuous burst soak (+1 per-core back-off), Ctrl-C to stop..."
+        } else if config.per_core {
+            "per-core auto-tune, Ctrl-C to abort..."
+        } else {
+            "stops on first issue, Ctrl-C to abort..."
+        };
         eprintln!(
-            "Sweeping {} (CO: [{step_list}], workload: {}) — stops on first issue, Ctrl-C to abort...",
+            "Sweeping {} (CO: [{step_list}], workload: {}) — {mode_hint}",
             hw.codename.display_name(),
-            config.workload.label(hw.topology.logical_cpus),
+            config
+                .workload
+                .label_with_mem(hw.topology.logical_cpus, config.memory_percent),
         );
     }
 
@@ -152,6 +164,15 @@ pub(super) fn cmd_sweep(
             stop_flag.store(true, Ordering::Release);
         }
         if !show_progress {
+            return;
+        }
+        if let Some(ref note) = p.event_note {
+            if stderr_is_tty {
+                eprint!("\r\x1b[2K{note}\n");
+                let _ = io::stderr().flush();
+            } else {
+                eprintln!("{note}");
+            }
             return;
         }
         saw_progress = true;
@@ -174,15 +195,14 @@ pub(super) fn cmd_sweep(
                 None => format!("{:>5.1}s", p.elapsed_secs),
             };
             if let Some(stable) = p.stable_secs {
-                let mins = (stable / 60.0).floor() as u64;
-                let secs = (stable % 60.0).round() as u64;
+                let stable_fmt = sweep::format_duration_mm_ss(stable);
                 let curve = if p.per_core_curve.is_empty() {
                     format!("CO {:>3}", p.co_margin)
                 } else {
                     sweep::format_per_core_curve(&p.per_core_curve)
                 };
                 eprint!(
-                    "\rBurst #{} | {} | stable {mins}m {secs:02}s | {} | {} | {} | {}   ",
+                    "\rBurst #{} | {} | stable {stable_fmt} | {} | {} | {} | {}   ",
                     p.step_index, curve, time_part, freq, temp, pwr
                 );
             } else {

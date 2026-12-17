@@ -2,11 +2,16 @@ use super::{
     validate_sweep_config, SweepConfig, SweepPhase, SweepProgress, SweepReport, SweepStepResult,
     SweepStepStatus, SweepWorkload,
 };
-use crate::bench::mce::{diff_mce_lines, read_live_mce_sysfs_counts, read_mce_counters};
-use crate::bench::system::{
-    pin_current_thread_to_cpu, read_cpu_freq_mhz, resolve_worker_cpus, update_max,
+use crate::bench::mce::{
+    attribute_mce_errors, diff_mce_lines, read_live_mce_sysfs_counts, read_mce_counters,
 };
-use crate::bench::workload::{buffer_words_for, run_workload_batch};
+use crate::bench::system::{
+    physical_core_for_cpu, pin_current_thread_to_cpu, read_cpu_freq_mhz, resolve_worker_cpus,
+    update_max,
+};
+use crate::bench::workload::{
+    buffer_words_for_with_mem, format_memory_footprint_label, run_workload_batch,
+};
 use crate::bench::BenchWorkload;
 use crate::error::Result;
 use crate::hw::identity::HardwareContext;
@@ -130,6 +135,7 @@ impl StepContext<'_> {
             latest_power_w: sample.2,
             per_core_curve: std::collections::BTreeMap::new(),
             stable_secs: None,
+            event_note: None,
         });
     }
 }
@@ -176,6 +182,7 @@ fn run_builtin_all_core<F: FnMut(&SweepProgress)>(
     workload: BenchWorkload,
     duration_secs: u64,
     threads: Option<usize>,
+    memory_percent: Option<u8>,
     on_progress: &mut F,
 ) -> WorkloadRunResult {
     let worker_cpus = resolve_worker_cpus(ctx.hw, threads);
@@ -201,7 +208,7 @@ fn run_builtin_all_core<F: FnMut(&SweepProgress)>(
                 // degrades gracefully inside constrained cgroup/taskset runners.
                 let _ = pin_current_thread_to_cpu(logical_cpu);
 
-                let buf_words = buffer_words_for(workload, total_workers);
+                let buf_words = buffer_words_for_with_mem(workload, total_workers, memory_percent);
                 let mut cache_buf = if buf_words > 0 {
                     vec![0u64; buf_words]
                 } else {
@@ -679,6 +686,7 @@ where
             latest_power_w: None,
             per_core_curve: std::collections::BTreeMap::new(),
             stable_secs: None,
+            event_note: None,
         });
 
         if let Err(err) = co::set_co_all(transport, hw, co_margin, config.allow_extreme, false) {
@@ -728,6 +736,7 @@ where
                 *workload,
                 *duration_secs,
                 *threads,
+                config.memory_percent,
                 &mut on_progress,
             ),
             SweepWorkload::ShellCommand { .. } | SweepWorkload::Command { .. } => {
@@ -853,6 +862,7 @@ where
                     latest_power_w: None,
                     per_core_curve: std::collections::BTreeMap::new(),
                     stable_secs: None,
+                    event_note: None,
                 });
                 if let Err(err) =
                     co::set_co_all(transport, hw, co_margin, config.allow_extreme, false)
@@ -900,6 +910,7 @@ where
                         *workload,
                         *duration_secs,
                         *threads,
+                        config.memory_percent,
                         &mut on_progress,
                     ),
                     SweepWorkload::ShellCommand { .. } | SweepWorkload::Command { .. } => {
@@ -966,7 +977,9 @@ where
     Ok(SweepReport {
         cpu_brand: hw.cpuid.as_ref().map(|c| c.brand.clone()),
         codename: hw.codename.display_name().to_string(),
-        workload_label: config.workload.label(hw.topology.logical_cpus),
+        workload_label: config
+            .workload
+            .label_with_mem(hw.topology.logical_cpus, config.memory_percent),
         total_duration_secs: suite_start.elapsed().as_secs_f64(),
         passed,
         cancelled,
@@ -1037,6 +1050,7 @@ where
             latest_power_w: None,
             per_core_curve: std::collections::BTreeMap::new(),
             stable_secs: None,
+            event_note: None,
         });
 
         let updates: Vec<(u32, i32)> = active_vec.iter().map(|&c| (c, co_margin)).collect();
@@ -1101,6 +1115,7 @@ where
                         latest_power_w: None,
                         per_core_curve: std::collections::BTreeMap::new(),
                         stable_secs: None,
+                        event_note: None,
                     });
                 })?;
 
@@ -1350,6 +1365,7 @@ where
                                     latest_power_w: None,
                                     per_core_curve: std::collections::BTreeMap::new(),
                                     stable_secs: None,
+                                    event_note: None,
                                 });
                             })?;
                         any_dmesg_readable |= bench_report.dmesg_readable;
@@ -1474,7 +1490,9 @@ where
         codename: hw.codename.display_name().to_string(),
         workload_label: format!(
             "per-core {}",
-            config.workload.label(hw.topology.logical_cpus)
+            config
+                .workload
+                .label_with_mem(hw.topology.logical_cpus, config.memory_percent)
         ),
         total_duration_secs: suite_start.elapsed().as_secs_f64(),
         passed,
@@ -1518,16 +1536,17 @@ where
     let poll_slice = Duration::from_millis(POLL_SLICE_MS);
     let burst_pause = Duration::from_millis(500);
 
-    let (workload, burst_secs) = match &config.workload {
+    let (workload, burst_secs, threads) = match &config.workload {
         SweepWorkload::BuiltIn {
             workload,
             duration_secs,
-            ..
-        } => (*workload, *duration_secs),
-        _ => (BenchWorkload::Transient, 30),
+            threads,
+        } => (*workload, *duration_secs, *threads),
+        _ => (BenchWorkload::Transient, 30, None),
     };
 
     let total_cores = hw.topology.physical_cores.max(1) as u32;
+    let worker_count = resolve_worker_cpus(hw, threads).len().max(1);
     let target_start_co = config.steps.iter().copied().min().unwrap_or(-20);
 
     let mut curve: BTreeMap<u32, i32> = (0..total_cores).map(|c| (c, target_start_co)).collect();
@@ -1546,6 +1565,8 @@ where
             hw,
             workload,
             baseline_secs,
+            threads,
+            config.memory_percent,
             sample_interval,
             0,
             0,
@@ -1577,6 +1598,8 @@ where
             hw,
             workload,
             burst_secs,
+            threads,
+            config.memory_percent,
             sample_interval,
             burst_idx,
             target_start_co,
@@ -1597,31 +1620,24 @@ where
         let new_lines = diff_mce_lines(&mce_before.dmesg_mce_lines, &mce_after.dmesg_mce_lines);
         let mce_failed = ce > 0 || ue > 0 || !new_lines.is_empty();
 
+        let has_compute_failure = !failed_compute_cores.is_empty();
         let mut failing_cores: BTreeSet<u32> = failed_compute_cores.into_iter().collect();
-        if mce_failed {
-            for d in crate::bench::decode_mce_lines(&new_lines) {
-                if let Some(cpu) = d.reporting_cpu {
-                    if let Some(core) = hw
-                        .topology
-                        .cores
-                        .iter()
-                        .find(|c| c.linux_cpus.contains(&cpu))
-                    {
-                        failing_cores.insert(core.index);
-                    }
-                }
-            }
-            if failing_cores.is_empty() {
-                // MCE did not pinpoint a specific core — back off all cores by +1.
-                failing_cores.extend(0..total_cores);
-            }
-        }
+        let mce_attr = if mce_failed {
+            let attr = attribute_mce_errors(hw, &mce_before, &mce_after, &new_lines);
+            failing_cores.extend(&attr.core_indices);
+            Some(attr)
+        } else {
+            None
+        };
 
         let mut error_note = None;
+        let mut live_event_line = None;
         let status = if burst_cancelled {
             cancelled = true;
             SweepStepStatus::Cancelled
         } else if !failing_cores.is_empty() {
+            let prev_stable =
+                crate::bench::sweep::format_duration_mm_ss(stable_since.elapsed().as_secs_f64());
             let mut backed_off = Vec::new();
             let mut updates = Vec::new();
             for c in &failing_cores {
@@ -1634,21 +1650,68 @@ where
             }
             let _ = co::set_co_cores(transport, hw, &updates, config.allow_extreme, false);
             stable_since = Instant::now();
+            let reason = match (has_compute_failure, mce_failed) {
+                (true, true) => "compute+MCE",
+                (false, true) => "MCE",
+                _ => "compute",
+            };
             error_note = Some(format!(
-                "burst #{burst_idx}: backed off [{}] (+1), stability timer reset",
+                "burst #{burst_idx}: backed off [{}] (+1, {reason}), stability timer reset (was {prev_stable})",
                 backed_off.join(", ")
+            ));
+            live_event_line = Some(format!(
+                "Burst #{burst_idx} FAILED ({reason}, was stable {prev_stable}) | backed off [{}] (+1) | {} | timer reset",
+                backed_off.join(", "),
+                crate::bench::sweep::format_per_core_curve(&curve),
             ));
             if mce_failed {
                 SweepStepStatus::FailedMce
             } else {
                 SweepStepStatus::FailedCompute
             }
+        } else if mce_failed {
+            // Non-core (UMC/DRAM/FCLK/Data Fabric/SMU) or unattributed MCE:
+            // NEVER blame Core 0 or blindly back off all cores — CO changes do not fix FCLK/DRAM.
+            let prev_stable =
+                crate::bench::sweep::format_duration_mm_ss(stable_since.elapsed().as_secs_f64());
+            stable_since = Instant::now();
+            let detail = mce_attr
+                .as_ref()
+                .and_then(|a| a.uncore_events.first())
+                .cloned()
+                .unwrap_or_else(|| {
+                    "Unattributed MCE (no specific core identified in kernel log/sysfs)".into()
+                });
+            error_note = Some(format!(
+                "burst #{burst_idx}: {detail} — CO unchanged, stability timer reset (was {prev_stable})"
+            ));
+            live_event_line = Some(format!(
+                "Burst #{burst_idx} UNCORE/MCE (was stable {prev_stable}) | {detail} | CO unchanged | timer reset"
+            ));
+            SweepStepStatus::FailedMce
         } else {
             if dur > 0.05 && iters > 0 {
                 final_perf_iter_s = Some(iters as f64 / dur);
             }
             SweepStepStatus::Passed
         };
+
+        if let Some(event_line) = live_event_line {
+            on_progress(&SweepProgress {
+                step_index: burst_idx,
+                total_steps: burst_idx,
+                co_margin: target_start_co,
+                phase: SweepPhase::Running,
+                elapsed_secs: dur,
+                target_secs: Some(burst_secs),
+                latest_all_core_mhz: telem.clock.avg(),
+                latest_temp_c: telem.temp.peak,
+                latest_power_w: telem.power.peak,
+                per_core_curve: curve.clone(),
+                stable_secs: Some(0.0),
+                event_note: Some(event_line),
+            });
+        }
 
         let avg_co = (curve.values().sum::<i32>() as f32 / total_cores as f32).round() as i32;
         results.push(SweepStepResult {
@@ -1691,11 +1754,21 @@ where
     };
     let avg_final_co = (curve.values().sum::<i32>() as f32 / total_cores as f32).round() as i32;
     let stable_secs = stable_since.elapsed().as_secs_f64();
+    let soak_label = if workload == BenchWorkload::Memory {
+        let mem_tag = format_memory_footprint_label(worker_count, config.memory_percent);
+        format!(
+            "continuous burst soak ({workload}, {burst_secs}s + 0.5s gap, {worker_count} thread(s), {mem_tag})"
+        )
+    } else {
+        format!(
+            "continuous burst soak ({workload}, {burst_secs}s + 0.5s gap, {worker_count} thread(s))"
+        )
+    };
 
     Ok(SweepReport {
         cpu_brand: hw.cpuid.as_ref().map(|c| c.brand.clone()),
         codename: hw.codename.display_name().to_string(),
-        workload_label: format!("continuous burst soak ({workload}, {burst_secs}s + 0.5s gap)"),
+        workload_label: soak_label,
         total_duration_secs: suite_start.elapsed().as_secs_f64(),
         passed: !results.is_empty(),
         cancelled,
@@ -1718,6 +1791,8 @@ fn run_soak_burst<F: FnMut(&SweepProgress)>(
     hw: &HardwareContext,
     workload: BenchWorkload,
     burst_secs: u64,
+    threads: Option<usize>,
+    memory_percent: Option<u8>,
     sample_interval: Duration,
     burst_idx: usize,
     co_margin: i32,
@@ -1739,29 +1814,30 @@ fn run_soak_burst<F: FnMut(&SweepProgress)>(
     let total_iters = Arc::new(AtomicU64::new(0));
     let failed_cores: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let core_targets: Vec<(u32, u32)> = if hw.topology.cores.is_empty() {
-        vec![(0, 0)]
-    } else {
-        hw.topology
-            .cores
-            .iter()
-            .map(|c| (c.index, c.linux_cpus.first().copied().unwrap_or(c.index)))
-            .collect()
-    };
-    let buf_words = buffer_words_for(workload, core_targets.len());
+    let worker_cpus = resolve_worker_cpus(hw, threads);
+    let core_targets: Vec<(u32, u32)> = worker_cpus
+        .into_iter()
+        .map(|linux_cpu| (physical_core_for_cpu(hw, linux_cpu).unwrap_or(0), linux_cpu))
+        .collect();
+    let total_workers = core_targets.len().max(1);
+    let buf_words = buffer_words_for_with_mem(workload, total_workers, memory_percent);
 
     let mut handles = Vec::with_capacity(core_targets.len());
-    for (core_idx, linux_cpu) in core_targets {
+    for (w_idx, (core_idx, linux_cpu)) in core_targets.into_iter().enumerate() {
         let stop_w = Arc::clone(&burst_stop);
         let global_stop = Arc::clone(stop_flag);
         let iters_w = Arc::clone(&total_iters);
         let failed_w = Arc::clone(&failed_cores);
         if let Ok(h) = thread::Builder::new()
-            .name(format!("zensmu-soak-c{core_idx}"))
+            .name(format!("zensmu-soak-w{w_idx}-c{core_idx}"))
             .spawn(move || {
                 let _ = pin_current_thread_to_cpu(linux_cpu);
-                let mut buf = vec![0u64; buf_words];
-                let mut batch = 0u64;
+                let mut buf = if buf_words > 0 {
+                    vec![0u64; buf_words]
+                } else {
+                    Vec::new()
+                };
+                let mut batch = (w_idx as u64).wrapping_mul(1_000_003);
                 while !stop_w.load(Ordering::Relaxed) && !global_stop.load(Ordering::Relaxed) {
                     match run_workload_batch(workload, &mut buf, batch) {
                         Ok(d) => {
@@ -1816,6 +1892,7 @@ fn run_soak_burst<F: FnMut(&SweepProgress)>(
                 latest_power_w: sample.2,
                 per_core_curve: curve.clone(),
                 stable_secs: stable_base_secs.map(|b| b + elapsed),
+                event_note: None,
             });
             last_sample = Instant::now();
         }
@@ -1872,6 +1949,7 @@ fn run_sweep_cooldown<F: FnMut(&SweepProgress)>(
             latest_power_w: None,
             per_core_curve: std::collections::BTreeMap::new(),
             stable_secs: None,
+            event_note: None,
         });
         let left = cooldown.saturating_sub(cd_start.elapsed());
         if left.is_zero() {

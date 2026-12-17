@@ -149,6 +149,8 @@ fn build_controls_lines(
                 .memtest_threads
                 .map(|n| format!("{n}"))
                 .unwrap_or_else(|| format!("All ({})", hw.topology.logical_cpus));
+            let mem_label =
+                zensmu_core::bench::format_memory_percent_label(app.bench.memory_percent);
             if compact_mode {
                 Line::from(vec![
                     Span::styled("Thr [c]: ", Style::default().fg(palette::MUTED)),
@@ -163,7 +165,8 @@ fn build_controls_lines(
                         format!("{}s", app.bench.memtest_duration_secs),
                         Style::default().fg(palette::CYAN),
                     ),
-                    Span::styled("  DRAM/UMC", Style::default().fg(palette::TEAL)),
+                    Span::styled("  RAM[M]: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(mem_label, Style::default().fg(palette::TEAL)),
                 ])
             } else {
                 Line::from(vec![
@@ -179,6 +182,8 @@ fn build_controls_lines(
                         format!("{}s", app.bench.memtest_duration_secs),
                         Style::default().fg(palette::CYAN),
                     ),
+                    Span::styled("  RAM [M]: ", Style::default().fg(palette::MUTED)),
+                    Span::styled(mem_label, Style::default().fg(palette::TEAL)),
                     Span::styled("  Target: ", Style::default().fg(palette::MUTED)),
                     Span::styled(
                         "L3-bypass DRAM · UMC · FCLK · MCE/EDAC",
@@ -261,6 +266,15 @@ fn build_controls_lines(
                     if app.bench.sweep_soak { "Burst" } else { "Off" },
                     Style::default().fg(if app.bench.sweep_soak {
                         palette::YELLOW
+                    } else {
+                        palette::DIM
+                    }),
+                ),
+                Span::styled("  RAM[M]: ", Style::default().fg(palette::MUTED)),
+                Span::styled(
+                    zensmu_core::bench::format_memory_percent_label(app.bench.memory_percent),
+                    Style::default().fg(if app.bench.memory_percent.is_some() {
+                        palette::TEAL
                     } else {
                         palette::DIM
                     }),
@@ -495,11 +509,10 @@ fn draw_progress_bar(frame: &mut Frame, area: Rect, app: &App) {
                     .map(|w| format!(" · {w:.1} W"))
                     .unwrap_or_default();
                 let label = if let Some(stable) = p.stable_secs {
-                    let mins = (stable / 60.0).floor() as u64;
-                    let secs = (stable % 60.0).round() as u64;
+                    let stable_fmt = zensmu_core::bench::sweep::format_duration_mm_ss(stable);
                     let curve = zensmu_core::bench::sweep::format_per_core_curve(&p.per_core_curve);
                     format!(
-                        "Soak Burst #{} · stable {mins}m {secs:02}s · [{curve}]{freq}{temp}{pwr}",
+                        "Soak Burst #{} · stable {stable_fmt} · [{curve}]{freq}{temp}{pwr}",
                         p.step_index
                     )
                 } else {
@@ -830,6 +843,22 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, area);
 
     let Some(ref report) = app.bench.sweep_report else {
+        if !app.bench.sweep_events.is_empty() {
+            let mut lines = vec![Line::from(Span::styled(
+                "Soak Event Log (errors & stability timer resets):",
+                Style::default()
+                    .fg(palette::YELLOW)
+                    .add_modifier(Modifier::BOLD),
+            ))];
+            for ev in &app.bench.sweep_events {
+                lines.push(Line::from(Span::styled(
+                    ev.clone(),
+                    Style::default().fg(palette::RED),
+                )));
+            }
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            return;
+        }
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(Span::styled(
@@ -995,9 +1024,10 @@ fn draw_sweep_results(frame: &mut Frame, area: Rect, app: &App) {
         let stable_tag = report
             .soak_stable_secs
             .map(|s| {
-                let m = (s / 60.0).floor() as u64;
-                let sec = (s % 60.0).round() as u64;
-                format!("  (stable {m}m {sec:02}s)")
+                format!(
+                    "  (stable {})",
+                    zensmu_core::bench::sweep::format_duration_mm_ss(s)
+                )
             })
             .unwrap_or_default();
         summary.push(Line::from(vec![

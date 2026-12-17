@@ -779,6 +779,7 @@ fn check_closing_sweep(reject_recovery: bool, terminal_failure: bool) {
         per_core: false,
         refine_step_one: false,
         soak: false,
+        memory_percent: None,
     };
     app.start_undervolt_sweep(mock.as_ref(), &hw, cfg, false);
     assert!(app.bench.running, "{:?}", app.status_flash);
@@ -860,6 +861,7 @@ fn sweep_refuses_to_mutate_if_cpu_curve_cannot_be_restored() {
         per_core: false,
         refine_step_one: false,
         soak: false,
+        memory_percent: None,
     };
     zensmu_core::bench::sweep::validate_sweep_config(mock.as_ref(), &cfg, &hw).unwrap();
     let fixture = tempfile::tempdir().unwrap();
@@ -914,6 +916,7 @@ fn retry_keeps_the_original_sweep_baseline_until_verified() {
         per_core: false,
         refine_step_one: false,
         soak: false,
+        memory_percent: None,
     };
     let setter = hw.capabilities.set_co_per_core.unwrap();
     mock.set_reject_opcode(setter.primary.opcode, SmuStatus::Failed);

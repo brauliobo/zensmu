@@ -3,6 +3,15 @@ use crate::hw::identity::HardwareContext;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Map a Linux logical CPU ID back to its physical core index in `hw.topology`.
+pub(super) fn physical_core_for_cpu(hw: &HardwareContext, logical_cpu: u32) -> Option<u32> {
+    hw.topology
+        .cores
+        .iter()
+        .find(|c| c.linux_cpus.contains(&logical_cpu))
+        .map(|c| c.index)
+}
+
 /// Order logical CPUs with primary SMT threads first so partial thread counts
 /// distribute across distinct physical cores before hitting secondary siblings.
 pub(super) fn resolve_worker_cpus(

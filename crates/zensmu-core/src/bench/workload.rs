@@ -11,18 +11,132 @@ const MEMORY_SINGLE_BUFFER_WORDS: usize = 16 * 1024 * 1024;
 /// 32 MiB per-worker buffer for multi-threaded all-core sweeps (`>= 512 MiB` aggregate working set).
 const MEMORY_MULTI_BUFFER_WORDS: usize = 4 * 1024 * 1024;
 
+/// Maximum permitted percentage of available system RAM for memory stress tests
+/// (hard cap to prevent exhausting system RAM / triggering the Linux OOM killer).
+pub const MAX_MEMORY_PERCENT: u8 = 75;
+/// Shared presets for interactive TUI/GUI memory stress footprint selectors.
+pub const MEMORY_PERCENT_PRESETS: &[Option<u8>] = &[None, Some(10), Some(20), Some(30), Some(50)];
+/// 1 MiB in `u64` words (`131_072 * 8 = 1 MiB`).
+const WORDS_PER_MIB: usize = 1024 * 1024 / std::mem::size_of::<u64>();
+/// Minimum per-worker buffer when using `--mem-percent` (`4 MiB`).
+const MIN_MEMORY_WORKER_WORDS: usize = 4 * WORDS_PER_MIB;
+
+/// Human-readable label for an optional `memory_percent` preset (`"Auto"` or `"20%"`).
+pub fn format_memory_percent_label(memory_percent: Option<u8>) -> String {
+    match memory_percent {
+        Some(pct) => format!("{pct}%"),
+        None => "Auto".into(),
+    }
+}
+
+/// Human-readable total DRAM footprint for a `Memory` workload (e.g. `"512 MiB"` or `"20% RAM / 4800 MiB"`).
+pub fn format_memory_footprint_label(threads: usize, memory_percent: Option<u8>) -> String {
+    let workers = threads.max(1);
+    let total_mib =
+        (memory_buffer_words(workers, memory_percent) * workers * std::mem::size_of::<u64>())
+            / (1024 * 1024);
+    match memory_percent {
+        Some(pct) => format!("{pct}% RAM / {total_mib} MiB"),
+        None => format!("{total_mib} MiB"),
+    }
+}
+
+/// Read available system RAM in bytes from `/proc/meminfo` (`MemAvailable`, falling back to
+/// half of `MemTotal`). Returns `None` on non-Linux or unreadable `/proc/meminfo`.
+pub fn read_available_memory_bytes() -> Option<u64> {
+    let raw = std::fs::read_to_string("/proc/meminfo").ok()?;
+    parse_available_memory_bytes(&raw)
+}
+
+pub(crate) fn parse_available_memory_bytes(meminfo: &str) -> Option<u64> {
+    let mut mem_available_kb: Option<u64> = None;
+    let mut mem_total_kb: Option<u64> = None;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            mem_available_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
+        } else if let Some(rest) = line.strip_prefix("MemTotal:") {
+            mem_total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
+        }
+    }
+    mem_available_kb
+        .or_else(|| mem_total_kb.map(|kb| kb / 2))
+        .map(|kb| kb.saturating_mul(1024))
+}
+
+/// Compute per-worker `u64` buffer length for the `Memory` workload given `threads` and an
+/// optional `memory_percent` (`1..=75` of available RAM).
+pub fn memory_buffer_words(threads: usize, memory_percent: Option<u8>) -> usize {
+    memory_buffer_words_with_avail(threads, memory_percent, read_available_memory_bytes())
+}
+
+pub(crate) fn memory_buffer_words_with_avail(
+    threads: usize,
+    memory_percent: Option<u8>,
+    avail_bytes: Option<u64>,
+) -> usize {
+    let workers = threads.max(1);
+    let default_words = if workers <= 2 {
+        MEMORY_SINGLE_BUFFER_WORDS
+    } else {
+        MEMORY_MULTI_BUFFER_WORDS
+    };
+    let Some(pct) = memory_percent else {
+        return default_words;
+    };
+    let Some(avail) = avail_bytes else {
+        return default_words;
+    };
+    let clamped_pct = u64::from(pct.clamp(1, MAX_MEMORY_PERCENT));
+    let total_bytes = avail.saturating_mul(clamped_pct) / 100;
+    let per_worker_bytes = total_bytes / (workers as u64);
+    let per_worker_mib = (per_worker_bytes / (1024 * 1024)).max(4) as usize;
+    per_worker_mib
+        .saturating_mul(WORDS_PER_MIB)
+        .max(MIN_MEMORY_WORKER_WORDS)
+}
+
 pub(super) fn buffer_words_for(workload: BenchWorkload, threads: usize) -> usize {
+    buffer_words_for_with_mem(workload, threads, None)
+}
+
+pub(super) fn buffer_words_for_with_mem(
+    workload: BenchWorkload,
+    threads: usize,
+    memory_percent: Option<u8>,
+) -> usize {
     match workload {
         BenchWorkload::Cache | BenchWorkload::Mixed => CACHE_BUFFER_WORDS,
-        BenchWorkload::Memory => {
-            if threads <= 2 {
-                MEMORY_SINGLE_BUFFER_WORDS
-            } else {
-                MEMORY_MULTI_BUFFER_WORDS
-            }
-        }
+        BenchWorkload::Memory => memory_buffer_words(threads, memory_percent),
         BenchWorkload::Integer | BenchWorkload::FloatingPoint | BenchWorkload::Transient => 0,
     }
+}
+
+const fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+/// Return a stride `< lines` that is coprime to `lines`, guaranteeing that
+/// `line = (line + stride) % lines` visits every cache line in the buffer exactly once.
+fn coprime_stride(preferred: usize, lines: usize) -> usize {
+    if lines <= 1 {
+        return 0;
+    }
+    let mut s = preferred % lines;
+    if s == 0 {
+        s = 1;
+    }
+    while gcd(s, lines) != 1 {
+        s += 1;
+        if s >= lines {
+            s = 1;
+        }
+    }
+    s
 }
 
 #[inline]
@@ -258,7 +372,7 @@ fn run_cache_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64, 
 /// Large-working-set DRAM / IMC / FCLK stress exceeding CPU L3 cache:
 /// prime-strided walking inversions, alternating bit patterns, and LFSR mix across 64B lines.
 fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64, String> {
-    if buf.len() < CACHE_BUFFER_WORDS || !(buf.len() / WORDS_PER_LINE).is_power_of_two() {
+    if buf.len() < CACHE_BUFFER_WORDS || !buf.len().is_multiple_of(WORDS_PER_LINE) {
         return Err(format!(
             "internal memory buffer size invalid: got {} words",
             buf.len()
@@ -266,11 +380,10 @@ fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64,
     }
 
     let lines = buf.len() / WORDS_PER_LINE;
-    let line_mask = lines - 1;
-    // Coprime strides against any power-of-2 line count so every DRAM cache line is visited.
-    const WRITE_STRIDE: usize = 19_937;
-    const RMW_STRIDE: usize = 31_991;
-    const VERIFY_STRIDE: usize = 47_779;
+    // Coprime strides against any line count so every DRAM cache line is visited exactly once.
+    let write_stride = coprime_stride(19_937, lines);
+    let rmw_stride = coprime_stride(31_991, lines);
+    let verify_stride = coprime_stride(47_779, lines);
 
     let seed = batch_idx
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -284,8 +397,8 @@ fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64,
     let xor_mask = seed.rotate_left(17) ^ bit_flip;
 
     // Pass 1: defeat hardware prefetcher via prime-strided 64-byte line fills
-    for step in 0..lines {
-        let line = step.wrapping_mul(WRITE_STRIDE) & line_mask;
+    let mut line = 0usize;
+    for _ in 0..lines {
         let base = line * WORDS_PER_LINE;
         for w in 0..WORDS_PER_LINE {
             let idx = base + w;
@@ -295,12 +408,16 @@ fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64,
                 *slot = pat;
             }
         }
+        line += write_stride;
+        if line >= lines {
+            line -= lines;
+        }
     }
     black_box(buf.as_mut_ptr());
 
     // Pass 2: invert + rotate every word via an independent stride
-    for step in 0..lines {
-        let line = step.wrapping_mul(RMW_STRIDE) & line_mask;
+    line = 0;
+    for _ in 0..lines {
         let base = line * WORDS_PER_LINE;
         for w in 0..WORDS_PER_LINE {
             let idx = base + w;
@@ -308,13 +425,17 @@ fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64,
                 *slot = (!*slot).rotate_left(13) ^ xor_mask;
             }
         }
+        line += rmw_stride;
+        if line >= lines {
+            line -= lines;
+        }
     }
     black_box(buf.as_ptr());
 
     // Pass 3: full bit-exact readback verification across entire DRAM buffer
     let mut digest = 0u64;
-    for step in 0..lines {
-        let line = step.wrapping_mul(VERIFY_STRIDE) & line_mask;
+    line = 0;
+    for _ in 0..lines {
         let base = line * WORDS_PER_LINE;
         for w in 0..WORDS_PER_LINE {
             let idx = base + w;
@@ -330,6 +451,10 @@ fn run_memory_batch(buf: &mut [u64], batch_idx: u64) -> std::result::Result<u64,
                 ));
             }
             digest ^= actual.rotate_left((idx & 63) as u32);
+        }
+        line += verify_stride;
+        if line >= lines {
+            line -= lines;
         }
     }
 

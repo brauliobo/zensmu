@@ -166,6 +166,14 @@ pub(super) fn render_undervolt_sweep_card(
                     );
                 } else {
                     render_workload_combo(ui, "co_sweep_workload_combo", 122.0, &mut app.sweep.workload);
+                    if app.sweep.workload == zensmu_core::bench::BenchWorkload::Memory {
+                        super::widgets::render_memory_percent_combo(
+                            ui,
+                            "co_sweep_ram_combo",
+                            74.0,
+                            &mut app.sweep.memory_percent,
+                        );
+                    }
 
                     ui.label(RichText::new("Duration:").small().color(TEXT_MUTED));
                     egui::ComboBox::from_id_salt("co_sweep_duration_combo")
@@ -292,9 +300,10 @@ pub(super) fn render_undervolt_sweep_card(
                 let stable_tag = report
                     .soak_stable_secs
                     .map(|s| {
-                        let m = (s / 60.0).floor() as u64;
-                        let sec = (s % 60.0).round() as u64;
-                        format!("  ·  Error-free: {m}m {sec:02}s")
+                        format!(
+                            "  ·  Error-free: {}",
+                            zensmu_core::bench::sweep::format_duration_mm_ss(s)
+                        )
                     })
                     .unwrap_or_default();
                 ui.label(
@@ -460,6 +469,7 @@ pub(super) fn render_undervolt_sweep_card(
                     per_core: app.sweep.per_core,
                     refine_step_one: app.sweep.refine_step_one,
                     soak: app.sweep.soak,
+                    memory_percent: app.sweep.memory_percent,
                     allow_extreme: app.sweep.allow_extreme,
                     custom_cmd: app
                         .sweep

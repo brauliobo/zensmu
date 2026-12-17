@@ -227,6 +227,7 @@ fn parses_apu_set_all_flags() {
                     duration,
                     threads,
                     interval,
+                    mem_percent: _,
                 }),
             ..
         } => {
@@ -340,6 +341,7 @@ fn parses_memory_subcommands_get_spd_and_set() {
                     duration,
                     threads,
                     interval,
+                    mem_percent: _,
                 }),
             ..
         } => {

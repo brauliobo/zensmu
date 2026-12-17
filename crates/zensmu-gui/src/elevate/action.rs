@@ -157,6 +157,7 @@ pub enum CliAction {
         per_core: bool,
         refine_step_one: bool,
         soak: bool,
+        memory_percent: Option<u8>,
         allow_extreme: bool,
         custom_cmd: Option<String>,
         dry_run: bool,
@@ -479,6 +480,7 @@ impl CliAction {
                 per_core,
                 refine_step_one,
                 soak,
+                memory_percent,
                 allow_extreme,
                 custom_cmd,
                 ..
@@ -491,6 +493,7 @@ impl CliAction {
                 per_core,
                 refine_step_one,
                 soak,
+                memory_percent,
                 allow_extreme,
                 custom_cmd,
                 dry_run: false,
@@ -955,6 +958,7 @@ impl CliAction {
                 per_core,
                 refine_step_one,
                 soak,
+                memory_percent,
                 allow_extreme,
                 custom_cmd,
                 dry_run,
@@ -977,6 +981,10 @@ impl CliAction {
                     args.push(workload.cli_flag().into());
                     args.push("--duration".into());
                     args.push(format!("{duration_secs}s"));
+                    if let Some(pct) = memory_percent {
+                        args.push("--mem-percent".into());
+                        args.push(pct.to_string());
+                    }
                 }
                 args.push("--cooldown".into());
                 args.push(format!("{cooldown_secs}s"));

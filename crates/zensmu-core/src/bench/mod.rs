@@ -23,10 +23,15 @@ use std::collections::HashSet;
 use std::fmt;
 
 pub use mce::{
-    decode_mce_lines, diff_mce_lines, extract_mce_lines, read_mce_counters, DecodedMce, MceCounters,
+    attribute_mce_errors, decode_mce_lines, diff_mce_lines, extract_mce_lines, read_mce_counters,
+    DecodedMce, MceAttribution, MceCounters,
 };
 pub use memtest::{run_memory_stress, MemoryTestConfig, MemoryTestProgress, MemoryTestReport};
 pub use runner::{run_core_cycler, run_core_cycler_with_partial_report, BenchWorkerFailure};
+pub use workload::{
+    format_memory_footprint_label, format_memory_percent_label, memory_buffer_words,
+    read_available_memory_bytes, MAX_MEMORY_PERCENT, MEMORY_PERCENT_PRESETS,
+};
 
 /// Minimum allowed stress duration per core (seconds).
 pub const MIN_DURATION_PER_CORE_SECS: u64 = 1;

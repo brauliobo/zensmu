@@ -602,9 +602,11 @@ pub fn format_sweep_report(report: &SweepReport) -> String {
         );
     }
     if let Some(stable) = report.soak_stable_secs {
-        let mins = (stable / 60.0).floor() as u64;
-        let secs = (stable % 60.0).round() as u64;
-        let _ = writeln!(out, "Error-Free Stability: {mins}m {secs:02}s");
+        let _ = writeln!(
+            out,
+            "Error-Free Stability: {}",
+            zensmu_core::bench::sweep::format_duration_mm_ss(stable)
+        );
     }
     if let Some(perf) = zensmu_core::bench::sweep::format_perf_summary(report) {
         let _ = writeln!(out, "Performance (baseline -> final): {perf}");

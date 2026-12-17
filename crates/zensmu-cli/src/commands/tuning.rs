@@ -209,6 +209,10 @@ pub enum MemoryAction {
         /// Telemetry and progress poll interval (e.g. 500ms, 1s; minimum 100ms)
         #[arg(short = 'i', long, default_value = "500ms", value_name = "DURATION")]
         interval: String,
+
+        /// Target percentage of available RAM to allocate (1..=75; default: auto ~32 MiB/thread)
+        #[arg(long, alias = "memory-percent", value_name = "PCT")]
+        mem_percent: Option<u8>,
     },
 }
 

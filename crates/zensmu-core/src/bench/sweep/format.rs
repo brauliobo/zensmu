@@ -67,11 +67,10 @@ pub fn format_sweep_markdown(report: &SweepReport) -> String {
         );
     }
     if let Some(stable) = report.soak_stable_secs {
-        let mins = (stable / 60.0).floor() as u64;
-        let secs = (stable % 60.0).round() as u64;
         let _ = writeln!(
             out,
-            "- **Error-free stability window:** `{mins}m {secs:02}s`"
+            "- **Error-free stability window:** `{}`",
+            super::format_duration_mm_ss(stable)
         );
     }
     if let Some(perf) = super::format_perf_summary(report) {

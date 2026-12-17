@@ -242,6 +242,10 @@ pub struct SweepCommand {
     #[arg(short = 't', long, value_name = "N")]
     pub threads: Option<usize>,
 
+    /// Target percentage of available RAM for `-w memory` (1..=75; default: auto ~32 MiB/thread)
+    #[arg(long, alias = "memory-percent", value_name = "PCT")]
+    pub mem_percent: Option<u8>,
+
     /// Custom shell command to run at each CO step instead of the built-in workload
     /// (receives ZENSMU_SWEEP_CO and ZENSMU_SWEEP_STEP in the environment)
     #[arg(

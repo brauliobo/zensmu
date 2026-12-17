@@ -461,6 +461,7 @@ fn run_memory_stress_validates_bounds_and_passes_one_second_mock_run() {
         duration_secs: 1,
         threads: Some(2),
         sample_interval_ms: 200,
+        memory_percent: None,
     };
     let stop = Arc::new(AtomicBool::new(false));
     let mut progress_seen = 0usize;
@@ -481,4 +482,84 @@ fn run_memory_stress_validates_bounds_and_passes_one_second_mock_run() {
         assert!(report.passed);
         assert!(!report.cancelled);
     }
+}
+
+#[test]
+fn decode_mce_handles_edac_mce_amd_colon_syntax_and_non_core_attribution() {
+    use crate::bench::mce::{attribute_mce_errors, decode_mce_lines, MceCounters};
+
+    let lines = vec![
+        "[Hardware Error]: CPU:5 (19:21:0) MC5_STATUS[-|CE|MiscV|AddrV|-|-|SyndV|CECC|-|-|-]: 0x9c2040000000011b".to_string(),
+        "[Hardware Error]: IPID: 0x000000b000000000, Syndrome: 0x000000005a000000".to_string(),
+    ];
+    let decoded = decode_mce_lines(&lines);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].reporting_cpu, Some(5));
+    assert_eq!(decoded[0].bank, Some(5));
+    assert!(!decoded[0].is_non_core);
+
+    let fclk_lines = vec![
+        "[Hardware Error]: CPU:0 (19:21:0) MC20_STATUS[-|CE|-|-|-|-|-|-|-|-]: 0x9c2040000000011b"
+            .to_string(),
+        "[Hardware Error]: IPID: 0x0000002e00150f00, Syndrome: 0x000000005a000000".to_string(),
+    ];
+    let fclk_decoded = decode_mce_lines(&fclk_lines);
+    assert_eq!(fclk_decoded.len(), 1);
+    assert!(fclk_decoded[0].is_non_core);
+    assert!(fclk_decoded[0].cpu0_polling_note);
+
+    let transport = MockTransport::granite_ridge_9700x();
+    let mut hw = mock_hw_9700x(&transport, 0);
+    hw.topology = CpuTopology::synthetic(1, 8, 2);
+    for (i, core) in hw.topology.cores.iter_mut().enumerate() {
+        core.linux_cpus = vec![i as u32, (i + 8) as u32];
+    }
+
+    // Core 5 MCE attributes strictly to core 5 (never C0).
+    let before = MceCounters::default();
+    let mut after = MceCounters {
+        corrected_errors: 1,
+        ..Default::default()
+    };
+    let attr_core = attribute_mce_errors(&hw, &before, &after, &lines);
+    assert_eq!(
+        attr_core.core_indices.iter().copied().collect::<Vec<_>>(),
+        vec![5]
+    );
+    assert!(attr_core.uncore_events.is_empty());
+
+    // FCLK/Data Fabric MCE polled on CPU 0 must NOT blame Core 0.
+    let attr_fclk = attribute_mce_errors(&hw, &before, &after, &fclk_lines);
+    assert!(attr_fclk.core_indices.is_empty());
+    assert_eq!(attr_fclk.uncore_events.len(), 1);
+
+    // Per-CPU sysfs core error on SMT sibling CPU 13 maps back to physical Core 5.
+    after.per_cpu_core_errors.insert(13, 1);
+    let attr_sysfs = attribute_mce_errors(&hw, &before, &after, &[]);
+    assert_eq!(
+        attr_sysfs.core_indices.iter().copied().collect::<Vec<_>>(),
+        vec![5]
+    );
+}
+
+#[test]
+fn memory_buffer_words_and_non_power_of_two_batch_work_accurately() {
+    use crate::bench::workload::{
+        memory_buffer_words_with_avail, parse_available_memory_bytes, run_workload_batch,
+    };
+
+    let meminfo =
+        "MemTotal:       32768000 kB\nMemFree:         8000000 kB\nMemAvailable:   24576000 kB\n";
+    let avail = parse_available_memory_bytes(meminfo).unwrap();
+    assert_eq!(avail, 24_576_000 * 1024);
+
+    // 20% of ~24 GiB across 16 threads ≈ 300 MiB/thread.
+    let words = memory_buffer_words_with_avail(16, Some(20), Some(avail));
+    let mib_per_worker = (words * 8) / (1024 * 1024);
+    assert!((295..=305).contains(&mib_per_worker));
+
+    // Non-power-of-2 buffer (6 MiB = 786_432 u64 words) passes bit-exact verification.
+    let mut buf = vec![0u64; 6 * 1024 * 1024 / 8];
+    assert!(run_workload_batch(BenchWorkload::Memory, &mut buf, 0).is_ok());
+    assert!(run_workload_batch(BenchWorkload::Memory, &mut buf, 1).is_ok());
 }

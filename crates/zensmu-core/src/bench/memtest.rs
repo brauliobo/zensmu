@@ -2,7 +2,7 @@
 
 use super::mce::{diff_mce_lines, read_live_mce_sysfs_counts, read_mce_counters};
 use super::system::{pin_current_thread_to_cpu, resolve_worker_cpus, update_max};
-use super::workload::{buffer_words_for, run_workload_batch};
+use super::workload::{buffer_words_for_with_mem, run_workload_batch, MAX_MEMORY_PERCENT};
 use super::{
     BenchWorkload, CoreBenchStatus, MAX_DURATION_PER_CORE_SECS, MIN_DURATION_PER_CORE_SECS,
     MIN_SAMPLE_INTERVAL_MS,
@@ -29,6 +29,10 @@ pub struct MemoryTestConfig {
     pub threads: Option<usize>,
     /// Telemetry and progress callback interval in milliseconds (`>= 100`, default `500`).
     pub sample_interval_ms: u64,
+    /// Optional target percentage of available system RAM (`1..=75`). `None` uses the built-in
+    /// safe default (`32 MiB/worker` for multi-threaded runs, `128 MiB/worker` for `<= 2` threads).
+    #[serde(default)]
+    pub memory_percent: Option<u8>,
 }
 
 impl Default for MemoryTestConfig {
@@ -37,6 +41,7 @@ impl Default for MemoryTestConfig {
             duration_secs: 30,
             threads: None,
             sample_interval_ms: 500,
+            memory_percent: None,
         }
     }
 }
@@ -110,9 +115,20 @@ where
         }
     }
 
+    if let Some(pct) = config.memory_percent {
+        if pct == 0 || pct > MAX_MEMORY_PERCENT {
+            return Err(Error::OutOfBounds {
+                field: "mem-percent".into(),
+                value: format!("{pct}%"),
+                bounds: format!("1..={MAX_MEMORY_PERCENT}%"),
+            });
+        }
+    }
+
     let worker_cpus = resolve_worker_cpus(hw, config.threads);
     let total_workers = worker_cpus.len().max(1);
-    let buf_words_per_worker = buffer_words_for(BenchWorkload::Memory, total_workers);
+    let buf_words_per_worker =
+        buffer_words_for_with_mem(BenchWorkload::Memory, total_workers, config.memory_percent);
     let bytes_per_iter = (buf_words_per_worker * std::mem::size_of::<u64>()) as f64;
     let total_buffer_mb =
         (total_workers * buf_words_per_worker * std::mem::size_of::<u64>()) / (1024 * 1024);

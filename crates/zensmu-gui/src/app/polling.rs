@@ -323,6 +323,7 @@ impl ZensmuApp {
             duration_secs: self.memtest.duration_secs,
             threads: self.memtest.threads,
             sample_interval_ms: 500,
+            memory_percent: self.memtest.memory_percent,
         };
 
         let stop_flag = Arc::new(AtomicBool::new(false));

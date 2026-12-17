@@ -25,6 +25,18 @@ use std::fmt;
 pub use format::format_sweep_markdown;
 pub use runner::run_undervolt_sweep;
 
+/// Format a duration in seconds as `Xm YYs` (e.g. `4m 05s`), handling 59.6s -> `1m 00s`.
+pub fn format_duration_mm_ss(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    let mins = (clamped / 60.0).floor() as u64;
+    let rem = (clamped % 60.0).round() as u64;
+    if rem == 60 {
+        format!("{}m 00s", mins + 1)
+    } else {
+        format!("{mins}m {rem:02}s")
+    }
+}
+
 /// Format a per-core Curve Optimizer map as a compact `C0:-25, C1:-28, ...` summary.
 pub fn format_per_core_curve(curve: &BTreeMap<u32, i32>) -> String {
     curve
@@ -127,6 +139,11 @@ pub enum SweepWorkload {
 impl SweepWorkload {
     /// Human-readable description of the workload for tables and reports.
     pub fn label(&self, logical_cpus: usize) -> String {
+        self.label_with_mem(logical_cpus, None)
+    }
+
+    /// Human-readable description of the workload, including memory footprint for `Memory` workloads.
+    pub fn label_with_mem(&self, logical_cpus: usize, memory_percent: Option<u8>) -> String {
         match self {
             Self::BuiltIn {
                 workload,
@@ -134,7 +151,14 @@ impl SweepWorkload {
                 threads,
             } => {
                 let n = threads.unwrap_or(logical_cpus.max(1));
-                format!("built-in all-core {workload} ({duration_secs}s, {n} thread(s))")
+                if *workload == BenchWorkload::Memory {
+                    let mem_tag = super::format_memory_footprint_label(n, memory_percent);
+                    format!(
+                        "built-in all-core {workload} ({duration_secs}s, {n} thread(s), {mem_tag})"
+                    )
+                } else {
+                    format!("built-in all-core {workload} ({duration_secs}s, {n} thread(s))")
+                }
             }
             Self::ShellCommand { command } => command.trim().to_string(),
             Self::Command { program, args } => {
@@ -184,6 +208,10 @@ pub struct SweepConfig {
     /// stopped by the user, tracking live stability duration and baseline-vs-final throughput.
     #[serde(default)]
     pub soak: bool,
+    /// Optional target percentage of available system RAM (`1..=75`) for the `Memory` workload.
+    /// `None` uses the built-in safe default (`32 MiB/worker` for multi-threaded runs).
+    #[serde(default)]
+    pub memory_percent: Option<u8>,
 }
 
 /// Compute intermediate 1-unit refinement steps strictly between `passed_co` and `failed_co`.
@@ -292,6 +320,10 @@ pub struct SweepProgress {
     pub per_core_curve: BTreeMap<u32, i32>,
     #[serde(default)]
     pub stable_secs: Option<f64>,
+    /// Optional event line emitted when a soak burst fails / backs off / resets stability
+    /// so CLI can preserve the error line and TUI/GUI can display a live event log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_note: Option<String>,
 }
 
 /// Measured result for one Curve Optimizer offset step.
@@ -562,13 +594,24 @@ pub fn validate_sweep_config(
         }
     }
 
+    if let Some(pct) = config.memory_percent {
+        if pct == 0 || pct > super::MAX_MEMORY_PERCENT {
+            return Err(Error::OutOfBounds {
+                field: "mem-percent".into(),
+                value: format!("{pct}%"),
+                bounds: format!("1..={}%", super::MAX_MEMORY_PERCENT),
+            });
+        }
+    }
+
     let mut planned = Vec::with_capacity(config.steps.len());
     for &margin in &config.steps {
-        let step_ops = if config.per_core || config.soak {
-            co::set_co_cores(transport, hw, &[(0, margin)], config.allow_extreme, true)?
-        } else {
-            co::set_co_all(transport, hw, margin, config.allow_extreme, true)?
-        };
+        if config.per_core || config.soak {
+            // Verify per-core CO opcode support upfront.
+            let _ = co::set_co_cores(transport, hw, &[(0, margin)], config.allow_extreme, true)?;
+        }
+        // Plan all-core CO ops so confirmation shows all cores and rollback restores every core.
+        let step_ops = co::set_co_all(transport, hw, margin, config.allow_extreme, true)?;
         planned.extend(step_ops);
     }
 
