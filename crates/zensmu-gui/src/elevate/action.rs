@@ -124,6 +124,10 @@ pub enum CliAction {
     ConflictToggleDaemon { service: String, stop: bool },
     /// `zensmu conflicts platform-profile <choice> --yes --json`
     ConflictSetPlatformProfile { choice: String },
+    /// `zensmu npu set --power-mode <mode> --json`
+    NpuSet {
+        power_mode: zensmu_core::ops::npu::NpuPowerMode,
+    },
     /// `zensmu conflicts epp <preference> --yes --json`
     ConflictSetEpp { preference: String },
     /// `zensmu conflicts boost <on|off> --yes --json`
@@ -333,6 +337,9 @@ impl CliAction {
             }
             Self::ConflictSetPlatformProfile { choice } => {
                 format!("Set Platform Profile ({choice})")
+            }
+            Self::NpuSet { power_mode } => {
+                format!("Set XDNA NPU Power Mode ({})", power_mode.as_str())
             }
             Self::ConflictSetEpp { preference } => {
                 format!("Set CPU EPP ({preference})")
@@ -546,6 +553,7 @@ impl CliAction {
             | Self::ConflictToggleDriver { .. }
             | Self::ConflictToggleDaemon { .. }
             | Self::ConflictSetPlatformProfile { .. }
+            | Self::NpuSet { .. }
             | Self::ConflictSetEpp { .. }
             | Self::ConflictSetBoost { .. }
             | Self::ConflictSetGovernor { .. }
@@ -880,6 +888,13 @@ impl CliAction {
                 "platform-profile".into(),
                 choice.clone(),
                 "--yes".into(),
+                "--json".into(),
+            ]],
+            Self::NpuSet { power_mode } => vec![vec![
+                "npu".into(),
+                "set".into(),
+                "--power-mode".into(),
+                power_mode.as_str().into(),
                 "--json".into(),
             ]],
             Self::ConflictSetEpp { preference } => vec![vec![

@@ -213,6 +213,7 @@ pub enum ElevatedResult {
     DriverLoaded(Box<DriverActionOutput>),
     ConflictsUpdated(Box<PlatformThermalConflictReport>),
     ConflictActionApplied(Box<ConflictActionOutput>),
+    NpuUpdated(Box<zensmu_core::ops::npu::NpuSetResult>),
     SweepFinished(Box<SweepReport>),
     HardwareClamped {
         message: String,

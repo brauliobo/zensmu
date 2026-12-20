@@ -115,6 +115,8 @@ pub struct ZensmuApp {
     pub persist_confirm: Option<PersistConfirmModal>,
     pub acpi_report: PlatformThermalConflictReport,
     pub cpufreq_draft: CpufreqUiDraft,
+    pub npu: zensmu_core::ops::npu::NpuSnapshot,
+    pub npu_power_mode: zensmu_core::ops::npu::NpuPowerMode,
     pub tracked_limits: AppliedLimitsTracker,
     pub live_drift_warning: Option<String>,
     pub(super) last_dispatched_write: Option<crate::elevate::CliAction>,
@@ -141,6 +143,10 @@ impl ZensmuApp {
         let acpi_report = collect_platform_thermal_report();
         let mut cpufreq_draft = CpufreqUiDraft::default();
         cpufreq_draft.sync_from_report(&acpi_report);
+        let npu = zensmu_core::ops::npu::read_npu_snapshot();
+        let npu_power_mode = npu
+            .power_mode
+            .unwrap_or(zensmu_core::ops::npu::NpuPowerMode::Default);
         let mut app = Self {
             is_root,
             hw: None,
@@ -193,6 +199,8 @@ impl ZensmuApp {
             persist_confirm: None,
             acpi_report,
             cpufreq_draft,
+            npu,
+            npu_power_mode,
             tracked_limits: AppliedLimitsTracker::default(),
             live_drift_warning: None,
             last_dispatched_write: None,
@@ -636,6 +644,8 @@ impl ZensmuApp {
             persist_confirm: None,
             acpi_report: PlatformThermalConflictReport::default(),
             cpufreq_draft: CpufreqUiDraft::default(),
+            npu: zensmu_core::ops::npu::NpuSnapshot::default(),
+            npu_power_mode: zensmu_core::ops::npu::NpuPowerMode::Default,
             tracked_limits: AppliedLimitsTracker::default(),
             live_drift_warning: None,
             last_dispatched_write: None,

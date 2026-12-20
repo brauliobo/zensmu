@@ -263,6 +263,15 @@ fn execute_action(zensmu_bin: &Path, is_root: bool, action: CliAction) -> Elevat
             Ok(out) => ElevatedResult::ConflictActionApplied(Box::new(out)),
             Err(message) => ElevatedResult::Error { title, message },
         },
+        CliAction::NpuSet { .. } => {
+            match serde_json::from_str::<zensmu_core::ops::npu::NpuSetResult>(first) {
+                Ok(res) => ElevatedResult::NpuUpdated(Box::new(res)),
+                Err(err) => ElevatedResult::Error {
+                    title,
+                    message: format!("failed to parse NPU response: {err}"),
+                },
+            }
+        }
         CliAction::ClearBootGuard => match parse_clear_guard_output(first) {
             Ok(cleared) => ElevatedResult::GuardCleared { cleared },
             Err(message) => ElevatedResult::Error { title, message },

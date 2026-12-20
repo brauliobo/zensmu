@@ -53,6 +53,7 @@ pub(super) fn format_tune_param_label(param: TuneParam, hw: &HardwareContext) ->
         TuneParam::CpufreqEpp => "CPU EPP Profile".to_string(),
         TuneParam::PpdProfile => "PPD Power Profile".to_string(),
         TuneParam::AcpiPlatformProfile => "ACPI Platform Profile".to_string(),
+        TuneParam::NpuPowerMode => "XDNA NPU Power Mode".to_string(),
         TuneParam::CpuSmt => "CPU SMT (Threads)".to_string(),
     }
 }
@@ -252,7 +253,8 @@ pub(super) fn param_base_bounds_summary(
         TuneParam::CpufreqGovernor
         | TuneParam::CpufreqEpp
         | TuneParam::PpdProfile
-        | TuneParam::AcpiPlatformProfile => {
+        | TuneParam::AcpiPlatformProfile
+        | TuneParam::NpuPowerMode => {
             let opts = app.discrete_options(param);
             if opts.is_empty() {
                 "—".to_string()
@@ -330,7 +332,8 @@ pub(super) fn tune_param_live_style(param: TuneParam, live: Option<TuneValue>) -
             TuneParam::CpufreqGovernor
             | TuneParam::CpufreqEpp
             | TuneParam::PpdProfile
-            | TuneParam::AcpiPlatformProfile,
+            | TuneParam::AcpiPlatformProfile
+            | TuneParam::NpuPowerMode,
             Some(_),
         ) => Style::default()
             .fg(palette::CYAN)

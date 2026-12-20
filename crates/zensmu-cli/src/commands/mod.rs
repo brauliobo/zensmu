@@ -15,7 +15,7 @@ pub use system::{
     ConflictsAction, ConflictsCommand, DebugAction, DriverAction, EnforceAction, PersistAction,
     PersistCommand, ProfileAction,
 };
-pub use tuning::{ApuAction, CoAction, MemoryAction, PboAction, ShaperAction};
+pub use tuning::{ApuAction, CoAction, MemoryAction, NpuAction, PboAction, ShaperAction};
 
 #[cfg(test)]
 pub use monitoring::BenchWorkloadArg;
@@ -178,6 +178,12 @@ pub enum Command {
 
         #[command(subcommand)]
         action: Option<MemoryAction>,
+    },
+
+    /// Read AMD XDNA / XDNA2 NPU telemetry and switch firmware power modes (default..turbo) via amdxdna
+    Npu {
+        #[command(subcommand)]
+        action: Option<NpuAction>,
     },
 
     /// Read unprivileged live PM table telemetry (one-shot, watch, or raw dump)

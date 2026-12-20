@@ -74,6 +74,7 @@ pub(super) struct App {
     pub(super) persist_paths: PersistPaths,
     pub(super) persist_status: PersistStatus,
     pub(super) acpi_report: PlatformThermalConflictReport,
+    pub(super) npu: zensmu_core::ops::npu::NpuSnapshot,
     pub(super) tracked_limits: AppliedLimitsTracker,
     // Live telemetry recording (unprivileged)
     pub(super) recorder: Option<TelemetryRecorder>,
@@ -184,6 +185,16 @@ impl App {
             persist_paths,
             persist_status,
             acpi_report,
+            npu: {
+                #[cfg(not(test))]
+                {
+                    zensmu_core::ops::npu::read_npu_snapshot()
+                }
+                #[cfg(test)]
+                {
+                    zensmu_core::ops::npu::NpuSnapshot::default()
+                }
+            },
             tracked_limits: AppliedLimitsTracker::default(),
             recorder: None,
             record_started: None,
@@ -215,6 +226,7 @@ impl App {
         #[cfg(not(test))]
         {
             self.acpi_report = collect_platform_thermal_report();
+            self.npu = zensmu_core::ops::npu::read_npu_snapshot();
         }
     }
 

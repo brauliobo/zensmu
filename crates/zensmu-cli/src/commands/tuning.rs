@@ -232,3 +232,45 @@ impl From<ApuModeArg> for ApuPowerMode {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum NpuPowerModeArg {
+    Default,
+    Low,
+    Medium,
+    High,
+    Turbo,
+}
+
+impl From<NpuPowerModeArg> for zensmu_core::ops::npu::NpuPowerMode {
+    fn from(value: NpuPowerModeArg) -> Self {
+        match value {
+            NpuPowerModeArg::Default => Self::Default,
+            NpuPowerModeArg::Low => Self::Low,
+            NpuPowerModeArg::Medium => Self::Medium,
+            NpuPowerModeArg::High => Self::High,
+            NpuPowerModeArg::Turbo => Self::Turbo,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NpuAction {
+    /// Read AMD XDNA / XDNA2 NPU clocks, power draw, AIE topology, and firmware power mode
+    Get,
+
+    /// Configure AMD XDNA / XDNA2 NPU firmware power mode or preemption via Linux amdxdna
+    Set {
+        /// Firmware DPM power mode (default, low, medium, high, turbo)
+        #[arg(long, value_enum)]
+        power_mode: Option<NpuPowerModeArg>,
+
+        /// Toggle hardware force preemption (true/false)
+        #[arg(long, value_name = "BOOL")]
+        force_preempt: Option<bool>,
+
+        /// Toggle frame-boundary preemption (true/false)
+        #[arg(long, value_name = "BOOL")]
+        frame_boundary_preempt: Option<bool>,
+    },
+}

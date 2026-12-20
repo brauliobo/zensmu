@@ -215,6 +215,7 @@ pub(super) enum TuneParam {
     CpufreqEpp,
     PpdProfile,
     AcpiPlatformProfile,
+    NpuPowerMode,
     CpuSmt,
 }
 
@@ -246,6 +247,7 @@ impl TuneParam {
             | Self::CpufreqEpp
             | Self::PpdProfile
             | Self::AcpiPlatformProfile
+            | Self::NpuPowerMode
             | Self::CpuSmt => TuneSection::Cpufreq,
         }
     }
@@ -286,7 +288,8 @@ impl TuneParam {
             Self::CpufreqEpp => (24, 0, 0),
             Self::PpdProfile => (25, 0, 0),
             Self::AcpiPlatformProfile => (26, 0, 0),
-            Self::CpuSmt => (27, 0, 0),
+            Self::NpuPowerMode => (27, 0, 0),
+            Self::CpuSmt => (28, 0, 0),
         }
     }
 }
@@ -343,6 +346,7 @@ pub(super) fn param_unit(param: TuneParam) -> &'static str {
         | TuneParam::CpufreqEpp
         | TuneParam::PpdProfile
         | TuneParam::AcpiPlatformProfile
+        | TuneParam::NpuPowerMode
         | TuneParam::CpuSmt => "",
     }
 }
@@ -394,6 +398,7 @@ pub(super) struct SysfsTuneRequest {
     pub(super) epp: Option<String>,
     pub(super) ppd_profile: Option<String>,
     pub(super) acpi_platform_profile: Option<String>,
+    pub(super) npu_power_mode: Option<zensmu_core::ops::npu::NpuPowerMode>,
     pub(super) smt: Option<bool>,
 }
 
@@ -405,6 +410,7 @@ impl SysfsTuneRequest {
             && self.epp.is_none()
             && self.ppd_profile.is_none()
             && self.acpi_platform_profile.is_none()
+            && self.npu_power_mode.is_none()
             && self.smt.is_none()
     }
 }

@@ -610,6 +610,16 @@ impl ZensmuApp {
                         self.dispatch_cli(CliAction::ConflictsScan { elevate: false }, ctx);
                     }
                 }
+                ElevatedResult::NpuUpdated(res) => {
+                    if let Some(m) = res.snapshot.power_mode {
+                        self.npu_power_mode = m;
+                    }
+                    self.npu = res.snapshot;
+                    self.set_toast(
+                        ToastLevel::Success,
+                        format!("NPU updated: {}", res.changes.join(", ")),
+                    );
+                }
                 ElevatedResult::SweepFinished(report) => {
                     let (level, summary) = if report.cancelled {
                         (

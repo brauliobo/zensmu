@@ -304,6 +304,17 @@ impl App {
             conflicts::set_acpi_platform_profile(plat, false)?;
             ops.push(make_op("Set ACPI platform_profile", plat.clone()));
         }
+        if let Some(mode) = req.npu_power_mode {
+            let npu_req = zensmu_core::ops::npu::NpuSetRequest {
+                power_mode: Some(mode),
+                ..Default::default()
+            };
+            zensmu_core::ops::npu::set_npu_state(&npu_req, false)?;
+            ops.push(make_op(
+                "Set AMD XDNA NPU power mode (amdxdna)",
+                mode.as_str().to_string(),
+            ));
+        }
         if let Some(b) = req.boost {
             conflicts::set_cpufreq_boost(b, false)?;
             ops.push(make_op(

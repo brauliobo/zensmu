@@ -1008,4 +1008,81 @@ fn render_cpufreq_controls_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Co
         },
     );
     ui.add_space(12.0);
+
+    if app.npu.available {
+        let npu = app.npu.clone();
+        collapsible_card(
+            ui,
+            "amdxdna_npu_card",
+            "AMD XDNA NPU (amdxdna)",
+            true,
+            |ui| {
+                ui.label(
+                    RichText::new("Firmware DPM power mode and live NPU telemetry via /dev/accel (manual clock/voltage OC is not exposed by amdxdna).")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let dev = npu.device_node.as_deref().unwrap_or("/dev/accel/accel0");
+                    let pci = npu.pci_id.as_deref().unwrap_or("n/a");
+                    let fw = npu.fw_version.as_deref().unwrap_or("n/a");
+                    ui.label(
+                        RichText::new(format!("{dev} · PCI {pci} · FW {fw}"))
+                            .small()
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                    if let (Some(cols), Some(rows)) = (npu.aie_cols, npu.aie_rows) {
+                        ui.label(
+                            RichText::new(format!("· AIE {cols}×{rows}"))
+                                .small()
+                                .monospace()
+                                .color(ACCENT_CYAN),
+                        );
+                    }
+                    if let Some(hc) = npu.h_clock_mhz {
+                        ui.label(
+                            RichText::new(format!("· H-Clk {hc} MHz"))
+                                .small()
+                                .monospace()
+                                .color(ACCENT_EMERALD),
+                        );
+                    }
+                    if let Some(w) = npu.power_w {
+                        ui.label(
+                            RichText::new(format!("· {w:.2} W"))
+                                .small()
+                                .monospace()
+                                .color(ACCENT_AMBER),
+                        );
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Power Mode:").small().color(TEXT_MUTED));
+                    egui::ComboBox::from_id_salt("npu_power_mode_combo")
+                        .width(170.0)
+                        .selected_text(app.npu_power_mode.label())
+                        .show_ui(ui, |ui| {
+                            for mode in zensmu_core::ops::npu::NpuPowerMode::ALL {
+                                ui.selectable_value(&mut app.npu_power_mode, mode, mode.label());
+                            }
+                        });
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Apply NPU Mode"))
+                        .clicked()
+                    {
+                        app.dispatch_cli(
+                            CliAction::NpuSet {
+                                power_mode: app.npu_power_mode,
+                            },
+                            ctx,
+                        );
+                    }
+                });
+            },
+        );
+        ui.add_space(12.0);
+    }
 }

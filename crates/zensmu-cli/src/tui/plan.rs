@@ -497,6 +497,9 @@ impl App {
             epp: discrete(TuneParam::CpufreqEpp),
             ppd_profile: discrete(TuneParam::PpdProfile),
             acpi_platform_profile: discrete(TuneParam::AcpiPlatformProfile),
+            npu_power_mode: discrete(TuneParam::NpuPowerMode)
+                .as_deref()
+                .and_then(zensmu_core::ops::npu::NpuPowerMode::parse),
             smt: self.staged_int(TuneParam::CpuSmt).map(|v| v != 0),
         };
         (!req.is_empty()).then_some(req)
@@ -591,6 +594,19 @@ impl App {
                 "Set ACPI platform_profile",
                 self.acpi_report.platform_profile.clone(),
                 plat.clone(),
+            );
+        }
+        if let Some(mode) = req.npu_power_mode {
+            let npu_req = zensmu_core::ops::npu::NpuSetRequest {
+                power_mode: Some(mode),
+                ..Default::default()
+            };
+            let _ = zensmu_core::ops::npu::set_npu_state(&npu_req, true)?;
+            push_sysfs(
+                &mut ops,
+                "Set AMD XDNA NPU power mode (amdxdna)",
+                self.npu.power_mode.map(|m| m.as_str().to_string()),
+                mode.as_str().to_string(),
             );
         }
         if let Some(smt) = req.smt {

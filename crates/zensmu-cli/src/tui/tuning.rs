@@ -52,6 +52,10 @@ impl App {
                 .map(|d| d.available_profiles.clone())
                 .unwrap_or_default(),
             TuneParam::AcpiPlatformProfile => self.acpi_report.platform_profile_choices.clone(),
+            TuneParam::NpuPowerMode => zensmu_core::ops::npu::NpuPowerMode::ALL
+                .iter()
+                .map(|m| m.as_str().to_string())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -62,7 +66,7 @@ impl App {
         let has_platform_prof = !self
             .discrete_options(TuneParam::AcpiPlatformProfile)
             .is_empty();
-        if cf.is_none() && !has_ppd && !has_platform_prof {
+        if cf.is_none() && !has_ppd && !has_platform_prof && !self.npu.available {
             return;
         }
         let hint = cf
@@ -99,6 +103,9 @@ impl App {
         }
         if has_platform_prof {
             rows.push(TuneRow::Param(TuneParam::AcpiPlatformProfile));
+        }
+        if self.npu.available {
+            rows.push(TuneRow::Param(TuneParam::NpuPowerMode));
         }
         if cf
             .and_then(|c| c.smt_control.as_deref())
@@ -138,6 +145,9 @@ impl App {
             TuneParam::CpufreqEpp => help::CPUFREQ_EPP,
             TuneParam::PpdProfile => help::CPUFREQ_PPD,
             TuneParam::AcpiPlatformProfile => help::ACPI_PLATFORM_PROFILE,
+            TuneParam::NpuPowerMode => {
+                "AMD XDNA / XDNA2 NPU firmware DPM power mode (default/low/medium/high/turbo via Linux amdxdna)."
+            }
             TuneParam::CpuSmt => help::CPU_SMT,
         }
     }
@@ -671,6 +681,10 @@ impl App {
                     .position(|p| p == cur)
                     .map(TuneValue::DiscreteIdx)
             }
+            TuneParam::NpuPowerMode => self
+                .npu
+                .power_mode
+                .map(|m| TuneValue::DiscreteIdx(m as usize)),
             TuneParam::CpuSmt => self
                 .acpi_report
                 .cpufreq
@@ -734,7 +748,8 @@ impl App {
             | TuneParam::CpufreqGovernor
             | TuneParam::CpufreqEpp
             | TuneParam::PpdProfile
-            | TuneParam::AcpiPlatformProfile => None,
+            | TuneParam::AcpiPlatformProfile
+            | TuneParam::NpuPowerMode => None,
         }
     }
 
@@ -793,7 +808,8 @@ impl App {
             TuneParam::CpufreqGovernor
             | TuneParam::CpufreqEpp
             | TuneParam::PpdProfile
-            | TuneParam::AcpiPlatformProfile => TuneValue::DiscreteIdx(0),
+            | TuneParam::AcpiPlatformProfile
+            | TuneParam::NpuPowerMode => TuneValue::DiscreteIdx(0),
         }
     }
 
@@ -855,7 +871,8 @@ impl App {
             TuneParam::CpufreqGovernor
             | TuneParam::CpufreqEpp
             | TuneParam::PpdProfile
-            | TuneParam::AcpiPlatformProfile => {
+            | TuneParam::AcpiPlatformProfile
+            | TuneParam::NpuPowerMode => {
                 let len = self.discrete_options(param).len();
                 (0, len.saturating_sub(1) as i32)
             }
@@ -888,7 +905,8 @@ impl App {
             | TuneParam::CpufreqGovernor
             | TuneParam::CpufreqEpp
             | TuneParam::PpdProfile
-            | TuneParam::AcpiPlatformProfile => (1, 1),
+            | TuneParam::AcpiPlatformProfile
+            | TuneParam::NpuPowerMode => (1, 1),
             TuneParam::CpufreqMaxMhz => (100, 500),
         }
     }
@@ -933,7 +951,8 @@ impl App {
             | TuneParam::CpufreqGovernor
             | TuneParam::CpufreqEpp
             | TuneParam::PpdProfile
-            | TuneParam::AcpiPlatformProfile => false,
+            | TuneParam::AcpiPlatformProfile
+            | TuneParam::NpuPowerMode => false,
         }
     }
 

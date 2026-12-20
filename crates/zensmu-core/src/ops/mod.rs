@@ -1,6 +1,7 @@
 pub mod apu;
 pub mod co;
 pub mod memory;
+pub mod npu;
 pub mod pbo;
 pub mod pm_table;
 pub mod shaper;
