@@ -135,9 +135,40 @@ pub struct NpuSnapshot {
     /// Preemption states (`DRM_AMDXDNA_GET_*_PREEMPT_STATE`).
     pub force_preempt: Option<bool>,
     pub frame_boundary_preempt: Option<bool>,
+    /// Optional sorted sysfs attribute names under `/sys/class/accel/accel*/device/` (populated in diagnostic reports).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sysfs_entries: Vec<String>,
+    /// Optional kernel log lines mentioning `amdxdna`/`xdna` (populated in diagnostic reports when readable).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kernel_log_lines: Vec<String>,
     /// Diagnostic / capability notes (e.g. permission error opening `/dev/accel/accel0`).
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+impl NpuSnapshot {
+    /// Compact one-line summary for Markdown tables and status banners.
+    pub fn summary_line(&self) -> String {
+        let dev = self.accel_name.as_deref().unwrap_or("accel0");
+        let pci = self.pci_id.as_deref().unwrap_or("n/a");
+        let mut parts = vec![format!("{dev} [{pci}]")];
+        if let Some(ref fw) = self.fw_version {
+            parts.push(format!("FW {fw}"));
+        }
+        if let (Some(c), Some(r)) = (self.aie_cols, self.aie_rows) {
+            parts.push(format!("AIE {c}×{r}"));
+        }
+        if let Some(m) = self.power_mode {
+            parts.push(format!("mode={}", m.as_str()));
+        }
+        if let Some(hc) = self.h_clock_mhz {
+            parts.push(format!("H-Clk {hc} MHz"));
+        }
+        if let Some(w) = self.power_w {
+            parts.push(format!("{w:.2} W"));
+        }
+        parts.join(" · ")
+    }
 }
 
 /// Request to update AMD XDNA NPU state via `DRM_IOCTL_AMDXDNA_SET_STATE`.
@@ -412,6 +443,55 @@ fn scale_sensor_watts(input: u32, unitm: i8) -> f32 {
 /// Probe the host for an AMD XDNA / XDNA2 NPU (`amdxdna`) and read live telemetry/state.
 pub fn read_npu_snapshot() -> NpuSnapshot {
     read_npu_snapshot_under(Path::new("/sys/class/accel"))
+}
+
+/// Probe the host NPU plus extended diagnostic details (sysfs attributes + `amdxdna` kernel log lines)
+/// for `zensmu report` and `zensmu npu --diag`.
+pub fn read_npu_diagnostics() -> NpuSnapshot {
+    let mut snap = read_npu_snapshot();
+    if !snap.available {
+        return snap;
+    }
+    if let Some(dev) = discover_amdxdna_under(Path::new("/sys/class/accel")) {
+        if let Ok(entries) = fs::read_dir(&dev.device_dir) {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            snap.sysfs_entries = names;
+        }
+    }
+    snap.kernel_log_lines = read_xdna_kernel_logs();
+    snap
+}
+
+fn read_xdna_kernel_logs() -> Vec<String> {
+    let filter = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| {
+                let lo = l.to_ascii_lowercase();
+                lo.contains("amdxdna") || lo.contains("xdna")
+            })
+            .take(25)
+            .map(str::to_string)
+            .collect()
+    };
+    if let Ok(out) = std::process::Command::new("dmesg").arg("-T").output() {
+        if out.status.success() {
+            return filter(&String::from_utf8_lossy(&out.stdout));
+        }
+    }
+    if let Ok(out) = std::process::Command::new("journalctl")
+        .args(["-k", "-b", "--no-pager", "-n", "400"])
+        .output()
+    {
+        if out.status.success() {
+            return filter(&String::from_utf8_lossy(&out.stdout));
+        }
+    }
+    Vec::new()
 }
 
 pub(crate) fn read_npu_snapshot_under(accel_root: &Path) -> NpuSnapshot {

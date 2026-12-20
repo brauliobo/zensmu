@@ -1064,6 +1064,7 @@ fn narrow_tiled_viewports_and_modals_stay_responsive_and_unclipped() {
                 secure_boot: None,
                 gpu_metrics: Vec::new(),
                 acpi_conflicts: None,
+                npu: None,
             }));
             let texts = render_settled_texts(&mut app, &ctx, vp, zoom, 5);
             let close = find_text(&texts, "Close");

@@ -239,6 +239,7 @@ fn parse_report_payload_decodes_cli_wrapper_and_bare_report() {
         secure_boot: None,
         gpu_metrics: Vec::new(),
         acpi_conflicts: None,
+        npu: None,
     };
 
     let expected = ReportPayload::from_report(report.clone());

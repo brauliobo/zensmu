@@ -81,4 +81,6 @@ pub struct DebugReport {
     pub gpu_metrics: Vec<crate::debug::GpuMetricsSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acpi_conflicts: Option<crate::debug::PlatformThermalConflictReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npu: Option<crate::ops::npu::NpuSnapshot>,
 }

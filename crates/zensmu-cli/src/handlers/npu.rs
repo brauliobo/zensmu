@@ -80,16 +80,32 @@ fn format_npu_snapshot(snap: &NpuSnapshot) -> String {
     if let Some(ref ps) = snap.pci_power_state {
         out.push_str(&format!("PCI Power     : {ps}\n"));
     }
+    if !snap.sysfs_entries.is_empty() {
+        out.push_str(&format!(
+            "Sysfs Entries : {}\n",
+            snap.sysfs_entries.join(", ")
+        ));
+    }
+    if !snap.kernel_log_lines.is_empty() {
+        out.push_str("Kernel Log (amdxdna):\n");
+        for line in &snap.kernel_log_lines {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
     for note in &snap.notes {
         out.push_str(&format!("Note: {note}\n"));
     }
     out
 }
 
-pub(super) fn cmd_npu(cli: &Cli, action: Option<&NpuAction>) -> Result<CliOutcome> {
+pub(super) fn cmd_npu(cli: &Cli, diag: bool, action: Option<&NpuAction>) -> Result<CliOutcome> {
     match action {
         None | Some(NpuAction::Get) => {
-            let snap = npu::read_npu_snapshot();
+            let snap = if diag {
+                npu::read_npu_diagnostics()
+            } else {
+                npu::read_npu_snapshot()
+            };
             if cli.json {
                 print_json(&snap);
             } else if !cli.quiet {

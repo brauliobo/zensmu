@@ -32,6 +32,7 @@ pub fn collect_debug_report(transport: &dyn SmuTransport, opts: &ReportOptions) 
     let secure_boot = Some(detect_secure_boot());
     let gpu_metrics = crate::debug::scan_drm_gpu_metrics(Path::new("/sys/class/drm"), false);
     let acpi_conflicts = Some(crate::debug::collect_platform_thermal_report());
+    let npu_diag = crate::ops::npu::read_npu_diagnostics();
 
     let mut report = collect_debug_report_inner(
         transport,
@@ -44,6 +45,7 @@ pub fn collect_debug_report(transport: &dyn SmuTransport, opts: &ReportOptions) 
     );
     report.gpu_metrics = gpu_metrics;
     report.acpi_conflicts = acpi_conflicts;
+    report.npu = npu_diag.available.then_some(npu_diag);
     report
 }
 
@@ -292,6 +294,7 @@ pub(super) fn collect_debug_report_inner(
         secure_boot,
         gpu_metrics: Vec::new(),
         acpi_conflicts: None,
+        npu: None,
     }
 }
 

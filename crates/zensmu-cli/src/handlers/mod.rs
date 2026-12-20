@@ -116,7 +116,7 @@ pub(crate) fn run(cli: &Cli) -> Result<CliOutcome> {
             aod_params,
             action,
         } => memory::cmd_memory(cli, &transport, *all_channels, *aod_params, action.as_ref()),
-        Command::Npu { action } => npu::cmd_npu(cli, action.as_ref()),
+        Command::Npu { diag, action } => npu::cmd_npu(cli, *diag, action.as_ref()),
         Command::Telemetry { action } => {
             monitoring::cmd_telemetry(cli, &transport, action.as_ref())
         }

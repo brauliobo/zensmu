@@ -235,6 +235,14 @@ impl DebugReport {
             let _ = writeln!(md, "| DRM `gpu_metrics` | {summary} |");
         }
 
+        if let Some(ref npu) = self.npu {
+            let _ = writeln!(
+                md,
+                "| AMD XDNA NPU (`amdxdna`) | `{}` |",
+                escape_md_cell(&npu.summary_line())
+            );
+        }
+
         if let Some(ref acpi) = self.acpi_conflicts {
             if !acpi.conflicts.is_empty() {
                 let items: Vec<String> = acpi
@@ -501,6 +509,61 @@ impl DebugReport {
                     "core {}: ccd={} ccx={} local={} cpus={:?}",
                     core.index, core.ccd, core.ccx, core.core_in_ccd, core.linux_cpus
                 );
+            }
+            md.push_str("```\n\n</details>\n");
+        }
+
+        // AMD XDNA NPU diagnostics
+        if let Some(ref npu) = self.npu {
+            md.push_str(
+                "\n<details>\n<summary>AMD XDNA NPU (amdxdna) diagnostics</summary>\n\n```text\n",
+            );
+            let _ = writeln!(md, "summary: {}", npu.summary_line());
+            if let Some(ref dev) = npu.device_node {
+                let _ = writeln!(md, "device_node: {dev}");
+            }
+            if let Some(ref pci) = npu.pci_address {
+                let _ = writeln!(md, "pci_address: {pci}");
+            }
+            if let Some(ref ps) = npu.pci_power_state {
+                let _ = writeln!(md, "pci_power_state: {ps}");
+            }
+            if let Some(ref vbnv) = npu.vbnv {
+                let _ = writeln!(md, "vbnv: {vbnv}");
+            }
+            if let Some(mp) = npu.mp_npu_clock_mhz {
+                let _ = writeln!(md, "mp_npu_clock_mhz: {mp}");
+            }
+            if let Some(hc) = npu.h_clock_mhz {
+                let _ = writeln!(md, "h_clock_mhz: {hc}");
+            }
+            if let Some(mx) = npu.max_clock_mhz {
+                let _ = writeln!(md, "max_clock_mhz: {mx}");
+            }
+            if let Some(mt) = npu.max_tops {
+                let _ = writeln!(md, "tops: curr={:?} max={mt}", npu.curr_tops);
+            }
+            if let Some(mt) = npu.max_tasks {
+                let _ = writeln!(md, "tasks: curr={:?} max={mt}", npu.curr_tasks);
+            }
+            if npu.force_preempt.is_some() || npu.frame_boundary_preempt.is_some() {
+                let _ = writeln!(
+                    md,
+                    "preempt: force={:?} frame_boundary={:?}",
+                    npu.force_preempt, npu.frame_boundary_preempt
+                );
+            }
+            if !npu.sysfs_entries.is_empty() {
+                let _ = writeln!(md, "sysfs_entries: {}", npu.sysfs_entries.join(", "));
+            }
+            for note in &npu.notes {
+                let _ = writeln!(md, "note: {note}");
+            }
+            if !npu.kernel_log_lines.is_empty() {
+                md.push_str("kernel_log:\n");
+                for line in &npu.kernel_log_lines {
+                    let _ = writeln!(md, "  {line}");
+                }
             }
             md.push_str("```\n\n</details>\n");
         }

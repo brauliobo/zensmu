@@ -182,6 +182,10 @@ pub enum Command {
 
     /// Read AMD XDNA / XDNA2 NPU telemetry and switch firmware power modes (default..turbo) via amdxdna
     Npu {
+        /// Include extended diagnostics (sysfs attributes and amdxdna kernel logs)
+        #[arg(long)]
+        diag: bool,
+
         #[command(subcommand)]
         action: Option<NpuAction>,
     },
