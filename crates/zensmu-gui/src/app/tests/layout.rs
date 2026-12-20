@@ -153,6 +153,7 @@ fn sample_memory_snapshot() -> zensmu_core::ops::memory::MemorySnapshot {
             base_addr: 0x50000,
             pstate: 0,
             dram_type: DramType::Ddr5,
+            dram_type_confidence: DramTypeConfidence::Confirmed,
             ecc_enabled: false,
             mclk_mhz: 3000.0,
             data_rate_mts: 6000,
@@ -246,6 +247,7 @@ fn sample_memory_snapshot() -> zensmu_core::ops::memory::MemorySnapshot {
             mem_vpp_mv: Some(1800),
             ..Default::default()
         },
+        direct_smn_named_blocked_reason: None,
         notes: vec!["SMBus SPD note example.".into()],
     }
 }

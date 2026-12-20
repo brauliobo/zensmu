@@ -557,7 +557,11 @@ impl SmuTransport for MockTransport {
         })
     }
 
-    fn read_smn(&self, _addr: u32) -> Result<u32> {
+    fn read_smn(&self, addr: u32) -> Result<u32> {
+        let reg = addr & 0x000F_FFFF;
+        if reg == 0x50200 {
+            return Ok(0x0005_07D0); // Plausible DDR5 2000 MHz (4000 MT/s) mock clock word
+        }
         Ok(SmuStatus::Ok as u32)
     }
 

@@ -963,8 +963,15 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 ui.add_space(6.0);
             }
 
-            // Section 2: Direct SMN — All Channels (Sync)
-            if let Some(ch0) = snap.umc_channels.first() {
+            // Section 2: Direct SMN — All Channels (Sync) & Per-Channel (guarded by DramType confirmation)
+            if let Some(ref reason) = snap.direct_smn_named_blocked_reason {
+                ui.label(
+                    RichText::new(format!("⚠ Named Direct SMN editors hidden: {reason}"))
+                        .small()
+                        .color(ACCENT_AMBER),
+                );
+                ui.add_space(6.0);
+            } else if let Some(ch0) = snap.umc_channels.first() {
                 let fields = umc_editable_fields(ch0.dram_type);
                 egui::CollapsingHeader::new(
                     RichText::new(format!(

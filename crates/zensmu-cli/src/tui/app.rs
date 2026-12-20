@@ -474,7 +474,14 @@ impl App {
             }
         }
 
-        if let Some(ch0) = snap.umc_channels.first() {
+        if let Some(ref reason) = snap.direct_smn_named_blocked_reason {
+            rows.push(MemEditRow::Section {
+                section_id: "mem:smn_blocked".into(),
+                expanded: false,
+                title: "Direct SMN Named Editors Disabled (Safety Guard)".into(),
+                subtitle: reason.clone(),
+            });
+        } else if let Some(ch0) = snap.umc_channels.first() {
             let fields = umc_editable_fields(ch0.dram_type);
             let sync_id = "mem:smn_all".to_string();
             let sync_expanded = self.is_section_expanded(&sync_id);

@@ -31,6 +31,29 @@ impl DramType {
     }
 }
 
+/// Confidence level of the decoded [`DramType`], used to gate named `--direct-smn` writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DramTypeConfidence {
+    /// Known `UmcConfig[DramType]` code whose clock word agrees with that generation's bounds.
+    #[default]
+    Confirmed,
+    /// Unknown code, unreadable clock word, or clock word contradicting the raw code.
+    Unconfirmed,
+}
+
+/// Name shown for memory running at `data_rate_mts` on a controller of this generation.
+///
+/// The UMC reports only the generation, with no separate LPDDR5X code, so the data rate
+/// is what tells the two apart: JEDEC specifies LPDDR5 up to 6400 MT/s, and every grade
+/// above that (7500, 8000, 8533, 9600) is LPDDR5X.
+pub fn dram_label(dram_type: DramType, data_rate_mts: u32) -> &'static str {
+    match dram_type {
+        DramType::Lpddr5 if data_rate_mts > 6400 => "LPDDR5X",
+        other => other.as_str(),
+    }
+}
+
 /// Per-Chip-Select (rank / DIMM slot) refresh timings from UMC `0x50260..0x5026C` and `0x502C0..0x502CC`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UmcCsRefresh {
@@ -62,6 +85,8 @@ pub struct UmcChannelTimings {
     pub base_addr: u32,
     pub pstate: u32,
     pub dram_type: DramType,
+    #[serde(default)]
+    pub dram_type_confidence: DramTypeConfidence,
     pub ecc_enabled: bool,
     pub mclk_mhz: f32,
     pub data_rate_mts: u32,
@@ -198,6 +223,75 @@ pub fn read_umc_channels(transport: &dyn SmuTransport) -> Result<Vec<UmcChannelT
     Ok(out)
 }
 
+/// Fastest data rate a DDR4-generation part can reach (DDR4-3200 JEDEC, ~4800 MT/s
+/// under extreme overclocking; LPDDR4X tops out at 4266 MT/s). A DDR4-family decode
+/// implying more than this is proof that the decode itself is wrong.
+const MAX_PLAUSIBLE_DDR4_MTS: u32 = 5200;
+
+/// Decode the DRAM generation from UMC `0x50100`, cross-checked against the clock word
+/// (`0x50200` or active P-state `0x50200 + ps_off`).
+///
+/// `DramType` is a 3-bit field, not 2: Zen 2-4 parts report 0..=3, while Strix Halo
+/// (Family 1Ah Model 70h) reports 6 for its soldered LPDDR5X. Masking two bits folded
+/// that onto `Lpddr4`, selecting the DDR4 register layout for the channel's clock and timings.
+pub(crate) fn decode_dram_type(umc_cfg0: u32, clk_word: u32) -> (DramType, DramTypeConfidence) {
+    let (decoded, known_code) = match umc_cfg0 & 0x07 {
+        0 => (DramType::Ddr4, true),
+        1 => (DramType::Ddr5, true),
+        2 => (DramType::Lpddr4, true),
+        3 => (DramType::Lpddr5, true),
+        // Observed on Strix Halo (Ryzen AI Max+ PRO 395, LPDDR5X-8000).
+        6 => (DramType::Lpddr5, true),
+        _ => (DramType::Ddr5, false),
+    };
+    if !valid_word(clk_word) {
+        return (decoded, DramTypeConfidence::Unconfirmed);
+    }
+
+    let ddr4_mts = ((bits(clk_word, 6, 0) as f32 / 3.0) * 100.0 * 2.0).round() as u32;
+    let ddr5_mclk = bits(clk_word, 15, 0);
+
+    if !decoded.is_ddr5_family()
+        && ddr4_mts > MAX_PLAUSIBLE_DDR4_MTS
+        && (400..=4000).contains(&ddr5_mclk)
+    {
+        // Guard against further unknown encodings on newer silicon: when the DDR4-style
+        // clock decode implies a rate no DDR4/LPDDR4 part can run while the DDR5-style
+        // decode yields a sane MEMCLK, prefer the DDR5-family layout for display, but
+        // mark it Unconfirmed so named SMN writes are refused.
+        let flipped = match decoded {
+            DramType::Lpddr4 => DramType::Lpddr5,
+            _ => DramType::Ddr5,
+        };
+        return (flipped, DramTypeConfidence::Unconfirmed);
+    }
+
+    let clock_fits = if decoded.is_ddr5_family() {
+        (100..=6000).contains(&ddr5_mclk)
+    } else {
+        (400..=MAX_PLAUSIBLE_DDR4_MTS).contains(&ddr4_mts)
+    };
+
+    let confidence = if known_code && clock_fits {
+        DramTypeConfidence::Confirmed
+    } else {
+        DramTypeConfidence::Unconfirmed
+    };
+    (decoded, confidence)
+}
+
+/// Returns `true` if `loc` touches any MEMCLK ratio bit in `0x50200` for `dram`.
+///
+/// Independently of the field catalog, named `--direct-smn` writes must never mutate
+/// the MEMCLK ratio bits (`0x50200[15:0]` on DDR5-family, `0x50200[6:0]` on DDR4-family).
+pub fn overlaps_memclk_ratio(loc: &UmcFieldLoc, dram: DramType) -> bool {
+    if loc.reg_offset != 0x50200 || loc.width == 0 {
+        return false;
+    }
+    let ratio_hi = if dram.is_ddr5_family() { 15u32 } else { 6u32 };
+    loc.lo <= ratio_hi
+}
+
 fn read_single_umc_channel(transport: &dyn SmuTransport, ch: u32) -> Option<UmcChannelTimings> {
     let base = ch << 20;
     let read = |reg: u32| transport.read_smn(base | reg).unwrap_or(0);
@@ -208,13 +302,6 @@ fn read_single_umc_channel(transport: &dyn SmuTransport, ch: u32) -> Option<UmcC
         return None;
     }
 
-    let dram_type = match umc_cfg0 & 0x03 {
-        0 => DramType::Ddr4,
-        1 => DramType::Ddr5,
-        2 => DramType::Lpddr4,
-        3 => DramType::Lpddr5,
-        _ => DramType::Ddr5,
-    };
     let ecc_enabled = bit(umc_cfg0, 12);
 
     let pstate_raw = read(0x50D6C);
@@ -238,6 +325,12 @@ fn read_single_umc_channel(transport: &dyn SmuTransport, ch: u32) -> Option<UmcC
     if !valid_word(r200) {
         return None;
     }
+
+    // Cross-check DramType against P0's clock word (`0x50200`), falling back to the active
+    // P-state's clock word (`r200`) when P0 is unprogrammed.
+    let p0_clk = read(0x50200);
+    let clk_for_decode = if valid_word(p0_clk) { p0_clk } else { r200 };
+    let (dram_type, dram_type_confidence) = decode_dram_type(umc_cfg0, clk_for_decode);
 
     // Collect configured memory P-states P0..P3
     let mut pstates = Vec::new();
@@ -389,6 +482,7 @@ fn read_single_umc_channel(transport: &dyn SmuTransport, ch: u32) -> Option<UmcC
             base_addr: base,
             pstate,
             dram_type,
+            dram_type_confidence,
             ecc_enabled,
             mclk_mhz,
             data_rate_mts,
@@ -487,6 +581,7 @@ fn read_single_umc_channel(transport: &dyn SmuTransport, ch: u32) -> Option<UmcC
             base_addr: base,
             pstate,
             dram_type,
+            dram_type_confidence,
             ecc_enabled,
             mclk_mhz,
             data_rate_mts,
@@ -1232,5 +1327,151 @@ mod tests {
         assert_eq!(c.trfc2, Some(416));
         assert_eq!(c.trfcsb_or_4, Some(256));
         assert_eq!(c.bank_group_swap, Some(true));
+        assert_eq!(c.dram_type_confidence, DramTypeConfidence::Confirmed);
+    }
+
+    /// Live SMN capture from an HP ZBook Ultra G1a (Ryzen AI Max+ PRO 395, Strix Halo)
+    /// with soldered LPDDR5X-8000. Its `0x50100` reports DRAM type 6, which a 2-bit mask
+    /// folded onto LPDDR4 and forced the DDR4 register layout.
+    #[test]
+    fn decodes_live_strix_halo_lpddr5x_capture() {
+        let mut regs = BTreeMap::new();
+        regs.insert(0x50DF0, 0x0003_00F0);
+        regs.insert(0x50000, 0x0000_0001);
+        regs.insert(0x50004, 0x0000_0081);
+        regs.insert(0x50008, 0x0000_0000);
+        regs.insert(0x5000C, 0x0000_0000);
+        regs.insert(0x50100, 0x8000_0306); // DRAM type 6 = LPDDR5 on Strix Halo
+        regs.insert(0x50D6C, 0x10D0_00F8);
+        regs.insert(0x50200, 0x7A09_03E8); // MEMCLK 1000 MHz, WCK:CK selector 2 (x8)
+        regs.insert(0x50204, 0x0812_2A1C);
+        regs.insert(0x50208, 0x1215_3C3F);
+        regs.insert(0x5020C, 0x0800_0404);
+        regs.insert(0x50210, 0x0000_000F);
+        regs.insert(0x50214, 0x0012_0D0C);
+        regs.insert(0x50218, 0x0000_0028);
+        regs.insert(0x5021C, 0x0000_0002);
+        regs.insert(0x50220, 0x0301_0404);
+        regs.insert(0x50224, 0x0301_0707);
+        regs.insert(0x50228, 0x0100_1701);
+        regs.insert(0x50230, 0x0030_0F42);
+        regs.insert(0x50234, 0x2020_0E0E);
+        regs.insert(0x50250, 0x0004_0000);
+        regs.insert(0x50254, 0x0805_0207);
+        regs.insert(0x50258, 0x0261_2B63);
+        regs.insert(0x50284, 0x0000_0000);
+        regs.insert(0x502A4, 0x0000_0102);
+        regs.insert(0x5012C, 0x0148_1462);
+        regs.insert(0x500D0, 0x0000_0000);
+        regs.insert(0x500D4, 0x0000_0000);
+        regs.insert(0x50260, 0x0000_0118);
+        regs.insert(0x50264, 0x0000_0118);
+        regs.insert(0x50268, 0x00C0_0138);
+        regs.insert(0x5026C, 0x00C0_0138);
+        regs.insert(0x502C0, 0x0008_008C);
+        regs.insert(0x502C4, 0x0008_008C);
+
+        let transport = FakeUmcTransport { regs };
+        let channels = read_umc_channels(&transport).unwrap();
+        assert_eq!(channels.len(), 1);
+        let c0 = &channels[0];
+
+        assert_eq!(c0.dram_type, DramType::Lpddr5);
+        assert_eq!(c0.dram_type_confidence, DramTypeConfidence::Confirmed);
+        assert_eq!(dram_label(c0.dram_type, c0.data_rate_mts), "LPDDR5X");
+        assert_eq!(c0.mclk_mhz, 1000.0);
+        assert_eq!(c0.data_rate_mts, 8000);
+
+        // JEDEC LPDDR5: tREFIab 3.906 us, tRFCab 280 ns for a 16 Gb die.
+        assert_eq!(c0.trefi, 3906);
+        assert_eq!(c0.trefi_ns, Some(3906));
+        assert_eq!(c0.trfc1, 280);
+        assert_eq!(c0.trfc1_ns, Some(280.0));
+
+        assert_eq!(
+            (c0.tcl, c0.trcd_rd, c0.trcd_wr, c0.trp, c0.tras, c0.trc),
+            (28, 18, 8, 21, 42, 63)
+        );
+        assert_eq!(
+            (c0.trrds, c0.trrdl, c0.tfaw, c0.tcwl, c0.twr, c0.trtp),
+            (4, 4, 15, 12, 40, 8)
+        );
+        assert_eq!(c0.cs_timings.len(), 2);
+    }
+
+    #[test]
+    fn dram_type_decode_covers_known_codes_and_confidence() {
+        let clk = 0x7A09_03E8; // 1000 MHz DDR5-family; 6933 MT/s if misread as DDR4
+        assert_eq!(
+            decode_dram_type(0x8000_0701, clk),
+            (DramType::Ddr5, DramTypeConfidence::Confirmed)
+        );
+        assert_eq!(
+            decode_dram_type(0x8000_0303, clk),
+            (DramType::Lpddr5, DramTypeConfidence::Confirmed)
+        );
+        assert_eq!(
+            decode_dram_type(0x8000_0306, clk),
+            (DramType::Lpddr5, DramTypeConfidence::Confirmed)
+        );
+        // Unknown codes (4, 5, 7) are never Confirmed.
+        for code in [4u32, 5, 7] {
+            assert_eq!(
+                decode_dram_type(0x8000_0300 | code, clk).1,
+                DramTypeConfidence::Unconfirmed
+            );
+        }
+        // Types 0 and 2 against an impossible DDR4 rate: flipped for display, Unconfirmed for writes.
+        assert_eq!(
+            decode_dram_type(0x8000_0302, clk),
+            (DramType::Lpddr5, DramTypeConfidence::Unconfirmed)
+        );
+        assert_eq!(
+            decode_dram_type(0x8000_0300, clk),
+            (DramType::Ddr5, DramTypeConfidence::Unconfirmed)
+        );
+        // Real DDR4/LPDDR4X channel keeps Confirmed decode (64/3*100*2 = 4267 MT/s).
+        let lp4_clk = 0x0000_0040;
+        assert_eq!(
+            decode_dram_type(0x8000_0302, lp4_clk),
+            (DramType::Lpddr4, DramTypeConfidence::Confirmed)
+        );
+        assert_eq!(
+            decode_dram_type(0x8000_0300, lp4_clk),
+            (DramType::Ddr4, DramTypeConfidence::Confirmed)
+        );
+        // Unreadable clock word never flips, but is always Unconfirmed.
+        assert_eq!(
+            decode_dram_type(0x8000_0302, u32::MAX),
+            (DramType::Lpddr4, DramTypeConfidence::Unconfirmed)
+        );
+        assert_eq!(
+            decode_dram_type(0x8000_0302, 0),
+            (DramType::Lpddr4, DramTypeConfidence::Unconfirmed)
+        );
+    }
+
+    #[test]
+    fn no_editable_field_overlaps_memclk_ratio_in_its_own_layout() {
+        for dram in [
+            DramType::Ddr4,
+            DramType::Lpddr4,
+            DramType::Ddr5,
+            DramType::Lpddr5,
+        ] {
+            for loc in umc_editable_fields(dram) {
+                assert!(
+                    !overlaps_memclk_ratio(&loc, dram),
+                    "field {} overlaps MEMCLK ratio in {} layout",
+                    loc.canonical,
+                    dram.as_str()
+                );
+            }
+        }
+        // Cross-layout sanity: DDR4 GDM / Cmd2T sit inside DDR5's 0x50200[15:0] MEMCLK ratio!
+        let ddr4_gdm = umc_field_loc("gdm", DramType::Ddr4).unwrap();
+        let ddr4_cmd2t = umc_field_loc("cmd2t", DramType::Ddr4).unwrap();
+        assert!(overlaps_memclk_ratio(&ddr4_gdm, DramType::Ddr5));
+        assert!(overlaps_memclk_ratio(&ddr4_cmd2t, DramType::Lpddr5));
     }
 }

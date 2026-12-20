@@ -16,7 +16,8 @@ pub use aod::{AodBounds, AodParameter, AodSnapshot, AodSummary};
 pub use smbios::SmbiosMemorySlot;
 pub use spd::{SpdModuleInfo, SpdTimingProfile};
 pub use umc::{
-    umc_editable_fields, DramType, UmcChannelTimings, UmcCsRefresh, UmcFieldLoc, UmcPstateSummary,
+    dram_label, overlaps_memclk_ratio, umc_editable_fields, DramType, DramTypeConfidence,
+    UmcChannelTimings, UmcCsRefresh, UmcFieldLoc, UmcPstateSummary,
 };
 
 /// Memory clocks & IMC voltages cross-checked from SMU telemetry when readable.
@@ -44,8 +45,87 @@ pub struct MemorySnapshot {
     pub umc_channels: Vec<UmcChannelTimings>,
     pub aod: Option<AodSnapshot>,
     pub aod_summary: AodSummary,
+    /// When `Some`, named `--direct-smn` writes are refused for safety (e.g. unconfirmed
+    /// `DramType`, channel mismatch, or SMBIOS/SPD layout conflict) so TUI/GUI hide named editors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_smn_named_blocked_reason: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+fn label_ddr5_family(label: &str) -> Option<bool> {
+    let up = label.to_ascii_uppercase();
+    if up.contains("DDR5") {
+        Some(true)
+    } else if up.contains("DDR4") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Validate that named `--direct-smn` writes can safely resolve UMC register bit layouts.
+///
+/// Requires:
+/// - at least one populated UMC channel,
+/// - every channel's `DramType` is [`DramTypeConfidence::Confirmed`],
+/// - all populated channels decode to the same [`DramType`],
+/// - readable SMBIOS Type 17 slots and SPD EEPROMs do not contradict the DDR4 vs. DDR5 layout.
+pub fn validate_direct_smn_named_writes(
+    umc_channels: &[UmcChannelTimings],
+    smbios_slots: &[SmbiosMemorySlot],
+    spd_modules: &[SpdModuleInfo],
+) -> std::result::Result<DramType, String> {
+    let Some(first) = umc_channels.first() else {
+        return Err("no populated UMC channels detected".into());
+    };
+    for ch in umc_channels {
+        if ch.dram_type_confidence != DramTypeConfidence::Confirmed {
+            return Err(format!(
+                "UMC{} DRAM type ({}) is unconfirmed (unknown DramType code or clock-word mismatch); \
+                 refusing named --direct-smn writes to avoid corrupting register bits (raw 0xADDR writes remain allowed)",
+                ch.channel,
+                ch.dram_type.as_str()
+            ));
+        }
+        if ch.dram_type != first.dram_type {
+            return Err(format!(
+                "UMC channels disagree on DRAM type (UMC{}={}, UMC{}={}); refusing named --direct-smn writes",
+                first.channel,
+                first.dram_type.as_str(),
+                ch.channel,
+                ch.dram_type.as_str()
+            ));
+        }
+    }
+
+    let expected_ddr5 = first.dram_type.is_ddr5_family();
+    for slot in smbios_slots.iter().filter(|s| s.is_populated()) {
+        if let Some(slot_ddr5) = label_ddr5_family(&slot.memory_type) {
+            if slot_ddr5 != expected_ddr5 {
+                return Err(format!(
+                    "SMBIOS Type 17 reports '{}' while UMC decoded '{}'; \
+                     refusing named --direct-smn writes due to layout conflict",
+                    slot.memory_type,
+                    first.dram_type.as_str()
+                ));
+            }
+        }
+    }
+    for spd in spd_modules {
+        if let Some(spd_ddr5) = label_ddr5_family(&spd.dram_type) {
+            if spd_ddr5 != expected_ddr5 {
+                return Err(format!(
+                    "SPD EEPROM reports '{}' while UMC decoded '{}'; \
+                     refusing named --direct-smn writes due to layout conflict",
+                    spd.dram_type,
+                    first.dram_type.as_str()
+                ));
+            }
+        }
+    }
+
+    Ok(first.dram_type)
 }
 
 /// Request to edit memory timings or voltages via AOD WMI or experimental direct UMC SMN write.
@@ -185,7 +265,7 @@ pub fn read_memory(
 
     let dram_type = umc_channels
         .first()
-        .map(|c| c.dram_type.as_str().to_string())
+        .map(|c| umc::dram_label(c.dram_type, c.data_rate_mts).to_string())
         .or_else(|| spd_modules.first().map(|s| s.dram_type.clone()))
         .or_else(|| {
             smbios_slots
@@ -193,6 +273,12 @@ pub fn read_memory(
                 .find(|s| s.is_populated())
                 .map(|s| s.memory_type.clone())
         });
+
+    let direct_smn_named_blocked_reason = if umc_channels.is_empty() {
+        None
+    } else {
+        validate_direct_smn_named_writes(&umc_channels, &smbios_slots, &spd_modules).err()
+    };
 
     Ok(MemorySnapshot {
         total_installed_gb,
@@ -203,6 +289,7 @@ pub fn read_memory(
         umc_channels,
         aod,
         aod_summary,
+        direct_smn_named_blocked_reason,
         notes,
     })
 }
@@ -300,13 +387,16 @@ fn set_memory_direct_smn(
     dry_run: bool,
 ) -> Result<MemorySetResult> {
     let channels = umc::read_umc_channels(transport)?;
-    let Some(first) = channels.first() else {
+    if channels.is_empty() {
         return Err(Error::UnsupportedCapability {
             capability: "umc_channels",
             codename: "host".into(),
         });
-    };
-    let dram = first.dram_type;
+    }
+
+    // Lazily validate named-write safety once only if the request contains any named field
+    // (raw `0xADDR=value` writes do not depend on DramType and remain allowed).
+    let mut verified_named_dram: Option<DramType> = None;
 
     let mut planned = Vec::new();
     let mut pending_writes = Vec::new();
@@ -363,6 +453,32 @@ fn set_memory_direct_smn(
             continue;
         }
 
+        let dram = match verified_named_dram {
+            Some(d) => d,
+            None => {
+                let smbios_slots = transport
+                    .read_dmi_table()
+                    .map(|raw| smbios::parse_smbios_type17(&raw))
+                    .unwrap_or_default();
+                let spd_modules: Vec<SpdModuleInfo> = transport
+                    .read_spd_eeproms()
+                    .into_iter()
+                    .filter_map(|blob| {
+                        spd::decode_spd_bytes(
+                            &blob.driver,
+                            &blob.device_name,
+                            &blob.bytes,
+                            blob.temp_c,
+                        )
+                    })
+                    .collect();
+                let d = validate_direct_smn_named_writes(&channels, &smbios_slots, &spd_modules)
+                    .map_err(Error::InvalidInput)?;
+                verified_named_dram = Some(d);
+                d
+            }
+        };
+
         let target_channels: Vec<&UmcChannelTimings> = match eff_ch {
             Some(target_ch) => {
                 let matched: Vec<_> = channels.iter().filter(|c| c.channel == target_ch).collect();
@@ -382,6 +498,12 @@ fn set_memory_direct_smn(
                 dram.as_str()
             ))
         })?;
+        if umc::overlaps_memclk_ratio(&loc, dram) {
+            return Err(Error::InvalidInput(format!(
+                "refusing named --direct-smn write to '{}': bitfield overlaps 0x50200 MEMCLK ratio bits",
+                loc.canonical
+            )));
+        }
         let mask = if loc.width >= 32 {
             u32::MAX
         } else {
@@ -609,5 +731,92 @@ mod tests {
         assert_eq!(res.operations.len(), 1);
         assert!(res.operations[0].readback_unavailable);
         assert!(!res.notes.is_empty());
+    }
+
+    #[test]
+    fn direct_smn_refuses_named_writes_on_unconfirmed_dram_type_but_allows_raw_addr() {
+        let mut regs = BTreeMap::new();
+        regs.insert(0x50DF0, 0);
+        regs.insert(0x50000, 1);
+        regs.insert(0x50100, 0x8000_0305); // Unknown DramType code 5 -> Unconfirmed
+        regs.insert(0x50200, 0x7A09_03E8);
+        regs.insert(0x50230, 0x0030_0F42);
+
+        let t = FullMockTransport {
+            regs: Mutex::new(regs),
+            lock_umc_writes: false,
+        };
+
+        let snap = read_memory(&t, None).unwrap();
+        assert!(snap.direct_smn_named_blocked_reason.is_some());
+
+        // Named write refused on both dry-run and live, leaving registers untouched.
+        for dry_run in [true, false] {
+            let err = set_memory(
+                &t,
+                &MemorySetRequest {
+                    updates: vec![("gdm".into(), 1)],
+                    direct_smn: true,
+                    ..Default::default()
+                },
+                dry_run,
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("unconfirmed"),
+                "unexpected error: {err}"
+            );
+        }
+        assert_eq!(t.read_smn(0x50200).unwrap(), 0x7A09_03E8);
+
+        // Raw address write still works regardless of DramType confidence.
+        let raw_res = set_memory(
+            &t,
+            &MemorySetRequest {
+                updates: vec![("0x00050230".into(), 0x0030_0F50)],
+                direct_smn: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(raw_res.operations.len(), 1);
+        assert_eq!(t.read_smn(0x50230).unwrap(), 0x0030_0F50);
+    }
+
+    #[test]
+    fn validate_direct_smn_named_writes_rejects_smbios_layout_conflict() {
+        let mut regs = BTreeMap::new();
+        regs.insert(0x50DF0, 0);
+        regs.insert(0x50000, 1);
+        regs.insert(0x50100, 0x8000_0701); // Confirmed DDR5
+        regs.insert(0x50200, 0x0005_07D0);
+        let t = FullMockTransport {
+            regs: Mutex::new(regs),
+            lock_umc_writes: false,
+        };
+        let channels = umc::read_umc_channels(&t).unwrap();
+        let conflicting_slot = SmbiosMemorySlot {
+            handle: 1,
+            device_locator: "DIMM_A1".into(),
+            bank_locator: String::new(),
+            size_mb: 16384,
+            memory_type: "DDR4".into(),
+            type_detail: Vec::new(),
+            total_width_bits: Some(64),
+            data_width_bits: Some(64),
+            speed_mts: Some(3200),
+            configured_speed_mts: Some(3200),
+            manufacturer: String::new(),
+            part_number: String::new(),
+            form_factor: "DIMM".into(),
+            rank: None,
+            configured_voltage_mv: Some(1200),
+            min_voltage_mv: None,
+            max_voltage_mv: None,
+        };
+        let err =
+            validate_direct_smn_named_writes(&channels, &[conflicting_slot], &[]).unwrap_err();
+        assert!(err.contains("layout conflict"), "unexpected error: {err}");
     }
 }
