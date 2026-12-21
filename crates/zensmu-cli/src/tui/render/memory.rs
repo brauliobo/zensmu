@@ -857,11 +857,16 @@ fn draw_dimm_spd_card(
                     let cap = format!("{} GiB {} {rank}", s.size_mb / 1024, s.memory_type);
                     cap_w = cap_w.max(cap.chars().count());
                     spd_w = spd_w.max(speed.chars().count());
+                    let pmic = s
+                        .pmic_vendor
+                        .as_deref()
+                        .map(|p| format!(" · PMIC {p}"))
+                        .unwrap_or_default();
                     Row::new(vec![
                         Cell::from(slot).style(Style::default().fg(palette::CYAN)),
                         Cell::from(cap).style(Style::default().fg(palette::FG)),
                         Cell::from(speed).style(Style::default().fg(palette::TEAL)),
-                        Cell::from(format!("{} {}", s.manufacturer, s.part_number))
+                        Cell::from(format!("{} {}{pmic}", s.manufacturer, s.part_number))
                             .style(Style::default().fg(palette::FG)),
                     ])
                 } else {

@@ -146,6 +146,8 @@ fn sample_memory_snapshot() -> zensmu_core::ops::memory::MemorySnapshot {
             configured_voltage_mv: Some(1350),
             min_voltage_mv: None,
             max_voltage_mv: None,
+            serial_number: String::new(),
+            pmic_vendor: Some("MPS".into()),
         }],
         spd_modules: Vec::new(),
         umc_channels: vec![UmcChannelTimings {

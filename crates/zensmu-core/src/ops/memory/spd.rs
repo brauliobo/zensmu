@@ -34,6 +34,20 @@ pub struct SpdModuleInfo {
     pub bank_groups: Option<u8>,
     pub vendor: Option<String>,
     pub part_number: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spd_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mfg_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub die_density_gbit: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dram_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pmic_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmp_revision: Option<String>,
     pub temp_c: Option<f32>,
     pub crc_valid: Option<bool>,
     pub profiles: Vec<SpdTimingProfile>,
@@ -213,8 +227,27 @@ fn decode_ddr4_spd(
         });
     }
 
+    let spd_revision = decode_spd_rev(bytes[1]);
+    let mfg_date = if bytes.len() >= 325 {
+        decode_bcd_mfg_date(bytes[323], bytes[324])
+    } else {
+        None
+    };
+    let serial_number = if bytes.len() >= 329 {
+        decode_serial_hex(&bytes[325..329])
+    } else {
+        None
+    };
+    let dram_vendor = if bytes.len() >= 352 {
+        jedec_vendor_name(bytes[350], bytes[351])
+    } else {
+        None
+    };
+    let mut xmp_revision = None;
+
     // XMP 2.0 (DDR4 bytes 384..512, signature 0x0C 0x4A at 384..386)
     if bytes.len() >= 512 && bytes[384] == 0x0C && bytes[385] == 0x4A {
+        xmp_revision = decode_spd_rev(bytes[387]);
         let enable_bits = bytes[386];
         for (idx, off) in [(1usize, 393usize), (2usize, 440usize)] {
             let bit = 1 << (idx - 1);
@@ -236,6 +269,13 @@ fn decode_ddr4_spd(
         bank_groups,
         vendor,
         part_number,
+        spd_revision,
+        mfg_date,
+        serial_number,
+        die_density_gbit: Some(((sdram_cap_bits / 1024).min(255)) as u8).filter(|&g| g > 0),
+        dram_vendor,
+        pmic_vendor: None,
+        xmp_revision,
         temp_c,
         crc_valid,
         profiles,
@@ -407,9 +447,32 @@ fn decode_ddr5_spd(
         });
     }
 
+    let spd_revision = decode_spd_rev(bytes[1]);
+    let pmic_vendor = if bytes.len() >= 200 {
+        jedec_vendor_name(bytes[198], bytes[199])
+    } else {
+        None
+    };
+    let mfg_date = if bytes.len() >= 517 {
+        decode_bcd_mfg_date(bytes[515], bytes[516])
+    } else {
+        None
+    };
+    let serial_number = if bytes.len() >= 521 {
+        decode_serial_hex(&bytes[517..521])
+    } else {
+        None
+    };
+    let dram_vendor = if bytes.len() >= 554 {
+        jedec_vendor_name(bytes[552], bytes[553])
+    } else {
+        None
+    };
+
     // Check XMP 3.0 & AMD EXPO in bytes 640..1024
+    let mut xmp_revision = None;
     if bytes.len() >= 768 {
-        decode_ddr5_oc_blocks(bytes, &mut profiles);
+        xmp_revision = decode_ddr5_oc_blocks(bytes, &mut profiles);
     }
 
     Some(SpdModuleInfo {
@@ -422,15 +485,57 @@ fn decode_ddr5_spd(
         bank_groups,
         vendor,
         part_number,
+        spd_revision,
+        mfg_date,
+        serial_number,
+        die_density_gbit: (density_gbit > 0).then_some(density_gbit as u8),
+        dram_vendor,
+        pmic_vendor,
+        xmp_revision,
         temp_c,
         crc_valid,
         profiles,
     })
 }
 
-fn decode_ddr5_oc_blocks(bytes: &[u8], out: &mut Vec<SpdTimingProfile>) {
+fn decode_spd_rev(raw: u8) -> Option<String> {
+    if raw == 0 || raw == 0xFF {
+        None
+    } else {
+        Some(format!("{}.{}", raw >> 4, raw & 0x0F))
+    }
+}
+
+fn decode_bcd_mfg_date(year_bcd: u8, week_bcd: u8) -> Option<String> {
+    if (year_bcd == 0 && week_bcd == 0) || year_bcd == 0xFF || week_bcd == 0xFF {
+        return None;
+    }
+    let y = (year_bcd >> 4) * 10 + (year_bcd & 0x0F);
+    let w = (week_bcd >> 4) * 10 + (week_bcd & 0x0F);
+    if w == 0 || w > 53 {
+        return None;
+    }
+    Some(format!("20{y:02} W{w:02}"))
+}
+
+fn decode_serial_hex(bytes: &[u8]) -> Option<String> {
+    if bytes.iter().all(|&b| b == 0 || b == 0xFF) {
+        return None;
+    }
+    Some(
+        bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(""),
+    )
+}
+
+fn decode_ddr5_oc_blocks(bytes: &[u8], out: &mut Vec<SpdTimingProfile>) -> Option<String> {
+    let mut xmp_rev = None;
     // XMP 3.0 header starts at byte 640 with magic 0x0C 0x4A
     if bytes.len() >= 768 && bytes[640] == 0x0C && bytes[641] == 0x4A {
+        xmp_rev = decode_spd_rev(bytes[642]);
         // Profile 1 starts at 704 (len 64), Profile 2 at 768, Profile 3 at 832
         let enable_mask = bytes[643];
         for (idx, off) in [(1usize, 704usize), (2usize, 768usize), (3usize, 832usize)] {
@@ -460,32 +565,20 @@ fn decode_ddr5_oc_blocks(bytes: &[u8], out: &mut Vec<SpdTimingProfile>) {
             break;
         }
     }
+    xmp_rev
 }
 
+/// Decode Intel XMP 3.0 / AMD EXPO 1-byte profile voltage:
+/// `bits[6:5]` = integer Volts (`1`..`2`), `bits[4:0]` = `0.05 V` (50 mV) steps
+/// (e.g. `0x22` = 1.10V, `0x25` = 1.25V, `0x27` = 1.35V, `0x30` = 1.80V).
 fn decode_xmp3_voltage_v(raw: u8) -> Option<f32> {
-    if raw == 0 {
-        None
-    } else {
-        // XMP 3.0 / EXPO voltage: 110 (0x6E) or (100 + v * 5) or binary tenths?
-        // In JEDEC XMP 3.0 & EXPO, bytes [0..2] store 5mV steps above 0? No:
-        // Byte encodes VDD in 5mV steps: wait 0x1E = 1.10V (no: bit[4:0] * 50mV + ...).
-        // Standard XMP 3.0: value * 0.05V (1.10 -> 0x16, 1.35 -> 0x1B, 1.40 -> 0x1C) + fine nibble?
-        // Actually in Intel XMP 3.0 rev 1.0: VDD is bytes [0]: bit 6..0 in 5mV increments or wait:
-        // byte value 0x16 = 22 -> 22 * 0.05 = 1.10V? Wait 1.35 / 0.05 = 27 (0x1B)!
-        // Let's check EXPO: VDD = 1.0 + raw_byte * 0.05 or byte / 100?
-        // ZenStates-Core Ddr5SpdDecoder: Vdd = 1.0 + (byte & 0x0F)*0.01 + ... wait let's handle standard 50mV / 10mV safely:
-        // Better: if byte in 0x0A..=0x30 (10..48 -> 0.5V..2.4V in 50mV or wait: 1.35V is 27? Wait if VDD=1.10 -> 0x11 vs 0x6E!).
-        // In XMP 3.0 spec: byte is `0x11` for 1.10V, `0x13` for 1.30V, `0x14` for 1.40V (BCD tenths + hundredths * 5)!
-        let tens = f32::from(raw >> 4);
-        let ones = f32::from(raw & 0x0F);
-        let v = tens * 0.1 + ones * 0.01;
-        if (0.8..=2.2).contains(&v) {
-            Some(v)
-        } else {
-            let v50 = f32::from(raw) * 0.05;
-            (0.8..=2.2).contains(&v50).then_some(v50)
-        }
+    if raw == 0 || raw == 0xFF {
+        return None;
     }
+    let whole = f32::from((raw >> 5) & 0x03);
+    let steps = f32::from(raw & 0x1F);
+    let v = whole + steps * 0.05;
+    (0.8..=2.5).contains(&v).then_some(v)
 }
 
 fn decode_xmp3_profile(index: usize, p: &[u8]) -> Option<SpdTimingProfile> {
@@ -505,13 +598,14 @@ fn decode_xmp3_profile(index: usize, p: &[u8]) -> Option<SpdTimingProfile> {
     let trfc2_ns = u32::from(u16_le(p, 30));
     let trfcsb_ns = u32::from(u16_le(p, 32));
 
+    // Intel XMP 3.0 rev 1.0 profile header voltage order: p[0]=VPP, p[1]=VDD, p[2]=VDDQ.
     Some(SpdTimingProfile {
         name: format!("XMP 3.0 Profile {index} ({data_rate_mts} MT/s)"),
         data_rate_mts,
         mclk_mhz,
-        vdd_v: decode_xmp3_voltage_v(p[0]),
-        vddq_v: decode_xmp3_voltage_v(p[1]),
-        vpp_v: decode_xmp3_voltage_v(p[2]),
+        vdd_v: decode_xmp3_voltage_v(p[1]),
+        vddq_v: decode_xmp3_voltage_v(p[2]),
+        vpp_v: decode_xmp3_voltage_v(p[0]),
         tcl: ps_to_cycles(taa_ps, tck_ps),
         trcd: ps_to_cycles(trcd_ps, tck_ps),
         trp: ps_to_cycles(trp_ps, tck_ps),
@@ -560,23 +654,48 @@ fn decode_expo_profile(index: usize, p: &[u8]) -> Option<SpdTimingProfile> {
     })
 }
 
-fn jedec_vendor_name(bank: u8, id: u8) -> Option<String> {
+/// Decode a JEDEC JEP106 `(continuation_bank, id)` pair (shared by SPD EEPROMs and SMBIOS 3.2+ Type 17).
+///
+/// `bank` holds the 0-based continuation count in `bits[6:0]` (Bank 1 = `0`, Bank 3 = `2`, Bank 11 = `10`),
+/// and `id` holds the manufacturer code in `bits[6:0]` (bit 7 is optional odd parity).
+pub fn jedec_vendor_name(bank: u8, id: u8) -> Option<String> {
     let cont = bank & 0x7F;
     let code = id & 0x7F;
+    if code == 0 || (bank == 0xFF && id == 0xFF) {
+        return None;
+    }
     let name = match (cont, code) {
+        // Bank 1 (0 continuations)
+        (0, 0x17) => "Texas Instruments",
         (0, 0x2C) => "Micron",
         (0, 0x2D) => "SK Hynix",
+        (0, 0x33) => "Renesas/IDT",
         (0, 0x4E) => "Samsung",
-        (0, 0x18) => "Kingston",
-        (1, 0x1E) => "Corsair",
-        (4, 0x4D) => "G.Skill",
+        // Bank 2 (1 continuation)
+        (1, 0x18) => "Kingston",
+        // Bank 3 (2 continuations)
+        (2, 0x1D) => "Rambus",
+        (2, 0x1E) => "Corsair",
+        // Bank 4 (3 continuations)
+        (3, 0x0B) => "Nanya",
+        // Bank 5 (4 continuations)
         (4, 0x4B) => "ADATA",
+        (4, 0x4D) => "G.Skill",
         (4, 0x6F) => "Team Group",
-        (5, 0x1B) => "Crucial",
+        // Bank 6 (5 continuations)
         (5, 0x02) => "Patriot",
+        (5, 0x1B) => "Crucial",
+        (5, 0x32) => "Renesas",
         (5, 0x33) => "Mushkin",
-        (0, 0x00) => return None,
-        _ => return Some(format!("JEDEC 0x{bank:02X}{id:02X}")),
+        // Bank 7 (6 continuations)
+        (6, 0x32) => "Montage",
+        // Bank 10 (9 continuations)
+        (9, 0x0B) => "Anpec",
+        // Bank 11 (10 continuations)
+        (10, 0x0C) => "Richtek",
+        // Bank 12 (11 continuations)
+        (11, 0x2A) => "MPS",
+        _ => return Some(format!("JEDEC Bank {} 0x{id:02X}", cont + 1)),
     };
     Some(name.into())
 }
@@ -607,7 +726,7 @@ mod tests {
         let crc = crc16_jedec(&spd[..510]);
         spd[510..512].copy_from_slice(&crc.to_le_bytes());
 
-        spd[512] = 0x81; // cont=1
+        spd[512] = 0x02; // Bank 3 (2 continuations)
         spd[513] = 0x9E; // Corsair
         let pn = b"CMK32GX5M2B6000Z30";
         spd[521..521 + pn.len()].copy_from_slice(pn);
@@ -636,5 +755,68 @@ mod tests {
         assert_eq!(info.profiles[1].tcl, 30);
         assert_eq!(info.profiles[1].trcd, 36);
         assert_eq!(info.profiles[1].trp, 36);
+    }
+
+    #[test]
+    fn decodes_ddr5_xmp3_voltages_pmic_dram_vendor_and_mfg_date() {
+        let mut spd = vec![0u8; 1024];
+        spd[1] = 0x10; // SPD Rev 1.0
+        spd[2] = 0x12; // DDR5
+        spd[3] = 0x02; // UDIMM
+        spd[4] = 0x05; // 24 Gbit die
+        spd[6] = 0x20; // x8 I/O
+        spd[7] = 0x60; // 8 bank groups
+        spd[198] = 0x0B; // Bank 12 (11 continuations)
+        spd[199] = 0x2A; // MPS PMIC
+        spd[234] = 0x08; // 2 ranks
+        spd[235] = 0x22; // 2 subchannels * 32-bit
+        spd[20..22].copy_from_slice(&416u16.to_le_bytes()); // DDR5-4800
+        spd[30..32].copy_from_slice(&16667u16.to_le_bytes()); // CL40
+        spd[32..34].copy_from_slice(&16667u16.to_le_bytes());
+        spd[34..36].copy_from_slice(&16667u16.to_le_bytes());
+        spd[36..38].copy_from_slice(&32000u16.to_le_bytes()); // tRAS77
+        let crc = crc16_jedec(&spd[..510]);
+        spd[510..512].copy_from_slice(&crc.to_le_bytes());
+
+        spd[512] = 0x02; // Bank 3
+        spd[513] = 0x9E; // Corsair
+        spd[515] = 0x24; // 2024
+        spd[516] = 0x37; // Week 37
+        let pn = b"CMH96GX5M2B5600C40";
+        spd[521..521 + pn.len()].copy_from_slice(pn);
+        spd[552] = 0x00; // Bank 1
+        spd[553] = 0x2C; // Micron
+
+        // XMP 3.0 Profile 1: 5600 MT/s (tCK=357ps), 40-40-40-77, VPP=1.80V, VDD=1.25V, VDDQ=1.25V
+        spd[640] = 0x0C;
+        spd[641] = 0x4A;
+        spd[642] = 0x30; // XMP 3.0
+        spd[643] = 0x01; // Profile 1 enabled
+        let p = &mut spd[704..768];
+        p[0] = 0x30; // VPP 1.80V (1 + 16*0.05)
+        p[1] = 0x25; // VDD 1.25V (1 + 5*0.05)
+        p[2] = 0x25; // VDDQ 1.25V
+        p[4..6].copy_from_slice(&357u16.to_le_bytes()); // 5600 MT/s
+        p[16..18].copy_from_slice(&14285u16.to_le_bytes()); // CL40
+        p[18..20].copy_from_slice(&14285u16.to_le_bytes()); // tRCD40
+        p[20..22].copy_from_slice(&14285u16.to_le_bytes()); // tRP40
+        p[22..24].copy_from_slice(&27490u16.to_le_bytes()); // tRAS77
+
+        let info = decode_spd_bytes("spd5118", "0-0051", &spd, None).unwrap();
+        assert_eq!(info.capacity_gb, Some(48));
+        assert_eq!(info.die_density_gbit, Some(24));
+        assert_eq!(info.spd_revision.as_deref(), Some("1.0"));
+        assert_eq!(info.mfg_date.as_deref(), Some("2024 W37"));
+        assert_eq!(info.vendor.as_deref(), Some("Corsair"));
+        assert_eq!(info.dram_vendor.as_deref(), Some("Micron"));
+        assert_eq!(info.pmic_vendor.as_deref(), Some("MPS"));
+        assert_eq!(info.xmp_revision.as_deref(), Some("3.0"));
+        assert_eq!(info.profiles.len(), 2);
+        let xmp = &info.profiles[1];
+        assert_eq!(xmp.data_rate_mts, 5602);
+        assert!((xmp.vdd_v.unwrap() - 1.25).abs() < 0.001);
+        assert!((xmp.vddq_v.unwrap() - 1.25).abs() < 0.001);
+        assert!((xmp.vpp_v.unwrap() - 1.80).abs() < 0.001);
+        assert_eq!((xmp.tcl, xmp.trcd, xmp.trp, xmp.tras), (40, 40, 40, 77));
     }
 }

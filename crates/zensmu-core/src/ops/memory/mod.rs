@@ -53,6 +53,24 @@ pub struct MemorySnapshot {
     pub notes: Vec<String>,
 }
 
+fn has_unbound_amd_fch_smbus() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let vendor = std::fs::read_to_string(p.join("vendor")).unwrap_or_default();
+        let device = std::fs::read_to_string(p.join("device")).unwrap_or_default();
+        if vendor.trim().eq_ignore_ascii_case("0x1022")
+            && device.trim().eq_ignore_ascii_case("0x790b")
+            && !p.join("driver").exists()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn label_ddr5_family(label: &str) -> Option<bool> {
     let up = label.to_ascii_uppercase();
     if up.contains("DDR5") {
@@ -218,10 +236,21 @@ pub fn read_memory(
         }
     }
     if spd_modules.is_empty() {
-        notes.push(
-            "SPD EEPROMs unavailable on SMBus (kernel `spd5118`/`ee1004` not bound to any DIMM; SMBIOS Type 17 & UMC registers still decoded)."
-                .into(),
-        );
+        let mut reason_parts = Vec::new();
+        if has_unbound_amd_fch_smbus() {
+            reason_parts.push(
+                "AMD FCH SMBus (1022:790b) has no bound `i2c_piix4` driver (often caused by a BIOS ACPI resource conflict; kernel `acpi_enforce_resources=lax` or `ryzen_smu >= 0.4.2` AOD AM07 unlocks SPD)",
+            );
+        } else {
+            reason_parts.push("kernel `spd5118`/`ee1004` not bound to any DIMM");
+        }
+        if aod.is_none() {
+            reason_parts.push("ACPI AOD WMI (`AM07`) unavailable (requires `ryzen_smu >= 0.4.2`)");
+        }
+        notes.push(format!(
+            "SPD EEPROMs unavailable ({}; SMBIOS Type 17 & UMC registers still decoded).",
+            reason_parts.join("; ")
+        ));
     }
 
     // PM table clocks & voltages when HW context is present
@@ -814,6 +843,8 @@ mod tests {
             configured_voltage_mv: Some(1200),
             min_voltage_mv: None,
             max_voltage_mv: None,
+            serial_number: String::new(),
+            pmic_vendor: None,
         };
         let err =
             validate_direct_smn_named_writes(&channels, &[conflicting_slot], &[]).unwrap_err();

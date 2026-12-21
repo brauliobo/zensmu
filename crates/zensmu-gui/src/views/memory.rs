@@ -763,14 +763,17 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                                             } else {
                                                 &s.manufacturer
                                             });
-                                            ui.label(
-                                                RichText::new(if s.part_number.is_empty() {
-                                                    "—"
-                                                } else {
-                                                    &s.part_number
-                                                })
-                                                .monospace(),
-                                            );
+                                            let pmic = s
+                                                .pmic_vendor
+                                                .as_deref()
+                                                .map(|p| format!(" (PMIC {p})"))
+                                                .unwrap_or_default();
+                                            let pn_text = if s.part_number.is_empty() {
+                                                "—".to_string()
+                                            } else {
+                                                format!("{}{pmic}", s.part_number)
+                                            };
+                                            ui.label(RichText::new(pn_text).monospace());
                                         } else {
                                             ui.label(RichText::new("Empty").color(TEXT_MUTED));
                                             ui.label(RichText::new("—").color(TEXT_MUTED));

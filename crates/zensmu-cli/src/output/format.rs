@@ -1239,10 +1239,10 @@ pub fn format_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) -> Str
                     .or(slot.speed_mts)
                     .map(|m| format!("{m} MT/s"))
                     .unwrap_or_else(|| "n/a".into());
-                let rated = slot
-                    .speed_mts
-                    .map(|r| format!(" (JEDEC/stock {r} MT/s)"))
-                    .unwrap_or_default();
+                let rated = match (slot.speed_mts, slot.configured_speed_mts) {
+                    (Some(r), Some(c)) if r != c => format!(" (rated {r} MT/s)"),
+                    _ => String::new(),
+                };
                 let rank = slot
                     .rank
                     .map(|r| format!("{r}R"))
@@ -1261,9 +1261,14 @@ pub fn format_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) -> Str
                     .configured_voltage_mv
                     .map(|v| format!(" · {:.2}V", v as f32 / 1000.0))
                     .unwrap_or_default();
+                let pmic = slot
+                    .pmic_vendor
+                    .as_deref()
+                    .map(|p| format!(" · PMIC {p}"))
+                    .unwrap_or_default();
                 let _ = writeln!(
                     out,
-                    "  {slot_label:<22} : {} MiB ({} GiB) {} {} · {} {}{rated}{volt} · {mfg} {pn}",
+                    "  {slot_label:<22} : {} MiB ({} GiB) {} {} · {} {}{rated}{volt} · {mfg} {pn}{pmic}",
                     slot.size_mb,
                     slot.size_mb / 1024,
                     slot.memory_type,
@@ -1307,6 +1312,28 @@ pub fn format_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) -> Str
                 m.vendor.as_deref().unwrap_or("Unknown"),
                 m.part_number
             );
+            let mut meta = Vec::new();
+            if let Some(ref rev) = m.spd_revision {
+                meta.push(format!("SPD {rev}"));
+            }
+            if let Some(g) = m.die_density_gbit {
+                meta.push(format!("{g} Gbit"));
+            }
+            if let Some(ref dv) = m.dram_vendor {
+                meta.push(format!("DRAM {dv}"));
+            }
+            if let Some(ref pv) = m.pmic_vendor {
+                meta.push(format!("PMIC {pv}"));
+            }
+            if let Some(ref dt) = m.mfg_date {
+                meta.push(format!("Mfg {dt}"));
+            }
+            if let Some(ref xr) = m.xmp_revision {
+                meta.push(format!("XMP {xr}"));
+            }
+            if !meta.is_empty() {
+                let _ = writeln!(out, "    {}", meta.join(" · "));
+            }
             for p in &m.profiles {
                 let volts = match (p.vdd_v, p.vddq_v, p.vpp_v) {
                     (Some(v), Some(q), Some(pp)) => format!(" @ {v:.2}/{q:.2}/{pp:.2}V"),

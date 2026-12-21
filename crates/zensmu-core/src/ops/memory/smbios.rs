@@ -25,6 +25,10 @@ pub struct SmbiosMemorySlot {
     pub configured_voltage_mv: Option<u32>,
     pub min_voltage_mv: Option<u32>,
     pub max_voltage_mv: Option<u32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub serial_number: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pmic_vendor: Option<String>,
 }
 
 impl SmbiosMemorySlot {
@@ -168,8 +172,22 @@ fn decode_type17(handle: u16, f: &[u8], strings: &[String]) -> SmbiosMemorySlot 
         None
     };
 
-    let manufacturer = clean_dmi_field(&dmi_str(strings, f.get(0x17).copied().unwrap_or(0)));
+    let mut manufacturer = clean_dmi_field(&dmi_str(strings, f.get(0x17).copied().unwrap_or(0)));
+    let serial_number = clean_dmi_field(&dmi_str(strings, f.get(0x18).copied().unwrap_or(0)));
     let part_number = clean_dmi_field(&dmi_str(strings, f.get(0x1A).copied().unwrap_or(0)));
+
+    // SMBIOS 3.2+ Module Manufacturer ID (0x2C, 2 bytes JEP106: [bank_cont, id]) fallback.
+    if manufacturer.is_empty() && f.len() >= 0x2E {
+        if let Some(name) = super::spd::jedec_vendor_name(f[0x2C], f[0x2D]) {
+            manufacturer = name;
+        }
+    }
+    // SMBIOS 3.7+ PMIC0 Manufacturer ID (0x5C, 2 bytes JEP106: [bank_cont, id]).
+    let pmic_vendor = if f.len() >= 0x5E {
+        super::spd::jedec_vendor_name(f[0x5C], f[0x5D])
+    } else {
+        None
+    };
 
     let rank = f
         .get(0x1B)
@@ -208,6 +226,8 @@ fn decode_type17(handle: u16, f: &[u8], strings: &[String]) -> SmbiosMemorySlot 
         configured_voltage_mv,
         min_voltage_mv,
         max_voltage_mv,
+        serial_number,
+        pmic_vendor,
     }
 }
 
