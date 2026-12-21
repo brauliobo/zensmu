@@ -1,6 +1,6 @@
 pkgbase = zensmu-bin
 	pkgdesc = Rust CLI, live TUI, and unprivileged GUI for AMD Ryzen SMU control and telemetry (prebuilt binary)
-	pkgver = 0.13.14
+	pkgver = 0.13.15
 	pkgrel = 1
 	url = https://github.com/brauliobo/zensmu
 	install = zensmu.install
@@ -20,7 +20,7 @@ pkgbase = zensmu-bin
 	conflicts = zensmu-git
 	options = !strip
 	options = !debug
-	source = zensmu-bin-0.13.14-x86_64.tar.gz::https://github.com/brauliobo/zensmu/releases/download/v0.13.14/zensmu-v0.13.14-x86_64-unknown-linux-gnu.tar.gz
-	sha256sums = ebb30e465216892a60afdd4dd903e46acd5aed6eb54eaad1d23a0b74e9fc1127
+	source = zensmu-bin-0.13.15-x86_64.tar.gz::https://github.com/brauliobo/zensmu/releases/download/v0.13.15/zensmu-v0.13.15-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums = 45cb53dbf0d8702155fd38ed90a0c9ed7d468c068bc5789849b89ee7c786d835
 
 pkgname = zensmu-bin
