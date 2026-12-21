@@ -101,11 +101,24 @@ pub fn format_spd_profile_line(p: &SpdTimingProfile) -> String {
     )
 }
 
+/// Structured memory topology / scaling insight for calm, semantic CLI/TUI/GUI rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryTopologyNote {
+    /// Short field label (`"Kits"` or `"Scaling"`).
+    pub label: &'static str,
+    /// Primary summary text (rendered in standard foreground).
+    pub headline: String,
+    /// Secondary detail text (rendered in subtle accent/muted).
+    pub detail: String,
+    /// True when the note highlights a noteworthy hardware state (e.g. mixed kits/PMICs).
+    pub is_mixed: bool,
+}
+
 impl MemorySnapshot {
-    /// Human-readable topology & scaling insights shared across CLI, TUI, and GUI:
-    /// - Explains 2DPC (4-DIMM) DDR5 clock/cycle scaling (why CL30 @ 3600 MT/s == CL40 @ 4800 MT/s in ns).
+    /// Structured topology & scaling insights shared across CLI, TUI, and GUI:
     /// - Highlights mixed DIMM kits or mixed PMIC vendors across populated slots.
-    pub fn topology_notes(&self) -> Vec<String> {
+    /// - Explains 2DPC (4-DIMM) DDR5 clock/cycle scaling (why 40-40-40-77 @ 4800 -> 30-30-30-58 @ 3600).
+    pub fn topology_insights(&self) -> Vec<MemoryTopologyNote> {
         let mut out = Vec::new();
         let populated: Vec<&SmbiosMemorySlot> = self
             .smbios_slots
@@ -114,7 +127,6 @@ impl MemorySnapshot {
             .collect();
 
         if !populated.is_empty() {
-            // Detect mixed part numbers or mixed PMICs across populated slots.
             let mut kit_variants: Vec<String> = Vec::new();
             for s in &populated {
                 if s.part_number.is_empty() && s.pmic_vendor.is_none() {
@@ -130,43 +142,99 @@ impl MemorySnapshot {
                 }
             }
             if kit_variants.len() > 1 {
-                out.push(format!(
-                    "Mixed DIMM kits/PMICs: {}",
-                    kit_variants.join(" + ")
-                ));
+                out.push(MemoryTopologyNote {
+                    label: "Kits",
+                    headline: "Mixed DIMM kits/PMICs".into(),
+                    detail: kit_variants.join(" + "),
+                    is_mixed: true,
+                });
             }
 
-            // Detect 4-DIMM (2DPC) DDR5 running at reduced JEDEC fallback speed (e.g. 3600 MT/s).
             if let Some(ch0) = self.umc_channels.first() {
-                if ch0.dram_type == DramType::Ddr5
-                    && populated.len() >= 4
-                    && ch0.data_rate_mts > 0
-                    && ch0.data_rate_mts <= 4000
-                {
+                if populated.len() >= 2 {
                     let ranks = populated
                         .first()
                         .and_then(|s| s.rank)
                         .map(|r| format!("{r}R"))
                         .unwrap_or_else(|| "DIMM".into());
-                    let cl_ns = if ch0.mclk_mhz > 10.0 {
-                        let ns = ch0.tcl as f32 * (1000.0 / ch0.mclk_mhz);
-                        let cl_4800 = (ns * 2.4).round() as u32;
-                        format!(
-                            " (e.g. CL{} @ {} MT/s = {ns:.1} ns ≈ CL{cl_4800} @ 4800 MT/s)",
-                            ch0.tcl, ch0.data_rate_mts
-                        )
-                    } else {
-                        String::new()
-                    };
-                    out.push(format!(
-                        "{}×{ranks} DDR5 (2DPC) running at {} MT/s — cycle timings scale with MCLK to preserve physical ns latency{cl_ns}.",
-                        populated.len(),
-                        ch0.data_rate_mts
-                    ));
+                    let dpc = if populated.len() >= 4 { "2DPC" } else { "1DPC" };
+                    let mut detail =
+                        format!("{} MT/s · MCLK {:.0} MHz", ch0.data_rate_mts, ch0.mclk_mhz);
+                    if ch0.mclk_mhz > 10.0 {
+                        let cl_ns = ch0.tcl as f32 * (1000.0 / ch0.mclk_mhz);
+                        detail.push_str(&format!(
+                            " · Primary {}-{}-{}-{} (tCL {cl_ns:.1} ns)",
+                            ch0.tcl, ch0.trcd_rd, ch0.trp, ch0.tras
+                        ));
+                    }
+                    out.push(MemoryTopologyNote {
+                        label: "DIMMs",
+                        headline: format!(
+                            "{}×{ranks} {} ({dpc})",
+                            populated.len(),
+                            ch0.dram_type.as_str()
+                        ),
+                        detail,
+                        is_mixed: false,
+                    });
                 }
             }
         }
         out
+    }
+
+    /// Return `(column_label, profile)` for the Memory Timings reference column:
+    /// - Uses the exact factory SPD JEDEC profile when SPD EEPROMs are readable.
+    /// - Otherwise, for DDR5 running below 4800 MT/s (e.g. 2DPC 3600 MT/s), computes
+    ///   equivalent 4800 MT/s cycle counts at the same physical nanosecond latency (`"Ref @ 4800"`).
+    pub fn reference_profile(&self) -> Option<(String, SpdTimingProfile)> {
+        if let Some(p) = self.spd_modules.first().and_then(|m| m.profiles.first()) {
+            return Some(("Stock (JEDEC)".into(), p.clone()));
+        }
+        let ch0 = self.umc_channels.first()?;
+        if ch0.dram_type == DramType::Ddr5
+            && ch0.data_rate_mts > 0
+            && ch0.data_rate_mts < 4800
+            && ch0.mclk_mhz > 10.0
+        {
+            let inv = 4800.0 / ch0.data_rate_mts as f32;
+            let scale = |v: u32| (v as f32 * inv).round() as u32;
+            return Some((
+                "Ref @ 4800".into(),
+                SpdTimingProfile {
+                    name: "Ref @ 4800 MT/s".into(),
+                    data_rate_mts: 4800,
+                    mclk_mhz: 2400.0,
+                    vdd_v: None,
+                    vddq_v: None,
+                    vpp_v: None,
+                    tcl: scale(ch0.tcl),
+                    trcd: scale(ch0.trcd_rd),
+                    trp: scale(ch0.trp),
+                    tras: scale(ch0.tras),
+                    trc: (ch0.trc > 0).then(|| scale(ch0.trc)),
+                    twr: (ch0.twr > 0).then(|| scale(ch0.twr)),
+                    trfc1: (ch0.trfc1 > 0).then(|| scale(ch0.trfc1)),
+                    trfc2: ch0.trfc2.map(scale),
+                    trfc_sb_or_4: ch0.trfcsb_or_4.map(scale),
+                },
+            ));
+        }
+        None
+    }
+
+    /// Plain-text topology & scaling lines for CLI output.
+    pub fn topology_notes(&self) -> Vec<String> {
+        self.topology_insights()
+            .into_iter()
+            .map(|n| {
+                if n.detail.is_empty() {
+                    format!("{}: {}", n.label, n.headline)
+                } else {
+                    format!("{}: {} — {}", n.label, n.headline, n.detail)
+                }
+            })
+            .collect()
     }
 }
 

@@ -27,7 +27,7 @@ pub(super) fn draw_memory_tab(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let topo_notes = snap.topology_notes();
-    let summary_h = if topo_notes.is_empty() { 5 } else { 6 };
+    let summary_h = 5 + topo_notes.len() as u16;
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -155,12 +155,34 @@ fn draw_memory_summary_card(
     ]);
 
     let mut summary_lines = vec![line1, line2, line3];
-    let topo_notes = snap.topology_notes();
-    if !topo_notes.is_empty() {
-        summary_lines.push(Line::from(vec![
-            Span::styled(" Info    : ", Style::default().fg(palette::MUTED)),
-            Span::styled(topo_notes.join(" · "), Style::default().fg(palette::YELLOW)),
-        ]));
+    for insight in snap.topology_insights() {
+        let label = format!(" {:<8}: ", insight.label);
+        let mut spans = vec![Span::styled(label, Style::default().fg(palette::MUTED))];
+        if insight.is_mixed {
+            spans.push(Span::styled(
+                insight.headline,
+                Style::default().fg(palette::YELLOW),
+            ));
+        } else {
+            spans.push(Span::styled(
+                insight.headline,
+                Style::default()
+                    .fg(palette::FG)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        if !insight.detail.is_empty() {
+            spans.push(Span::styled(" · ", Style::default().fg(palette::DIM)));
+            spans.push(Span::styled(
+                insight.detail,
+                Style::default().fg(if insight.is_mixed {
+                    palette::FG
+                } else {
+                    palette::CYAN
+                }),
+            ));
+        }
+        summary_lines.push(Line::from(spans));
     }
 
     frame.render_widget(Paragraph::new(summary_lines).block(block), area);
@@ -184,7 +206,9 @@ fn draw_umc_timings_left(
         return;
     }
 
-    let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
+    let ref_profile = snap.reference_profile();
+    let ref_label = ref_profile.as_ref().map(|(l, _)| l.as_str());
+    let jedec_stock = ref_profile.as_ref().map(|(_, p)| p);
     let single_ch = app.mem_channel_idx.map(|i| &chs[i.min(chs.len() - 1)]);
     let ch_tag = match single_ch {
         Some(ch) if chs.len() > 1 => format!("Ch{} · c:ch", ch.channel),
@@ -204,7 +228,7 @@ fn draw_umc_timings_left(
     if let (Some(ch), false) = (single_ch, app.mem_view_extra) {
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        draw_single_channel_zentimings(frame, inner, ch, &snap.aod_summary, jedec_stock);
+        draw_single_channel_zentimings(frame, inner, ch, &snap.aod_summary, ref_label, jedec_stock);
         return;
     }
 
@@ -512,8 +536,8 @@ fn draw_umc_timings_left(
             c.channel
         ));
     }
-    if jedec_stock.is_some() {
-        hdr_cells.push("Stock (JEDEC)".into());
+    if let Some(lbl) = ref_label {
+        hdr_cells.push(lbl.into());
     }
     let header = Row::new(hdr_cells).style(
         Style::default()
@@ -973,42 +997,34 @@ fn draw_single_channel_zentimings(
     area: Rect,
     ch: &zensmu_core::ops::memory::UmcChannelTimings,
     aod: &zensmu_core::ops::memory::AodSummary,
+    ref_label: Option<&str>,
     jedec: Option<&zensmu_core::ops::memory::SpdTimingProfile>,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
 
-    let left_items: Vec<(&str, String)> = vec![
+    let ns_tag = |clk: u32| -> String {
+        if ch.mclk_mhz > 10.0 {
+            format!(" ({:.1}ns)", clk as f32 * (1000.0 / ch.mclk_mhz))
+        } else {
+            String::new()
+        }
+    };
+    let mut left_items: Vec<(&str, String)> = vec![
         (
             "tCL / tCWL",
-            match jedec {
-                Some(p) => format!(
-                    "{}/{} (J:{})",
-                    zensmu_core::ops::memory::format_cycles_ns(ch.tcl, ch.mclk_mhz),
-                    ch.tcwl,
-                    p.tcl
-                ),
-                None => format!(
-                    "{}/{}",
-                    zensmu_core::ops::memory::format_cycles_ns(ch.tcl, ch.mclk_mhz),
-                    ch.tcwl
-                ),
-            },
+            format!("{}/{}{}", ch.tcl, ch.tcwl, ns_tag(ch.tcl)),
         ),
-        ("tRCDRD / WR", format!("{}/{}", ch.trcd_rd, ch.trcd_wr)),
+        (
+            "tRCDRD / WR",
+            format!("{}/{}{}", ch.trcd_rd, ch.trcd_wr, ns_tag(ch.trcd_rd)),
+        ),
         (
             "tRP / tRAS",
-            format!(
-                "{}/{}",
-                zensmu_core::ops::memory::format_cycles_ns(ch.trp, ch.mclk_mhz),
-                zensmu_core::ops::memory::format_cycles_ns(ch.tras, ch.mclk_mhz)
-            ),
+            format!("{}/{}{}", ch.trp, ch.tras, ns_tag(ch.tras)),
         ),
-        (
-            "tRC",
-            zensmu_core::ops::memory::format_cycles_ns(ch.trc, ch.mclk_mhz),
-        ),
+        ("tRC", format!("{}{}", ch.trc, ns_tag(ch.trc))),
         ("tRRDS / tRRDL", format!("{}/{}", ch.trrds, ch.trrdl)),
         ("tFAW", ch.tfaw.to_string()),
         ("tWTRS / tWTRL", format!("{}/{}", ch.twtrs, ch.twtrl)),
@@ -1092,6 +1108,18 @@ fn draw_single_channel_zentimings(
             ),
         ));
     }
+    if let (Some(lbl), Some(p)) = (ref_label, jedec) {
+        left_items.push((lbl, format!("{}-{}-{}-{}", p.tcl, p.trcd, p.trp, p.tras)));
+        right_items.push((
+            "Ref tRC/WR/RFC",
+            format!(
+                "{}/{}/{}",
+                fmt_opt_u32_dash(p.trc),
+                fmt_opt_u32_dash(p.twr),
+                fmt_opt_u32_dash(p.trfc1)
+            ),
+        ));
+    }
 
     let row_count = left_items.len().max(right_items.len());
     let two_col = area.width >= 44;
@@ -1109,26 +1137,32 @@ fn draw_single_channel_zentimings(
                 .unwrap_or(("", ""));
             rows.push(Row::new(vec![
                 Cell::from(l_k).style(Style::default().fg(palette::MUTED)),
-                Cell::from(l_v).style(Style::default().fg(palette::FG)),
-                Cell::from(r_k).style(Style::default().fg(palette::MUTED)),
-                Cell::from(r_v).style(Style::default().fg(
-                    if r_k.starts_with("Proc")
-                        || r_k.starts_with("Rtt")
-                        || r_k.starts_with("CAD")
-                        || r_k.starts_with("DataDrv")
-                    {
-                        palette::TEAL
+                Cell::from(l_v).style(Style::default().fg(
+                    if l_k.starts_with("Ref") || l_k.starts_with("Stock") {
+                        palette::CYAN
                     } else {
                         palette::FG
                     },
                 )),
+                Cell::from(r_k).style(Style::default().fg(palette::MUTED)),
+                Cell::from(r_v).style(Style::default().fg(if r_k.starts_with("Ref") {
+                    palette::CYAN
+                } else if r_k.starts_with("Proc")
+                    || r_k.starts_with("Rtt")
+                    || r_k.starts_with("CAD")
+                    || r_k.starts_with("DataDrv")
+                {
+                    palette::TEAL
+                } else {
+                    palette::FG
+                })),
             ]));
         }
         let widths = [
             Constraint::Length(14),
-            Constraint::Min(9),
+            Constraint::Length(15),
             Constraint::Length(13),
-            Constraint::Min(8),
+            Constraint::Min(7),
         ];
         frame.render_widget(Table::new(rows, widths).column_spacing(1), area);
     } else {

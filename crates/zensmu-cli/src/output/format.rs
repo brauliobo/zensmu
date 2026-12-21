@@ -770,7 +770,9 @@ pub fn format_memory_snapshot(
 
         let channels: &[zensmu_core::ops::memory::UmcChannelTimings] = &snap.umc_channels;
         let _ = all_channels;
-        let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
+        let ref_profile = snap.reference_profile();
+        let ref_label = ref_profile.as_ref().map(|(l, _)| l.as_str());
+        let jedec_stock = ref_profile.as_ref().map(|(_, p)| p);
 
         let _ = writeln!(out);
         let _ = writeln!(
@@ -1099,8 +1101,8 @@ pub fn format_memory_snapshot(
                 format!("Ch {} (UMC{})", (b'A' + u.channel as u8) as char, u.channel)
             );
         }
-        if jedec_stock.is_some() {
-            let _ = write!(out, " {:>14}", "Stock (JEDEC)");
+        if let Some(lbl) = ref_label {
+            let _ = write!(out, " {lbl:>14}");
         }
         let _ = writeln!(out);
         let _ = write!(out, "  {:-<20}", "");

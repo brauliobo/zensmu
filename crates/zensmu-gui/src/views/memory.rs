@@ -202,7 +202,9 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
     if !snap.umc_channels.is_empty() {
         ui.add_space(12.0);
         let all_chs = &snap.umc_channels;
-        let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
+        let ref_profile = snap.reference_profile();
+        let ref_label = ref_profile.as_ref().map(|(l, _)| l.as_str());
+        let jedec_stock = ref_profile.as_ref().map(|(_, p)| p);
         let selected_idx = app.mem_channel_idx.map(|i| i.min(all_chs.len() - 1));
         let ch_list = match selected_idx {
             Some(i) => &all_chs[i..=i],
@@ -239,12 +241,28 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                 );
                 ui.add_space(6.0);
             }
-            for note in snap.topology_notes() {
-                ui.label(
-                    RichText::new(format!("Note: {note}"))
-                        .small()
-                        .color(ACCENT_AMBER),
-                );
+            for insight in snap.topology_insights() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}:", insight.label))
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
+                    if insight.is_mixed {
+                        tinted_pill(ui, &insight.headline, ACCENT_AMBER, PILL_ALPHA_AMBER);
+                    } else {
+                        ui.label(RichText::new(&insight.headline).small().strong());
+                    }
+                    if !insight.detail.is_empty() {
+                        ui.label(RichText::new(&insight.detail).small().monospace().color(
+                            if insight.is_mixed {
+                                TEXT_PRIMARY
+                            } else {
+                                ACCENT_CYAN
+                            },
+                        ));
+                    }
+                });
                 ui.add_space(4.0);
             }
 
@@ -559,8 +577,8 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                                     c.pstate
                                 ));
                             }
-                            if jedec_stock.is_some() {
-                                headers.push("Stock (JEDEC)".into());
+                            if let Some(lbl) = ref_label {
+                                headers.push(lbl.into());
                             }
                             let hdr_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
                             grid_header_row(ui, &hdr_refs);
