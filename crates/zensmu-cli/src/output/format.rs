@@ -764,6 +764,10 @@ pub fn format_memory_snapshot(
             );
         }
 
+        for note in snap.topology_notes() {
+            let _ = writeln!(out, "Note          : {note}");
+        }
+
         let channels: &[zensmu_core::ops::memory::UmcChannelTimings] = &snap.umc_channels;
         let _ = all_channels;
         let jedec_stock = snap.spd_modules.first().and_then(|m| m.profiles.first());
@@ -786,7 +790,10 @@ pub fn format_memory_snapshot(
             ),
             (
                 "tCL",
-                channels.iter().map(|u| u.tcl.to_string()).collect(),
+                channels
+                    .iter()
+                    .map(|u| zensmu_core::ops::memory::format_cycles_ns(u.tcl, u.mclk_mhz))
+                    .collect(),
                 jedec_stock.map(|p| p.tcl.to_string()),
             ),
             (
@@ -802,15 +809,21 @@ pub fn format_memory_snapshot(
                 channels
                     .iter()
                     .map(|u| match u.trp_pb {
-                        Some(pb) => format!("{} / {pb}", u.trp),
-                        None => u.trp.to_string(),
+                        Some(pb) => format!(
+                            "{} / {pb}",
+                            zensmu_core::ops::memory::format_cycles_ns(u.trp, u.mclk_mhz)
+                        ),
+                        None => zensmu_core::ops::memory::format_cycles_ns(u.trp, u.mclk_mhz),
                     })
                     .collect(),
                 jedec_stock.map(|p| p.trp.to_string()),
             ),
             (
                 "tRAS",
-                channels.iter().map(|u| u.tras.to_string()).collect(),
+                channels
+                    .iter()
+                    .map(|u| zensmu_core::ops::memory::format_cycles_ns(u.tras, u.mclk_mhz))
+                    .collect(),
                 jedec_stock.map(|p| p.tras.to_string()),
             ),
             (
@@ -818,8 +831,11 @@ pub fn format_memory_snapshot(
                 channels
                     .iter()
                     .map(|u| match u.trc_pb {
-                        Some(pb) => format!("{} / {pb}", u.trc),
-                        None => u.trc.to_string(),
+                        Some(pb) => format!(
+                            "{} / {pb}",
+                            zensmu_core::ops::memory::format_cycles_ns(u.trc, u.mclk_mhz)
+                        ),
+                        None => zensmu_core::ops::memory::format_cycles_ns(u.trc, u.mclk_mhz),
                     })
                     .collect(),
                 jedec_stock.and_then(|p| p.trc.map(|v| v.to_string())),
@@ -1312,39 +1328,14 @@ pub fn format_memory_spd(snap: &zensmu_core::ops::memory::MemorySnapshot) -> Str
                 m.vendor.as_deref().unwrap_or("Unknown"),
                 m.part_number
             );
-            let mut meta = Vec::new();
-            if let Some(ref rev) = m.spd_revision {
-                meta.push(format!("SPD {rev}"));
-            }
-            if let Some(g) = m.die_density_gbit {
-                meta.push(format!("{g} Gbit"));
-            }
-            if let Some(ref dv) = m.dram_vendor {
-                meta.push(format!("DRAM {dv}"));
-            }
-            if let Some(ref pv) = m.pmic_vendor {
-                meta.push(format!("PMIC {pv}"));
-            }
-            if let Some(ref dt) = m.mfg_date {
-                meta.push(format!("Mfg {dt}"));
-            }
-            if let Some(ref xr) = m.xmp_revision {
-                meta.push(format!("XMP {xr}"));
-            }
-            if !meta.is_empty() {
-                let _ = writeln!(out, "    {}", meta.join(" · "));
+            if let Some(meta) = zensmu_core::ops::memory::format_spd_meta_line(m) {
+                let _ = writeln!(out, "    {meta}");
             }
             for p in &m.profiles {
-                let volts = match (p.vdd_v, p.vddq_v, p.vpp_v) {
-                    (Some(v), Some(q), Some(pp)) => format!(" @ {v:.2}/{q:.2}/{pp:.2}V"),
-                    (Some(v), _, _) => format!(" @ {v:.2}V"),
-                    _ => String::new(),
-                };
-                let trfc = p.trfc1.map(|v| format!(" · tRFC1 {v}")).unwrap_or_default();
                 let _ = writeln!(
                     out,
-                    "    - {:<30} {}-{}-{}-{}{}{volts}",
-                    p.name, p.tcl, p.trcd, p.trp, p.tras, trfc
+                    "    - {}",
+                    zensmu_core::ops::memory::format_spd_profile_line(p)
                 );
             }
         }

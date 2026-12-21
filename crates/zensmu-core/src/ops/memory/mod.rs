@@ -53,6 +53,123 @@ pub struct MemorySnapshot {
     pub notes: Vec<String>,
 }
 
+/// Format a timing in clock cycles alongside its physical latency in nanoseconds
+/// (e.g. `"30 (16.7 ns)"` at `1800 MHz`).
+pub fn format_cycles_ns(cycles: u32, mclk_mhz: f32) -> String {
+    if mclk_mhz > 10.0 {
+        format!("{cycles} ({:.1} ns)", cycles as f32 * (1000.0 / mclk_mhz))
+    } else {
+        cycles.to_string()
+    }
+}
+
+/// Format optional hardware metadata from an SPD module (`SPD Rev`, die density, DRAM/PMIC vendor, date, XMP rev).
+pub fn format_spd_meta_line(m: &SpdModuleInfo) -> Option<String> {
+    let mut meta = Vec::new();
+    if let Some(ref rev) = m.spd_revision {
+        meta.push(format!("SPD {rev}"));
+    }
+    if let Some(g) = m.die_density_gbit {
+        meta.push(format!("{g} Gbit"));
+    }
+    if let Some(ref dv) = m.dram_vendor {
+        meta.push(format!("DRAM {dv}"));
+    }
+    if let Some(ref pv) = m.pmic_vendor {
+        meta.push(format!("PMIC {pv}"));
+    }
+    if let Some(ref dt) = m.mfg_date {
+        meta.push(format!("Mfg {dt}"));
+    }
+    if let Some(ref xr) = m.xmp_revision {
+        meta.push(format!("XMP {xr}"));
+    }
+    (!meta.is_empty()).then(|| meta.join(" · "))
+}
+
+/// Format a single SPD timing profile (`JEDEC` / `XMP` / `EXPO`) with timings, `tRFC1`, and voltages.
+pub fn format_spd_profile_line(p: &SpdTimingProfile) -> String {
+    let volts = match (p.vdd_v, p.vddq_v, p.vpp_v) {
+        (Some(v), Some(q), Some(pp)) => format!(" @ {v:.2}/{q:.2}/{pp:.2}V"),
+        (Some(v), _, _) => format!(" @ {v:.2}V"),
+        _ => String::new(),
+    };
+    let trfc = p.trfc1.map(|v| format!(" · tRFC1 {v}")).unwrap_or_default();
+    format!(
+        "{:<30} {}-{}-{}-{}{trfc}{volts}",
+        p.name, p.tcl, p.trcd, p.trp, p.tras
+    )
+}
+
+impl MemorySnapshot {
+    /// Human-readable topology & scaling insights shared across CLI, TUI, and GUI:
+    /// - Explains 2DPC (4-DIMM) DDR5 clock/cycle scaling (why CL30 @ 3600 MT/s == CL40 @ 4800 MT/s in ns).
+    /// - Highlights mixed DIMM kits or mixed PMIC vendors across populated slots.
+    pub fn topology_notes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let populated: Vec<&SmbiosMemorySlot> = self
+            .smbios_slots
+            .iter()
+            .filter(|s| s.is_populated())
+            .collect();
+
+        if !populated.is_empty() {
+            // Detect mixed part numbers or mixed PMICs across populated slots.
+            let mut kit_variants: Vec<String> = Vec::new();
+            for s in &populated {
+                if s.part_number.is_empty() && s.pmic_vendor.is_none() {
+                    continue;
+                }
+                let tag = match (&s.part_number[..], s.pmic_vendor.as_deref()) {
+                    ("", Some(pmic)) => format!("PMIC {pmic}"),
+                    (pn, Some(pmic)) => format!("{pn} (PMIC {pmic})"),
+                    (pn, None) => pn.to_string(),
+                };
+                if !kit_variants.contains(&tag) {
+                    kit_variants.push(tag);
+                }
+            }
+            if kit_variants.len() > 1 {
+                out.push(format!(
+                    "Mixed DIMM kits/PMICs: {}",
+                    kit_variants.join(" + ")
+                ));
+            }
+
+            // Detect 4-DIMM (2DPC) DDR5 running at reduced JEDEC fallback speed (e.g. 3600 MT/s).
+            if let Some(ch0) = self.umc_channels.first() {
+                if ch0.dram_type == DramType::Ddr5
+                    && populated.len() >= 4
+                    && ch0.data_rate_mts > 0
+                    && ch0.data_rate_mts <= 4000
+                {
+                    let ranks = populated
+                        .first()
+                        .and_then(|s| s.rank)
+                        .map(|r| format!("{r}R"))
+                        .unwrap_or_else(|| "DIMM".into());
+                    let cl_ns = if ch0.mclk_mhz > 10.0 {
+                        let ns = ch0.tcl as f32 * (1000.0 / ch0.mclk_mhz);
+                        let cl_4800 = (ns * 2.4).round() as u32;
+                        format!(
+                            " (e.g. CL{} @ {} MT/s = {ns:.1} ns ≈ CL{cl_4800} @ 4800 MT/s)",
+                            ch0.tcl, ch0.data_rate_mts
+                        )
+                    } else {
+                        String::new()
+                    };
+                    out.push(format!(
+                        "{}×{ranks} DDR5 (2DPC) running at {} MT/s — cycle timings scale with MCLK to preserve physical ns latency{cl_ns}.",
+                        populated.len(),
+                        ch0.data_rate_mts
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
 fn has_unbound_amd_fch_smbus() -> bool {
     let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
         return false;

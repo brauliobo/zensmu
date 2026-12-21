@@ -26,12 +26,14 @@ pub(super) fn draw_memory_tab(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
 
+    let topo_notes = snap.topology_notes();
+    let summary_h = if topo_notes.is_empty() { 5 } else { 6 };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(5),
+            Constraint::Length(summary_h),
             Constraint::Min(10),
-            Constraint::Length(7),
+            Constraint::Length(8),
         ])
         .split(area);
 
@@ -152,7 +154,16 @@ fn draw_memory_summary_card(
         Span::styled(ctrl_text, Style::default().fg(palette::FG)),
     ]);
 
-    frame.render_widget(Paragraph::new(vec![line1, line2, line3]).block(block), area);
+    let mut summary_lines = vec![line1, line2, line3];
+    let topo_notes = snap.topology_notes();
+    if !topo_notes.is_empty() {
+        summary_lines.push(Line::from(vec![
+            Span::styled(" Info    : ", Style::default().fg(palette::MUTED)),
+            Span::styled(topo_notes.join(" · "), Style::default().fg(palette::YELLOW)),
+        ]));
+    }
+
+    frame.render_widget(Paragraph::new(summary_lines).block(block), area);
 }
 
 fn draw_umc_timings_left(
@@ -223,7 +234,13 @@ fn draw_umc_timings_left(
             make_row(
                 "tCL / tCWL",
                 chs.iter()
-                    .map(|c| format!("{}/{}", c.tcl, c.tcwl))
+                    .map(|c| {
+                        format!(
+                            "{}/{}",
+                            zensmu_core::ops::memory::format_cycles_ns(c.tcl, c.mclk_mhz),
+                            c.tcwl
+                        )
+                    })
                     .collect(),
                 jedec_stock.map(|p| p.tcl.to_string()),
             ),
@@ -804,16 +821,24 @@ fn draw_dimm_spd_card(
                 .map(|g| format!("{g} GiB"))
                 .unwrap_or_else(|| "? GiB".into());
             let temp = m.temp_c.map(|t| format!(" {t:.1}°C")).unwrap_or_default();
+            let meta = zensmu_core::ops::memory::format_spd_meta_line(m)
+                .map(|s| format!(" · {s}"))
+                .unwrap_or_default();
             let prof = m
                 .profiles
                 .last()
-                .map(|p| format!(" · {} {}-{}-{}-{}", p.name, p.tcl, p.trcd, p.trp, p.tras))
+                .map(|p| {
+                    format!(
+                        " · {}",
+                        zensmu_core::ops::memory::format_spd_profile_line(p)
+                    )
+                })
                 .unwrap_or_default();
             lines.push(Line::from(vec![
                 Span::styled(format!(" {} ", m.slot), Style::default().fg(palette::CYAN)),
                 Span::styled(
                     format!(
-                        "{} {} {cap} {}{temp}{prof}",
+                        "{} {} {cap} {}{temp}{meta}{prof}",
                         m.vendor.as_deref().unwrap_or("Unknown"),
                         m.part_number,
                         m.dram_type,
@@ -848,11 +873,12 @@ fn draw_dimm_spd_card(
                 };
                 slot_w = slot_w.max(slot.chars().count());
                 if s.is_populated() {
-                    let speed = s
-                        .configured_speed_mts
-                        .or(s.speed_mts)
-                        .map(|m| format!("{m} MT/s"))
-                        .unwrap_or_else(|| "—".into());
+                    let speed = match (s.configured_speed_mts, s.speed_mts) {
+                        (Some(c), Some(r)) if r != c => format!("{c} MT/s (rated {r})"),
+                        (Some(c), _) => format!("{c} MT/s"),
+                        (None, Some(r)) => format!("{r} MT/s"),
+                        (None, None) => "—".into(),
+                    };
                     let rank = s.rank.map(|r| format!("{r}R")).unwrap_or_default();
                     let cap = format!("{} GiB {} {rank}", s.size_mb / 1024, s.memory_type);
                     cap_w = cap_w.max(cap.chars().count());
@@ -883,11 +909,34 @@ fn draw_dimm_spd_card(
         let widths = [
             Constraint::Length(slot_w.min(28) as u16),
             Constraint::Length(cap_w.min(20) as u16),
-            Constraint::Length(spd_w.min(14) as u16),
+            Constraint::Length(spd_w.min(22) as u16),
             Constraint::Min(16),
         ];
-        let table = Table::new(rows, widths).block(block).column_spacing(1);
-        frame.render_widget(table, area);
+        if let Some(note) = snap.notes.first() {
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            if inner.height >= 2 {
+                let parts = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Min(1), Constraint::Length(1)])
+                    .split(inner);
+                let table = Table::new(rows, widths).column_spacing(1);
+                frame.render_widget(table, parts[0]);
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        format!(" • {note}"),
+                        Style::default().fg(palette::DIM),
+                    ))),
+                    parts[1],
+                );
+            } else {
+                let table = Table::new(rows, widths).column_spacing(1);
+                frame.render_widget(table, inner);
+            }
+        } else {
+            let table = Table::new(rows, widths).block(block).column_spacing(1);
+            frame.render_widget(table, area);
+        }
         return;
     }
 
@@ -934,13 +983,32 @@ fn draw_single_channel_zentimings(
         (
             "tCL / tCWL",
             match jedec {
-                Some(p) => format!("{}/{} (J:{})", ch.tcl, ch.tcwl, p.tcl),
-                None => format!("{}/{}", ch.tcl, ch.tcwl),
+                Some(p) => format!(
+                    "{}/{} (J:{})",
+                    zensmu_core::ops::memory::format_cycles_ns(ch.tcl, ch.mclk_mhz),
+                    ch.tcwl,
+                    p.tcl
+                ),
+                None => format!(
+                    "{}/{}",
+                    zensmu_core::ops::memory::format_cycles_ns(ch.tcl, ch.mclk_mhz),
+                    ch.tcwl
+                ),
             },
         ),
         ("tRCDRD / WR", format!("{}/{}", ch.trcd_rd, ch.trcd_wr)),
-        ("tRP / tRAS", format!("{}/{}", ch.trp, ch.tras)),
-        ("tRC", ch.trc.to_string()),
+        (
+            "tRP / tRAS",
+            format!(
+                "{}/{}",
+                zensmu_core::ops::memory::format_cycles_ns(ch.trp, ch.mclk_mhz),
+                zensmu_core::ops::memory::format_cycles_ns(ch.tras, ch.mclk_mhz)
+            ),
+        ),
+        (
+            "tRC",
+            zensmu_core::ops::memory::format_cycles_ns(ch.trc, ch.mclk_mhz),
+        ),
         ("tRRDS / tRRDL", format!("{}/{}", ch.trrds, ch.trrdl)),
         ("tFAW", ch.tfaw.to_string()),
         ("tWTRS / tWTRL", format!("{}/{}", ch.twtrs, ch.twtrl)),

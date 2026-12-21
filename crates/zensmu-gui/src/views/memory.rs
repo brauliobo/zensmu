@@ -238,20 +238,17 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                     ),
                 );
                 ui.add_space(6.0);
-            } else if let Some(s) = snap.smbios_slots.iter().find(|s| s.is_populated()) {
-                if let Some(spd) = s.speed_mts {
-                    muted_pill(ui, &format!("Stock / Rated (DMI): {spd} MT/s"));
-                    ui.add_space(6.0);
-                }
+            }
+            for note in snap.topology_notes() {
+                ui.label(
+                    RichText::new(format!("Note: {note}"))
+                        .small()
+                        .color(ACCENT_AMBER),
+                );
+                ui.add_space(4.0);
             }
 
-            let fmt_with_ns = |clk: u32, mclk: f32| -> String {
-                if mclk > 0.0 {
-                    format!("{clk} ({:.2} ns)", clk as f32 * (1000.0 / mclk))
-                } else {
-                    clk.to_string()
-                }
-            };
+            let fmt_with_ns = zensmu_core::ops::memory::format_cycles_ns;
 
             let rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
                 (
@@ -726,9 +723,9 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                                         &[
                                             "Slot",
                                             "Capacity",
-                                            "Speed",
+                                            "Active Speed",
                                             "Manufacturer",
-                                            "Part Number",
+                                            "Part Number / PMIC",
                                         ],
                                     );
                                     for s in &snap.smbios_slots {
@@ -752,11 +749,14 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                                                 s.size_mb / 1024,
                                                 s.memory_type
                                             ));
-                                            let spd = s
-                                                .configured_speed_mts
-                                                .or(s.speed_mts)
-                                                .map(|m| format!("{m} MT/s"))
-                                                .unwrap_or_else(|| "—".into());
+                                            let spd = match (s.configured_speed_mts, s.speed_mts) {
+                                                (Some(c), Some(r)) if r != c => {
+                                                    format!("{c} MT/s (rated {r})")
+                                                }
+                                                (Some(c), _) => format!("{c} MT/s"),
+                                                (None, Some(r)) => format!("{r} MT/s"),
+                                                (None, None) => "—".into(),
+                                            };
                                             ui.label(RichText::new(spd).monospace());
                                             ui.label(if s.manufacturer.is_empty() {
                                                 "—"
@@ -800,11 +800,14 @@ fn render_memory_section(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) 
                             ))
                             .strong(),
                         );
+                        if let Some(meta) = zensmu_core::ops::memory::format_spd_meta_line(m) {
+                            ui.label(RichText::new(format!("  {meta}")).small().color(TEXT_MUTED));
+                        }
                         for p in &m.profiles {
                             ui.label(
                                 RichText::new(format!(
-                                    "  • {} : {}-{}-{}-{}",
-                                    p.name, p.tcl, p.trcd, p.trp, p.tras
+                                    "  • {}",
+                                    zensmu_core::ops::memory::format_spd_profile_line(p)
                                 ))
                                 .small()
                                 .monospace(),
