@@ -87,6 +87,8 @@ pub struct ZensmuApp {
     telemetry_stop: Arc<AtomicBool>,
     telemetry_pause_flag: Arc<AtomicBool>,
     telemetry_interval_flag: Arc<AtomicU64>,
+    telemetry_repaint_pending: Arc<AtomicBool>,
+    telemetry_viewport_hidden: Arc<AtomicBool>,
     start_time: Instant,
 
     // Privileged SMU state read via pkexec
@@ -179,6 +181,8 @@ impl ZensmuApp {
             telemetry_stop: Arc::new(AtomicBool::new(false)),
             telemetry_pause_flag: Arc::new(AtomicBool::new(false)),
             telemetry_interval_flag: Arc::new(AtomicU64::new(prefs.poll_interval_ms)),
+            telemetry_repaint_pending: Arc::new(AtomicBool::new(false)),
+            telemetry_viewport_hidden: Arc::new(AtomicBool::new(false)),
             start_time: Instant::now(),
             co_snapshot: None,
             shaper_state: None,
@@ -467,17 +471,25 @@ impl ZensmuApp {
     /// Render one full application frame into `ctx` (shared by `eframe::App::update` and
     /// headless `egui::Context` layout regression tests).
     pub(crate) fn render_ui(&mut self, ctx: &egui::Context) {
+        self.telemetry_repaint_pending
+            .store(false, Ordering::Release);
+        let viewport_hidden = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        self.telemetry_viewport_hidden
+            .store(viewport_hidden, Ordering::Relaxed);
+
         self.handle_keyboard_shortcuts(ctx);
         self.drain_telemetry();
         self.drain_bench();
         self.drain_memtest();
         self.drain_cli_results(ctx);
 
-        if self.recorder.is_recording() {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
-        if self.bench.running || self.memtest.running {
-            ctx.request_repaint_after(Duration::from_millis(250));
+        if !viewport_hidden {
+            if self.recorder.is_recording() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if self.bench.running || self.memtest.running {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
 
         ctx.data_mut(|d| {
@@ -594,6 +606,8 @@ impl ZensmuApp {
             telemetry_stop: Arc::new(AtomicBool::new(false)),
             telemetry_pause_flag: Arc::new(AtomicBool::new(false)),
             telemetry_interval_flag: Arc::new(AtomicU64::new(500)),
+            telemetry_repaint_pending: Arc::new(AtomicBool::new(false)),
+            telemetry_viewport_hidden: Arc::new(AtomicBool::new(false)),
             start_time: Instant::now(),
             co_snapshot: None,
             shaper_state: None,

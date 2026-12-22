@@ -184,7 +184,9 @@ impl ZensmuApp {
                 let ctx_prog = ctx_bg.clone();
                 let res = run_core_cycler(&transport, &hw, &cfg, &stop_bg, |progress| {
                     let _ = tx_prog.send(BenchUiMsg::Progress(progress.clone()));
-                    ctx_prog.request_repaint();
+                    if !all_connected_displays_dpms_off() {
+                        ctx_prog.request_repaint();
+                    }
                 })
                 .map_err(|e| e.to_string());
                 let _ = tx.send(BenchUiMsg::Finished(res));
@@ -339,7 +341,9 @@ impl ZensmuApp {
                 let ctx_prog = ctx_bg.clone();
                 let res = run_memory_stress(&transport, &hw, &cfg, &stop_bg, |progress| {
                     let _ = tx_prog.send(MemTestUiMsg::Progress(progress.clone()));
-                    ctx_prog.request_repaint();
+                    if !all_connected_displays_dpms_off() {
+                        ctx_prog.request_repaint();
+                    }
                 })
                 .map_err(|e| e.to_string());
                 let _ = tx.send(MemTestUiMsg::Finished(res));
@@ -494,7 +498,10 @@ impl ZensmuApp {
         let stop = Arc::new(AtomicBool::new(false));
         let pause = Arc::new(AtomicBool::new(self.telemetry_paused));
         let interval_ms = Arc::new(AtomicU64::new(self.poll_interval_ms));
-        let (tx, rx) = mpsc::channel();
+        let repaint_pending = Arc::clone(&self.telemetry_repaint_pending);
+        let viewport_hidden = Arc::clone(&self.telemetry_viewport_hidden);
+        repaint_pending.store(false, Ordering::Release);
+        let (tx, rx) = mpsc::sync_channel(4);
         let start_time = self.start_time;
 
         self.telemetry_stop = Arc::clone(&stop);
@@ -504,8 +511,26 @@ impl ZensmuApp {
 
         thread::spawn(move || {
             let transport = SysfsTransport::default();
+            let mut was_sleeping = false;
             while !stop.load(Ordering::Relaxed) {
-                if !pause.load(Ordering::Relaxed) {
+                // Avoid waking Wayland/EGL/Mesa while displays are DPMS-off or the window is
+                // minimized/occluded: continuous eglSwapBuffers during DPMS can trigger SIGABRT
+                // in Mesa/Wayland and wastes CPU/GPU power.
+                let display_sleeping =
+                    all_connected_displays_dpms_off() || viewport_hidden.load(Ordering::Relaxed);
+                if display_sleeping {
+                    was_sleeping = true;
+                    sleep_interruptible(&stop, 1_000, 100);
+                    continue;
+                }
+                if was_sleeping {
+                    was_sleeping = false;
+                    repaint_pending.store(false, Ordering::Release);
+                }
+
+                // Frame-paced repaint: never stack multiple in-flight request_repaint() calls
+                // if the compositor has not rendered the previous frame yet.
+                if !pause.load(Ordering::Relaxed) && !repaint_pending.load(Ordering::Acquire) {
                     let msg = match pm_table::read_telemetry(&transport, &hw) {
                         Ok(snapshot) => TelemetryMsg::Sample(Box::new(TelemetrySample {
                             elapsed_s: start_time.elapsed().as_secs_f64(),
@@ -517,19 +542,19 @@ impl ZensmuApp {
                             message: e.to_string(),
                         },
                     };
-                    if tx.send(msg).is_err() {
-                        break;
+                    match tx.try_send(msg) {
+                        Ok(()) => {
+                            if !repaint_pending.swap(true, Ordering::AcqRel) {
+                                ctx.request_repaint();
+                            }
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => break,
+                        Err(mpsc::TrySendError::Full(_)) => {}
                     }
-                    ctx.request_repaint();
                 }
 
                 let sleep_ms = interval_ms.load(Ordering::Relaxed).clamp(100, 10_000);
-                let mut slept = 0u64;
-                while slept < sleep_ms && !stop.load(Ordering::Relaxed) {
-                    let step = (sleep_ms - slept).min(50);
-                    thread::sleep(Duration::from_millis(step));
-                    slept += step;
-                }
+                sleep_interruptible(&stop, sleep_ms, 50);
             }
         });
     }
@@ -632,5 +657,93 @@ impl ZensmuApp {
                 }
             }
         }
+    }
+}
+
+fn sleep_interruptible(stop: &AtomicBool, total_ms: u64, step_ms: u64) {
+    let mut slept = 0u64;
+    let step_cap = step_ms.max(10);
+    while slept < total_ms && !stop.load(Ordering::Relaxed) {
+        let step = (total_ms - slept).min(step_cap);
+        thread::sleep(Duration::from_millis(step));
+        slept += step;
+    }
+}
+
+/// Returns `true` when at least one Linux DRM display connector is `connected` and exposes a
+/// `dpms` sysfs attribute, and **none** of those connected displays report `On` (i.e. all active
+/// outputs are in DPMS `Off` / `Standby` / `Suspend`).
+pub(super) fn all_connected_displays_dpms_off() -> bool {
+    all_connected_displays_dpms_off_under(std::path::Path::new("/sys/class/drm"))
+}
+
+pub(super) fn all_connected_displays_dpms_off_under(drm_root: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(drm_root) else {
+        return false;
+    };
+    let mut saw_connected_with_dpms = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("card") || !name_str.contains('-') {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(status) = std::fs::read_to_string(dir.join("status")) else {
+            continue;
+        };
+        if !status.trim().eq_ignore_ascii_case("connected") {
+            continue;
+        }
+        let Ok(dpms) = std::fs::read_to_string(dir.join("dpms")) else {
+            continue;
+        };
+        let dpms_val = dpms.trim();
+        if dpms_val.is_empty() {
+            continue;
+        }
+        saw_connected_with_dpms = true;
+        if dpms_val.eq_ignore_ascii_case("On") {
+            return false;
+        }
+    }
+    saw_connected_with_dpms
+}
+
+#[cfg(test)]
+mod dpms_tests {
+    use super::all_connected_displays_dpms_off_under;
+    use std::fs;
+
+    #[test]
+    fn dpms_detection_handles_off_on_mixed_and_missing() {
+        let root =
+            std::env::temp_dir().join(format!("zensmu-gui-dpms-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let c1 = root.join("card0-DP-1");
+        let c2 = root.join("card0-HDMI-A-1");
+        fs::create_dir_all(&c1).unwrap();
+        fs::create_dir_all(&c2).unwrap();
+
+        // No connected displays -> false (never falsely suppress repaints).
+        fs::write(c1.join("status"), "disconnected\n").unwrap();
+        fs::write(c1.join("dpms"), "Off\n").unwrap();
+        assert!(!all_connected_displays_dpms_off_under(&root));
+
+        // Connected + DPMS Off -> true.
+        fs::write(c1.join("status"), "connected\n").unwrap();
+        fs::write(c1.join("dpms"), "Off\n").unwrap();
+        assert!(all_connected_displays_dpms_off_under(&root));
+
+        // Second display connected + DPMS On -> false (at least one display is awake).
+        fs::write(c2.join("status"), "connected\n").unwrap();
+        fs::write(c2.join("dpms"), "On\n").unwrap();
+        assert!(!all_connected_displays_dpms_off_under(&root));
+
+        // Both connected displays Standby/Off -> true.
+        fs::write(c2.join("dpms"), "Standby\n").unwrap();
+        assert!(all_connected_displays_dpms_off_under(&root));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
