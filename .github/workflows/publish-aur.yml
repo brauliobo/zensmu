@@ -1,0 +1,80 @@
+name: Publish AUR Packages
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "aur-publish"
+  cancel-in-progress: false
+
+jobs:
+  publish-aur:
+    name: Publish zensmu-bin & zensmu-git to AUR
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Configure AUR SSH key
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUR_SSH_PRIVATE_KEY}" ]; then
+            echo "::error::AUR_SSH_PRIVATE_KEY secret is not configured"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY}" > ~/.ssh/id_aur
+          chmod 600 ~/.ssh/id_aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 644 ~/.ssh/known_hosts
+          cat <<'EOF' > ~/.ssh/config
+          Host aur.archlinux.org
+            User aur
+            IdentityFile ~/.ssh/id_aur
+            IdentitiesOnly yes
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Publish zensmu-bin and zensmu-git to AUR
+        run: |
+          set -euo pipefail
+          git config --global user.name "Braulio Oliveira"
+          git config --global user.email "braulio@eita.org.br"
+
+          publish_pkg() {
+            local pkg="$1"
+            local src_dir="$2"
+            local work_dir="/tmp/aur-${pkg}"
+            rm -rf "${work_dir}"
+            git clone "ssh://aur@aur.archlinux.org/${pkg}.git" "${work_dir}"
+            cp "${src_dir}/PKGBUILD" "${src_dir}/.SRCINFO" "${src_dir}/zensmu.install" "${work_dir}/"
+
+            local pkgver pkgrel
+            pkgver="$(awk -F= '/^pkgver=/{print $2; exit}' "${work_dir}/PKGBUILD")"
+            pkgrel="$(awk -F= '/^pkgrel=/{print $2; exit}' "${work_dir}/PKGBUILD")"
+
+            cd "${work_dir}"
+            git add PKGBUILD .SRCINFO zensmu.install
+            if git diff --cached --quiet; then
+              echo "${pkg} is already up to date at ${pkgver}-${pkgrel}"
+            else
+              git commit -m "chore(${pkg}): update to ${pkgver}-${pkgrel}"
+              git push origin HEAD:master
+              echo "Published ${pkg} ${pkgver}-${pkgrel} to AUR"
+            fi
+          }
+
+          publish_pkg "zensmu-bin" "${GITHUB_WORKSPACE}/packaging/arch/zensmu-bin"
+          publish_pkg "zensmu-git" "${GITHUB_WORKSPACE}/packaging/arch"
