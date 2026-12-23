@@ -549,10 +549,18 @@ where
     }))
 }
 
-/// Remove a newly added failed candidate only if it is unused by every kernel.
-pub(super) fn discard_unused_candidate<F>(
+/// Remove a newly added failed candidate only if it is unused by every installed kernel.
+pub(super) fn discard_unused_candidate<F>(candidate: &str, source_dir: &Path, run: F) -> Result<()>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
+    discard_unused_candidate_with_modules_root(candidate, source_dir, None, run)
+}
+
+fn discard_unused_candidate_with_modules_root<F>(
     candidate: &str,
     source_dir: &Path,
+    modules_root: Option<&Path>,
     mut run: F,
 ) -> Result<()>
 where
@@ -564,10 +572,13 @@ where
             "could not check candidate registration".into(),
         ));
     }
+    let check_root = modules_root.filter(|root| root.is_dir());
     if String::from_utf8_lossy(&status.stdout)
         .lines()
         .filter_map(installed_entry)
-        .any(|(version, _)| version == candidate)
+        .any(|(version, kernel)| {
+            version == candidate && check_root.is_none_or(|root| root.join(kernel).is_dir())
+        })
     {
         return Err(Error::InvalidInput(
             "candidate is still installed on a kernel".into(),
@@ -585,10 +596,28 @@ where
 }
 
 /// Remove older `zensmu`-managed DKMS registrations once `active_version` is
-/// live, keeping any version still `: installed` on another kernel.
+/// live, keeping any version still `: installed` on another present kernel.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn prune_unused_managed_versions<F>(
     usr_src: &Path,
     active_version: &str,
+    run: F,
+) -> Vec<String>
+where
+    F: FnMut(&str, &[&str]) -> Result<Output>,
+{
+    prune_unused_managed_versions_in(usr_src, active_version, None, run)
+}
+
+/// Remove older `zensmu`-managed DKMS registrations once `active_version` is live.
+///
+/// When `modules_root` (e.g. `/lib/modules`) is provided, `: installed` entries whose
+/// kernel directory no longer exists on disk are treated as stale and pruned so
+/// future pacman/apt DKMS hooks do not fail with `not newer than` errors.
+pub(super) fn prune_unused_managed_versions_in<F>(
+    usr_src: &Path,
+    active_version: &str,
+    modules_root: Option<&Path>,
     mut run: F,
 ) -> Vec<String>
 where
@@ -599,7 +628,9 @@ where
         if old_ver == active_version {
             continue;
         }
-        if discard_unused_candidate(&old_ver, &old_dir, &mut run).is_ok() {
+        if discard_unused_candidate_with_modules_root(&old_ver, &old_dir, modules_root, &mut run)
+            .is_ok()
+        {
             pruned.push(old_ver);
         }
     }
@@ -710,20 +741,38 @@ pub(super) fn sync_bundled_dkms(
         .join(ZENSMU_MANAGED_MARKER)
         .is_file();
     if managed_target && previous == Some(smu_ver.as_str()) {
+        let pruned = if dry_run {
+            Vec::new()
+        } else {
+            prune_unused_managed_versions_in(
+                usr_src,
+                &smu_ver,
+                Some(Path::new("/lib/modules")),
+                |command, args| run_cmd(command, args, &[]),
+            )
+        };
         best_effort_modprobe(sysfs_path, before, dry_run);
         let after = if dry_run {
             before.clone()
         } else {
             inspect_driver_status(sysfs_path)
         };
-        return Ok(no_op_sync_output(
+        let mut out = no_op_sync_output(
             &after,
             dry_run,
             format!(
                 "Bundled ryzen_smu/{smu_ver} is already installed for kernel {}.",
                 before.kernel_release
             ),
-        ));
+        );
+        if !pruned.is_empty() {
+            out.changed = true;
+            out.notes.push(format!(
+                "Pruned stale zensmu-managed ryzen_smu DKMS version(s): {}.",
+                pruned.join(", ")
+            ));
+        }
+        return Ok(out);
     }
 
     let opts = DriverInstallOptions {
@@ -975,10 +1024,12 @@ pub(super) fn install_via_dkms(
                 crate::safety::persist::DEFAULT_MODULES_LOAD_PATH,
             ))?;
         }
-        let pruned =
-            prune_unused_managed_versions(Path::new("/usr/src"), &smu_ver, |command, args| {
-                run_cmd(command, args, &[])
-            });
+        let pruned = prune_unused_managed_versions_in(
+            Path::new("/usr/src"),
+            &smu_ver,
+            Some(Path::new("/lib/modules")),
+            |command, args| run_cmd(command, args, &[]),
+        );
         if !pruned.is_empty() {
             notes.push(format!(
                 "Pruned unused previous zensmu-managed DKMS version(s): {}",

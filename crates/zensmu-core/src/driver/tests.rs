@@ -525,6 +525,48 @@ fn prune_unused_managed_versions_removes_stale_but_keeps_multi_kernel_and_extern
 }
 
 #[test]
+fn prune_unused_managed_versions_in_removes_entries_for_uninstalled_kernels() {
+    let fixture = tempfile::tempdir().unwrap();
+    let usr_src = fixture.path().join("usr_src");
+    let modules_root = fixture.path().join("lib_modules");
+    fs::create_dir_all(modules_root.join("7.4.0-2-cachyos")).unwrap();
+    fs::create_dir_all(modules_root.join("6.18.68-1-cachyos-lts")).unwrap();
+
+    let active = usr_src.join("ryzen_smu-0.4.2");
+    let removed_kernel_old = usr_src.join("ryzen_smu-0.3.0");
+    let active_lts_old = usr_src.join("ryzen_smu-0.3.2");
+    for dir in [&active, &removed_kernel_old, &active_lts_old] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(ZENSMU_MANAGED_MARKER), "managed\n").unwrap();
+    }
+
+    let pruned = dkms::prune_unused_managed_versions_in(
+        &usr_src,
+        "0.4.2",
+        Some(&modules_root),
+        |_, args| {
+            if args[0] == "status" {
+                let stdout = match args[4] {
+                    // 7.3.5-2-cachyos is no longer in modules_root -> must be pruned!
+                    "0.3.0" => "ryzen_smu/0.3.0, 7.3.5-2-cachyos, x86_64: installed\n",
+                    // 6.18.68-1-cachyos-lts still exists in modules_root -> must be kept!
+                    "0.3.2" => "ryzen_smu/0.3.2, 6.18.68-1-cachyos-lts, x86_64: installed\n",
+                    _ => "",
+                };
+                Ok(dkms_output(true, stdout))
+            } else {
+                Ok(dkms_output(true, ""))
+            }
+        },
+    );
+
+    assert_eq!(pruned, vec!["0.3.0".to_string()]);
+    assert!(!removed_kernel_old.exists());
+    assert!(active.is_dir());
+    assert!(active_lts_old.is_dir());
+}
+
+#[test]
 fn pinned_driver_lockfile_is_well_formed() {
     let pinned = pinned_driver_release();
     assert_eq!(pinned.repo, RYZEN_SMU_GITHUB_REPO);
