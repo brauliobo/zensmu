@@ -1,14 +1,14 @@
 class Zensmu < Formula
   desc "Rust CLI, live TUI, and unprivileged GUI for AMD Ryzen SMU control and telemetry"
   homepage "https://github.com/brauliobo/zensmu"
-  version "0.13.16"
+  version "0.13.17"
   license "MIT"
 
   depends_on :linux
   depends_on arch: :x86_64
 
   url "https://github.com/brauliobo/zensmu/releases/download/v#{version}/zensmu-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-  sha256 "005c99baf62cce3905c7fb3306051a18fe1e1ed03b28b85e086dc4f85000a132"
+  sha256 "6173b74b95ab85b1255089e5eaafb557249d20009b0771794e815c47e306b146"
 
   livecheck do
     url :stable
