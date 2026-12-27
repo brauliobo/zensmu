@@ -10,7 +10,7 @@ use crate::types::Codename;
 pub(super) struct EdcC0Scaling {
     /// Byte offset of `CORE_C0[0]` (`core_slots` contiguous floats in `0..=100`).
     pub(super) core_c0_offset: usize,
-    /// Number of core slots in this PM table layout (`8` for 1-CCD, `16` for 2-CCD).
+    /// Number of core slots in this PM table layout (`8` for 1-CCD, `16` for 2-CCD, `64` for 8-CCD Chagall).
     pub(super) core_slots: usize,
     /// Byte offset of `AVG_CORE_COUNT` (`sum(CORE_C0[i] / 100)`), used as fallback.
     pub(super) avg_core_count_offset: usize,
@@ -351,6 +351,45 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                     ..PmTableLayout::default()
                 })
             }
+            // Threadripper PRO 5000WX, 8 CCDs / 64 core slots (0x1BB0 B; requires `brauliobo/ryzen_smu >= 0.2.0`).
+            // Hardware-verified on a Threadripper PRO 5995WX (SMU 4.56.35.0, issue #51) from idle,
+            // all-core and memory-load dumps: the header is the Vermeer `0x0038_0805` one
+            // (`0x060..=0x070` sum to `SOCKET_POWER` at `0x074`; `PPT_VALUE` reaches `PPT_LIMIT` under load).
+            //
+            // This platform runs fabric P-states, so `0x0C0`/`0x0C8`/`0x0CC` are residency-weighted
+            // averages that sag at idle (FCLK 1066 MHz on DDR4-2933). The configured clocks are entry 0 of
+            // the per-P-state tables: residency % at `0x118..=0x124`, FCLK at `0x128`, UCLK at `0x138`,
+            // MEMCLK at `0x148` (`sum(residency[i] * FCLK[i]) == 0x0C0` on every dump). Vermeer has the
+            // same tables with 100% residency in entry 0, so there the two readings agree.
+            0x0038_0005 if codename == Codename::Chagall => Some(PmTableLayout {
+                min_size: 0x230,
+                ppt_limit_w: Some(0x000),
+                ppt_value_w: Some(0x004),
+                ppt_actual_w: Some(0x034),
+                socket_power_w: Some(0x074),
+                tdc_limit_a: Some(0x008),
+                tdc_value_a: Some(0x00C),
+                tctl_limit_c: Some(0x010),
+                tctl_value_c: Some(0x014),
+                thm_actual_c: Some(0x044),
+                edc_limit_a: Some(0x020),
+                edc_value_a: Some(0x024),
+                // `CORE_C0[64]` at `0x9B0` (`C0 + CC1 + CC6 == 100` per core, CC1 at `0xAB0`, CC6 at `0xBB0`);
+                // `AVG_CORE_COUNT` at `0x248` equals `sum(CORE_C0) / 100` on every dump.
+                edc_c0_scaling: Some(EdcC0Scaling {
+                    core_c0_offset: 0x9B0,
+                    core_slots: 64,
+                    avg_core_count_offset: 0x248,
+                }),
+                vddcr_soc_v: Some(0x0B4),
+                fclk_mhz: Some(0x128),
+                uclk_mhz: Some(0x138),
+                mclk_mhz: Some(0x148),
+                cldo_vddp_v: Some(0x224),
+                cldo_vddg_iod_v: Some(0x228),
+                cldo_vddg_ccd_v: Some(0x22C),
+                ..PmTableLayout::default()
+            }),
             _ => None,
         },
         Codename::Matisse | Codename::CastlePeak => {
