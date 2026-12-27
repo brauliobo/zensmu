@@ -1284,4 +1284,19 @@ fn chagall_0x00380005_decodes_limits_and_configured_fabric_clocks() {
     write_f32(&mut raw, 0x00C, 100.0);
     let half = decode(&raw);
     assert!((half.edc_value_a.unwrap() - 149.98).abs() < 0.01);
+
+    // Truncated buffers lacking AVG_CORE_COUNT / CORE_C0 must be rejected rather than
+    // silently returning raw unscaled EDC.
+    for truncated_len in [0x230usize, 0x1BAFusize] {
+        assert!(
+            decode_pm_table_with_limit(
+                Codename::Chagall,
+                0x0038_0005,
+                &raw[..truncated_len],
+                MAX_SAFE_PM_TABLE_SIZE_BIN,
+            )
+            .is_err(),
+            "truncated Chagall 0x0038_0005 table of {truncated_len:#x} bytes must be rejected"
+        );
+    }
 }

@@ -362,7 +362,7 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             // MEMCLK at `0x148` (`sum(residency[i] * FCLK[i]) == 0x0C0` on every dump). Vermeer has the
             // same tables with 100% residency in entry 0, so there the two readings agree.
             0x0038_0005 if codename == Codename::Chagall => Some(PmTableLayout {
-                min_size: 0x230,
+                min_size: 0x1BB0,
                 ppt_limit_w: Some(0x000),
                 ppt_value_w: Some(0x004),
                 ppt_actual_w: Some(0x034),
