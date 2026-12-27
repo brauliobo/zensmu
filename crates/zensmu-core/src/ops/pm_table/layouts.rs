@@ -92,6 +92,37 @@ fn apu_std_header(min_size: usize) -> PmTableLayout {
     }
 }
 
+/// Shared Vermeer / Chagall `0x0038_*` PM table header & voltage layout.
+fn vermeer_0x38_layout(
+    min_size: usize,
+    edc_c0_scaling: Option<EdcC0Scaling>,
+    clocks: (usize, usize, usize),
+) -> PmTableLayout {
+    PmTableLayout {
+        min_size,
+        ppt_limit_w: Some(0x000),
+        ppt_value_w: Some(0x004),
+        ppt_actual_w: Some(0x034),
+        socket_power_w: Some(0x074),
+        tdc_limit_a: Some(0x008),
+        tdc_value_a: Some(0x00C),
+        tctl_limit_c: Some(0x010),
+        tctl_value_c: Some(0x014),
+        thm_actual_c: Some(0x044),
+        edc_limit_a: Some(0x020),
+        edc_value_a: Some(0x024),
+        edc_c0_scaling,
+        vddcr_soc_v: Some(0x0B4),
+        fclk_mhz: Some(clocks.0),
+        uclk_mhz: Some(clocks.1),
+        mclk_mhz: Some(clocks.2),
+        cldo_vddp_v: Some(0x224),
+        cldo_vddg_iod_v: Some(0x228),
+        cldo_vddg_ccd_v: Some(0x22C),
+        ..PmTableLayout::default()
+    }
+}
+
 pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayout> {
     match codename {
         Codename::GraniteRidge => {
@@ -327,29 +358,11 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
                     }),
                     _ => None,
                 };
-                Some(PmTableLayout {
-                    min_size: 0x230,
-                    ppt_limit_w: Some(0x000),
-                    ppt_value_w: Some(0x004),
-                    ppt_actual_w: Some(0x034),
-                    socket_power_w: Some(0x074),
-                    tdc_limit_a: Some(0x008),
-                    tdc_value_a: Some(0x00C),
-                    tctl_limit_c: Some(0x010),
-                    tctl_value_c: Some(0x014),
-                    thm_actual_c: Some(0x044),
-                    edc_limit_a: Some(0x020),
-                    edc_value_a: Some(0x024),
+                Some(vermeer_0x38_layout(
+                    0x230,
                     edc_c0_scaling,
-                    vddcr_soc_v: Some(0x0B4),
-                    fclk_mhz: Some(0x0C0),
-                    uclk_mhz: Some(0x0C8),
-                    mclk_mhz: Some(0x0CC),
-                    cldo_vddp_v: Some(0x224),
-                    cldo_vddg_iod_v: Some(0x228),
-                    cldo_vddg_ccd_v: Some(0x22C),
-                    ..PmTableLayout::default()
-                })
+                    (0x0C0, 0x0C8, 0x0CC),
+                ))
             }
             // Threadripper PRO 5000WX, 8 CCDs / 64 core slots (0x1BB0 B; requires `brauliobo/ryzen_smu >= 0.2.0`).
             // Hardware-verified on a Threadripper PRO 5995WX (SMU 4.56.35.0, issue #51) from idle,
@@ -361,35 +374,17 @@ pub(super) fn layout_for(codename: Codename, version: u32) -> Option<PmTableLayo
             // the per-P-state tables: residency % at `0x118..=0x124`, FCLK at `0x128`, UCLK at `0x138`,
             // MEMCLK at `0x148` (`sum(residency[i] * FCLK[i]) == 0x0C0` on every dump). Vermeer has the
             // same tables with 100% residency in entry 0, so there the two readings agree.
-            0x0038_0005 if codename == Codename::Chagall => Some(PmTableLayout {
-                min_size: 0x1BB0,
-                ppt_limit_w: Some(0x000),
-                ppt_value_w: Some(0x004),
-                ppt_actual_w: Some(0x034),
-                socket_power_w: Some(0x074),
-                tdc_limit_a: Some(0x008),
-                tdc_value_a: Some(0x00C),
-                tctl_limit_c: Some(0x010),
-                tctl_value_c: Some(0x014),
-                thm_actual_c: Some(0x044),
-                edc_limit_a: Some(0x020),
-                edc_value_a: Some(0x024),
+            0x0038_0005 if codename == Codename::Chagall => Some(vermeer_0x38_layout(
+                0x1BB0,
                 // `CORE_C0[64]` at `0x9B0` (`C0 + CC1 + CC6 == 100` per core, CC1 at `0xAB0`, CC6 at `0xBB0`);
                 // `AVG_CORE_COUNT` at `0x248` equals `sum(CORE_C0) / 100` on every dump.
-                edc_c0_scaling: Some(EdcC0Scaling {
+                Some(EdcC0Scaling {
                     core_c0_offset: 0x9B0,
                     core_slots: 64,
                     avg_core_count_offset: 0x248,
                 }),
-                vddcr_soc_v: Some(0x0B4),
-                fclk_mhz: Some(0x128),
-                uclk_mhz: Some(0x138),
-                mclk_mhz: Some(0x148),
-                cldo_vddp_v: Some(0x224),
-                cldo_vddg_iod_v: Some(0x228),
-                cldo_vddg_ccd_v: Some(0x22C),
-                ..PmTableLayout::default()
-            }),
+                (0x128, 0x138, 0x148),
+            )),
             _ => None,
         },
         Codename::Matisse | Codename::CastlePeak => {

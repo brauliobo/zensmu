@@ -28,3 +28,9 @@ ratatui = "0.29"
 crossterm = "0.28"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui_plot = "0.31"
+
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = "deny"
