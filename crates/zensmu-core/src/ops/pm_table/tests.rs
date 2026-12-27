@@ -1205,3 +1205,83 @@ fn vermeer_0x00380905_falls_back_to_actual_power_thermal_and_hwmon_tctl() {
     assert_eq!(live.ppt_value_w, Some(31.136));
     assert_eq!(live.tctl_value_c, Some(42.5));
 }
+
+#[test]
+fn chagall_0x00380005_decodes_limits_and_configured_fabric_clocks() {
+    // Live Threadripper PRO 5995WX (8 CCDs / 64 cores, SMU 4.56.35.0, 0x0038_0005, 0x1BB0 bytes,
+    // ASUS Pro WS WRX80E-SAGE SE WIFI II, DDR4-2933, issue #51), idle capture.
+    // 0x1BB0 bytes is above the legacy 4096-byte cap, like Shimada Peak (`brauliobo/ryzen_smu >= 0.2.0`).
+    let decode = |raw: &[u8]| {
+        decode_pm_table_with_limit(
+            Codename::Chagall,
+            0x0038_0005,
+            raw,
+            MAX_SAFE_PM_TABLE_SIZE_BIN,
+        )
+        .unwrap()
+    };
+    let mut raw = vec![0u8; 0x1BB0];
+    write_f32(&mut raw, 0x000, 280.0); // PPT limit
+    write_f32(&mut raw, 0x004, 46.24);
+    write_f32(&mut raw, 0x008, 240.0); // TDC limit
+    write_f32(&mut raw, 0x00C, 2.60);
+    write_f32(&mut raw, 0x010, 95.0); // THM limit
+    write_f32(&mut raw, 0x014, 32.80);
+    write_f32(&mut raw, 0x020, 300.0); // EDC limit
+    write_f32(&mut raw, 0x024, 231.38); // raw, unscaled EDC at idle
+    write_f32(&mut raw, 0x0B4, 0.96);
+    // Residency-weighted averages: the fabric idles in a lower P-state on this platform.
+    write_f32(&mut raw, 0x0C0, 1066.03); // FCLK  = 39.86% * 1467 + 60.14% * 800
+    write_f32(&mut raw, 0x0C8, 945.73); // UCLK  = 39.86% * 1467 + 60.14% * 600
+    write_f32(&mut raw, 0x0CC, 1306.63); // MEMCLK = 39.86% * 1467 + 60.14% * 1200
+    write_f32(&mut raw, 0x118, 39.86); // fabric P-state residency [0]
+    write_f32(&mut raw, 0x120, 60.14); // fabric P-state residency [2]
+    for (i, mhz) in [1467.0, 1200.0, 800.0].into_iter().enumerate() {
+        write_f32(&mut raw, 0x128 + i * 4, mhz); // FCLK per fabric P-state
+    }
+    for (i, mhz) in [1467.0, 1200.0, 600.0].into_iter().enumerate() {
+        write_f32(&mut raw, 0x138 + i * 4, mhz); // UCLK per fabric P-state
+    }
+    for (i, mhz) in [1467.0, 1200.0, 1200.0].into_iter().enumerate() {
+        write_f32(&mut raw, 0x148 + i * 4, mhz); // MEMCLK per fabric P-state
+    }
+    write_f32(&mut raw, 0x224, 0.90);
+    write_f32(&mut raw, 0x228, 0.93);
+    write_f32(&mut raw, 0x22C, 0.93);
+    write_f32(&mut raw, 0x248, 0.11); // AVG_CORE_COUNT
+
+    let idle = decode(&raw);
+    assert_eq!(idle.ppt_limit_w, Some(280.0));
+    assert_eq!(idle.ppt_value_w, Some(46.24));
+    assert_eq!(idle.tdc_limit_a, Some(240.0));
+    assert_eq!(idle.tctl_limit_c, Some(95.0));
+    assert_eq!(idle.tctl_value_c, Some(32.80));
+    assert_eq!(idle.edc_limit_a, Some(300.0));
+    assert_eq!(idle.vddcr_soc_v, Some(0.96));
+    assert_eq!(idle.cldo_vddp_v, Some(0.90));
+    assert_eq!(idle.cldo_vddg_iod_v, Some(0.93));
+    assert_eq!(idle.cldo_vddg_ccd_v, Some(0.93));
+    // The configured (P-state 0) clocks, not the idle averages at 0x0C0/0x0C8/0x0CC.
+    assert_eq!(idle.fclk_mhz, Some(1467.0));
+    assert_eq!(idle.uclk_mhz, Some(1467.0));
+    assert_eq!(idle.mclk_mhz, Some(1467.0));
+    // 231.38 A * (0.11 / 64) = 0.40 A -> floored to TDC 2.60 A
+    assert!((idle.edc_value_a.unwrap() - 2.60).abs() < 0.01);
+
+    // Same machine under an all-core load: 64 cores at 100% C0 (CORE_C0 at 0x9B0), raw EDC 299.96 A.
+    write_f32(&mut raw, 0x00C, 224.98);
+    write_f32(&mut raw, 0x024, 299.96);
+    for core in 0..64 {
+        write_f32(&mut raw, 0x9B0 + core * 4, 100.0);
+    }
+    let loaded = decode(&raw);
+    assert!((loaded.edc_value_a.unwrap() - 299.96).abs() < 0.01);
+
+    // Half the cores busy scales to half the raw value.
+    for core in 32..64 {
+        write_f32(&mut raw, 0x9B0 + core * 4, 0.0);
+    }
+    write_f32(&mut raw, 0x00C, 100.0);
+    let half = decode(&raw);
+    assert!((half.edc_value_a.unwrap() - 149.98).abs() < 0.01);
+}
