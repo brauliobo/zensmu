@@ -49,7 +49,7 @@ overrides:
   archlinux:
     depends:
       - polkit
-      - gcc-libs
+      - libgcc
       - glibc
     recommends:
       - dkms

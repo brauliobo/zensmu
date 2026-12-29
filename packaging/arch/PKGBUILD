@@ -9,7 +9,7 @@ url="https://github.com/brauliobo/zensmu"
 license=('MIT')
 depends=(
     'polkit'
-    'gcc-libs'
+    'libgcc'
     'glibc'
 )
 optdepends=(
