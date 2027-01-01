@@ -562,6 +562,9 @@ impl SmuTransport for MockTransport {
         if reg == 0x50200 {
             return Ok(0x0005_07D0); // Plausible DDR5 2000 MHz (4000 MT/s) mock clock word
         }
+        if reg == 0x59810 || reg == 0x59804 {
+            return Ok(0); // Unimplemented in default mock (no synthetic PROCHOT/HTC)
+        }
         Ok(SmuStatus::Ok as u32)
     }
 

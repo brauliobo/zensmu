@@ -26,6 +26,7 @@ const TX_KIND_RSMU: u32 = 0;
 const TX_KIND_MP1: u32 = 1;
 const TX_KIND_SMN_READ: u32 = 3;
 const TX_KIND_SMN_WRITE: u32 = 4;
+const TX_KIND_MSR_READ: u32 = 5;
 
 const AOD_DATA_MAX: usize = 4096;
 const AOD_OUT_NONE: u32 = 0;
@@ -733,6 +734,69 @@ impl SmuTransport for SysfsTransport {
             crate::hw::hwmon::read_cpu_tctl_c()
         } else {
             None
+        }
+    }
+
+    fn read_board_sensors(&self) -> Option<crate::hw::hwmon::BoardSensors> {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            crate::hw::hwmon::read_board_sensors()
+        } else {
+            None
+        }
+    }
+
+    fn read_cpufreq_clocks(&self) -> Option<crate::hw::throttle::CpufreqClocks> {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            crate::hw::throttle::read_cpufreq_clocks()
+        } else {
+            None
+        }
+    }
+
+    fn read_pstate_msr(&self) -> Option<crate::hw::throttle::PstateMsrState> {
+        if self.sysfs_dir != Path::new(DEFAULT_SYSFS_PATH) {
+            return None;
+        }
+        // Prefer unprivileged read-only `/dev/ryzen_smu` `RYZEN_SMU_MSR_READ` ioctl,
+        // falling back to `/dev/cpu/0/msr` on older `ryzen_smu` releases.
+        let read_msr = |msr: u32| -> Option<u64> {
+            let mut tx = RyzenSmuTransaction {
+                kind: TX_KIND_MSR_READ,
+                selector: msr,
+                status: 0,
+                args: [0; 6],
+            };
+            self.try_ioctl(&mut tx).ok()??;
+            if SmuStatus::from_raw(tx.status).ok() == Some(SmuStatus::Ok) {
+                Some((u64::from(tx.args[1]) << 32) | u64::from(tx.args[0]))
+            } else {
+                None
+            }
+        };
+        if let Some(lim_raw) = read_msr(crate::hw::throttle::MSR_PSTATE_CUR_LIM as u32) {
+            let ctl_raw = read_msr(crate::hw::throttle::MSR_PSTATE_CTL as u32);
+            let stat_raw = read_msr(crate::hw::throttle::MSR_PSTATE_STAT as u32);
+            let hwcr_raw = read_msr(crate::hw::throttle::MSR_HWCR as u32);
+            return Some(crate::hw::throttle::PstateMsrState {
+                cur_limit: (lim_raw & 0x7) as u8,
+                max_val: ((lim_raw >> 4) & 0x7) as u8,
+                cur_ctl: ctl_raw.map(|v| (v & 0x7) as u8),
+                cur_pstate: stat_raw.map(|v| (v & 0x7) as u8),
+                cpb_disabled: hwcr_raw.map(|v| (v & (1u64 << 25)) != 0),
+            });
+        }
+        crate::hw::throttle::read_pstate_msr()
+    }
+
+    fn read_throttle_smn(&self) -> (Option<u32>, Option<u32>) {
+        if self.sysfs_dir == Path::new(DEFAULT_SYSFS_PATH) {
+            (
+                self.read_smn(crate::hw::throttle::SMN_THM_TCON_PROCHOT)
+                    .ok(),
+                self.read_smn(crate::hw::throttle::SMN_THM_TCON_HTC).ok(),
+            )
+        } else {
+            (None, None)
         }
     }
 }

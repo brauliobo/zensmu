@@ -169,8 +169,8 @@ pub fn render_prometheus_metrics_with_extended(
     // Extended domain power metrics (when available)
     let ext_package_power = extended.and_then(|e| e.package_power_w);
     let ext_core_power = extended.and_then(|e| e.core_power_w);
-    let ext_soc_power = extended.and_then(|e| e.soc_power_w);
-    let ext_vcore = extended.and_then(|e| e.vcore_v);
+    let ext_soc_power = extended.and_then(|e| e.soc_power_w).or(snap.soc_power_w);
+    let ext_vcore = extended.and_then(|e| e.vcore_v).or(snap.vcore_v);
     let ext_igpu_clock = extended.and_then(|e| e.igpu_clock_mhz);
     let ext_igpu_temp = extended.and_then(|e| e.igpu_temp_c);
     let ext_igpu_power = extended.and_then(|e| e.igpu_power_w);
@@ -382,6 +382,98 @@ pub fn render_prometheus_metrics_with_extended(
             "Current per-core C0 active residency percentage.",
             cores,
             |c| c.c0_percent,
+        );
+    }
+
+    // Hardware throttling, PROCHOT_L, P-state limit, and cpufreq aggregate clocks
+    if let Some(th) = snap.throttle.as_ref() {
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_hardware_clock_clamp",
+            "1 if hardware/external clock clamping (PROCHOT_L, PstateCurLim, Fmax clamp, or clock below OS min) is active, else 0.",
+            Some(if th.hardware_clock_clamp { 1.0 } else { 0.0 }),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_prochot_asserted",
+            "1 if external PROCHOT_L pin (SMN 0x59810 bit 31 active-low) is asserted, else 0.",
+            th.prochot_asserted.map(|b| if b { 1.0 } else { 0.0 }),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_htc_active",
+            "1 if AMD Hardware Thermal Control (SMN 0x59804 bit 4) is active, else 0.",
+            th.htc_active.map(|b| if b { 1.0 } else { 0.0 }),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_pstate_cur_limit",
+            "Current hardware-imposed P-state limit (MSR 0xC0010061 bits [2:0]; 0 = uncapped).",
+            th.pstate_cur_limit.map(f32::from),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_pstate_ctl",
+            "OS-requested hardware P-state (MSR 0xC0010062 bits [2:0]).",
+            th.pstate_ctl.map(f32::from),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_pstate_stat",
+            "Current active hardware P-state (MSR 0xC0010063 bits [2:0]).",
+            th.pstate_stat.map(f32::from),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_cpb_disabled",
+            "1 if Core Performance Boost is disabled in hardware (MSR_HWCR bit 25 CpbDis), else 0.",
+            th.cpb_disabled.map(|b| if b { 1.0 } else { 0.0 }),
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_core_clock_avg_mhz",
+            "Average current CPU core clock across online CPUs (cpufreq) in MHz.",
+            th.avg_core_clock_mhz,
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_fmax_effective_mhz",
+            "Effective SMU boost frequency limit from PM table in MHz.",
+            th.fmax_effective_mhz,
+        );
+    }
+
+    // Motherboard / VRM / rail / fan sensors (unprivileged hwmon)
+    if let Some(board) = snap.board_sensors.as_ref() {
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_board_vrm_temp_celsius",
+            "Motherboard VRM / MOS temperature from hwmon in degrees Celsius.",
+            board.vrm_temp_c,
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_board_temp_celsius",
+            "Motherboard / SYSTIN temperature from hwmon in degrees Celsius.",
+            board.board_temp_c,
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_board_socket_temp_celsius",
+            "CPU socket temperature from motherboard hwmon in degrees Celsius.",
+            board.socket_temp_c,
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_board_12v_volts",
+            "Motherboard +12V rail voltage from hwmon in volts.",
+            board.rail_12v_v,
+        );
+        push_scalar_gauge(
+            &mut out,
+            "zensmu_board_cpu_fan_rpm",
+            "CPU fan speed from motherboard hwmon in RPM.",
+            board.cpu_fan_rpm.map(|r| r as f32),
         );
     }
 

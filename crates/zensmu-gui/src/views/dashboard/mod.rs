@@ -88,10 +88,11 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
             );
             if ui
                 .small_button("Reset Max")
-                .on_hover_text("Reset session peak (max) values for PPT, TDC, EDC, and Tctl")
+                .on_hover_text("Reset session peak (max) values and throttle counters")
                 .clicked()
             {
                 app.monitor_peaks.reset();
+                app.throttle_tracker.reset();
             }
         });
         ui.add_space(4.0);
@@ -290,6 +291,11 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
                     crate::app::MonitorChartMetric::Tdc => s.snapshot.tdc_value_a,
                     crate::app::MonitorChartMetric::Edc => s.snapshot.edc_value_a,
                     crate::app::MonitorChartMetric::Tctl => s.snapshot.tctl_value_c,
+                    crate::app::MonitorChartMetric::Clock => s
+                        .snapshot
+                        .throttle
+                        .as_ref()
+                        .and_then(|t| t.avg_core_clock_mhz),
                 };
                 val.map(|v| [s.elapsed_s - latest_t, v as f64])
             })
@@ -327,6 +333,22 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
                 &[20.0, 100.0][..],
                 ccd_temp_pills.as_slice(),
             ),
+            crate::app::MonitorChartMetric::Clock => {
+                let th = snap.and_then(|s| s.throttle.as_ref());
+                let accent = if th.is_some_and(|t| t.hardware_clock_clamp) {
+                    ACCENT_CRIMSON
+                } else {
+                    ACCENT_CYAN
+                };
+                (
+                    th.and_then(|t| t.avg_core_clock_mhz),
+                    th.and_then(|t| t.fmax_effective_mhz).map(f64::from),
+                    accent,
+                    "Fmax Eff",
+                    &[0.0, 5000.0][..],
+                    &[][..],
+                )
+            }
         };
         RollingPlotSpec {
             plot_id,
@@ -449,6 +471,15 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
                         .min_col_width(col_w)
                         .spacing([14.0, 6.0])
                         .show(ui, |ui| {
+                            if snap.and_then(|s| s.vcore_v).is_some() {
+                                metric_row(
+                                    ui,
+                                    "VDDCR_VDD (Vcore)",
+                                    snap.and_then(|s| s.vcore_v),
+                                    "V",
+                                    3,
+                                );
+                            }
                             metric_row(ui, "VDDCR_SOC", snap.and_then(|s| s.vddcr_soc_v), "V", 3);
                             metric_row(ui, "VDDCR_MISC", snap.and_then(|s| s.vddcr_misc_v), "V", 3);
                             metric_row(ui, "CLDO_VDDP", snap.and_then(|s| s.cldo_vddp_v), "V", 3);
@@ -499,8 +530,181 @@ fn render_monitor_overview(app: &mut ZensmuApp, ui: &mut Ui) {
         render_voltages_card(ui, None);
     }
 
+    if snap.is_some_and(|s| s.throttle.is_some() || s.board_sensors.is_some()) {
+        ui.add_space(12.0);
+        render_throttle_and_board_card(app, ui);
+    }
+
     ui.add_space(12.0);
     render_dashboard_recorder_strip(app, ui);
+}
+
+fn render_throttle_and_board_card(app: &ZensmuApp, ui: &mut Ui) {
+    let Some(snap) = app.latest_telemetry.as_ref() else {
+        return;
+    };
+    let th = snap.throttle.as_ref();
+    let board = snap.board_sensors.as_ref();
+
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        split_or_wrap_row(
+            ui,
+            "throttle_board_card_header",
+            |ui| {
+                ui.label(RichText::new("Throttling, Clocks & Board Sensors").strong());
+            },
+            |ui| {
+                if let Some(t) = th {
+                    if t.hardware_clock_clamp {
+                        tinted_pill(
+                            ui,
+                            "HARDWARE CLOCK CLAMP",
+                            ACCENT_CRIMSON,
+                            BANNER_ALPHA_CRIMSON,
+                        );
+                    } else if t.reasons.is_empty() {
+                        tinted_pill(ui, "Unthrottled", ACCENT_EMERALD, PILL_ALPHA_CYAN);
+                    }
+                    for reason in &t.reasons {
+                        let color = if reason.is_hardware_clamp() {
+                            ACCENT_CRIMSON
+                        } else {
+                            ACCENT_AMBER
+                        };
+                        tinted_pill(ui, reason.label(), color, PILL_ALPHA_AMBER);
+                    }
+                }
+            },
+        );
+        ui.add_space(8.0);
+
+        let col_w = (ui.available_width() * 0.22).clamp(90.0, 210.0);
+        egui::ScrollArea::horizontal()
+            .id_salt("throttle_board_grid_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Grid::new("throttle_board_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .min_col_width(col_w)
+                    .spacing([14.0, 6.0])
+                    .show(ui, |ui| {
+                        if let Some(t) = th {
+                            if let Some(avg) = t.avg_core_clock_mhz {
+                                let detail = match (t.min_core_clock_mhz, t.max_core_clock_mhz, t.os_min_clock_mhz) {
+                                    (Some(mn), Some(mx), Some(os_min)) => format!(
+                                        "{avg:.0} MHz  (min {mn:.0} / max {mx:.0} · OS min {os_min:.0})"
+                                    ),
+                                    (Some(mn), Some(mx), None) => {
+                                        format!("{avg:.0} MHz  (min {mn:.0} / max {mx:.0})")
+                                    }
+                                    _ => format!("{avg:.0} MHz"),
+                                };
+                                ui.label(RichText::new("Core Clock (Avg)").color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(detail).monospace().strong().color(
+                                        if t.hardware_clock_clamp {
+                                            ACCENT_CRIMSON
+                                        } else {
+                                            TEXT_PRIMARY
+                                        },
+                                    ),
+                                );
+                                ui.end_row();
+                            }
+                            if let Some(fmax) = t.fmax_effective_mhz {
+                                metric_row(ui, "Effective Fmax (SMU)", Some(fmax), "MHz", 0);
+                            }
+                            if let Some(prochot) = t.prochot_asserted {
+                                ui.label(RichText::new("PROCHOT_L Pin").color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(if prochot {
+                                        "ASSERTED (external throttle)"
+                                    } else {
+                                        "clear"
+                                    })
+                                    .monospace()
+                                    .strong()
+                                    .color(if prochot {
+                                        ACCENT_CRIMSON
+                                    } else {
+                                        ACCENT_EMERALD
+                                    }),
+                                );
+                                ui.end_row();
+                            }
+                            if let Some(lim) = t.pstate_cur_limit {
+                                let s = match (t.pstate_max_val, t.pstate_ctl, t.pstate_stat) {
+                                    (Some(mx), Some(req), Some(cur)) => {
+                                        format!("P{lim}/{mx} (req P{req}, cur P{cur})")
+                                    }
+                                    (Some(mx), None, Some(cur)) => format!("P{lim}/{mx} (cur P{cur})"),
+                                    (Some(mx), _, None) => format!("P{lim}/{mx}"),
+                                    _ => format!("P{lim}"),
+                                };
+                                ui.label(RichText::new("PstateCurLim (MSR)").color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(s).monospace().strong().color(if lim > 0 {
+                                        ACCENT_CRIMSON
+                                    } else {
+                                        ACCENT_EMERALD
+                                    }),
+                                );
+                                ui.end_row();
+                            }
+                            if let Some(cpb_dis) = t.cpb_disabled {
+                                ui.label(RichText::new("HWCR Boost (CpbDis)").color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(if cpb_dis { "DISABLED" } else { "enabled" })
+                                        .monospace()
+                                        .strong()
+                                        .color(if cpb_dis {
+                                            ACCENT_AMBER
+                                        } else {
+                                            ACCENT_EMERALD
+                                        }),
+                                );
+                                ui.end_row();
+                            }
+                        }
+                        if let Some(b) = board {
+                            if b.vrm_temp_c.is_some() {
+                                metric_row(ui, "VRM Temperature", b.vrm_temp_c, "°C", 1);
+                            }
+                            if b.board_temp_c.is_some() {
+                                metric_row(ui, "Motherboard Temp", b.board_temp_c, "°C", 1);
+                            }
+                            if b.socket_temp_c.is_some() {
+                                metric_row(ui, "CPU Socket Temp", b.socket_temp_c, "°C", 1);
+                            }
+                            if b.rail_12v_v.is_some() {
+                                metric_row(ui, "+12V Rail", b.rail_12v_v, "V", 2);
+                            }
+                            if let Some(rpm) = b.cpu_fan_rpm {
+                                ui.label(RichText::new("CPU Fan").color(TEXT_MUTED));
+                                ui.label(RichText::new(format!("{rpm} RPM")).monospace());
+                                ui.end_row();
+                            }
+                            if let (Some(act), Some(tot)) =
+                                (b.chassis_fans_active, b.chassis_fans_total)
+                            {
+                                ui.label(RichText::new("Chassis Fans").color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(if act == 0 {
+                                        format!("0/{tot} spinning (no airflow)")
+                                    } else {
+                                        format!("{act}/{tot} spinning")
+                                    })
+                                    .monospace()
+                                    .color(if act == 0 { ACCENT_AMBER } else { TEXT_PRIMARY }),
+                                );
+                                ui.end_row();
+                            }
+                        }
+                    });
+            });
+    });
 }
 
 fn render_monitor_memory_card(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {

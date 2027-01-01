@@ -83,6 +83,10 @@ fn telemetry_9950x3d() -> TelemetrySnapshot {
         cldo_vddp_v: Some(0.900),
         cldo_vddg_iod_v: Some(0.950),
         cldo_vddg_ccd_v: Some(0.950),
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     }
 }
 
@@ -290,6 +294,10 @@ fn telemetry_phoenix_apu() -> TelemetrySnapshot {
         cldo_vddp_v: None,
         cldo_vddg_iod_v: None,
         cldo_vddg_ccd_v: None,
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     }
 }
 

@@ -501,7 +501,8 @@ impl App {
                 }
                 KeyCode::Char('x') => {
                     self.history.reset_peaks();
-                    self.set_flash("Session peak (max) values reset");
+                    self.throttle_tracker.reset();
+                    self.set_flash("Session peak (max) & throttle counters reset");
                 }
                 _ => self.handle_non_tune_key(key.code, transport, hw),
             },

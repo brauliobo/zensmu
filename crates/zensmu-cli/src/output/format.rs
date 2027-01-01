@@ -242,6 +242,14 @@ pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
 
     let _ = writeln!(out);
     let _ = writeln!(out, "Voltages:");
+    if let Some(vcore) = t.vcore_v {
+        let _ = writeln!(
+            out,
+            "  {:<13} : {}",
+            "VDDCR_VDD",
+            fmt_opt_f32(Some(vcore), 4, "V")
+        );
+    }
     for (label, val) in [
         ("VDDCR_SOC", t.vddcr_soc_v),
         ("VDDCR_MISC", t.vddcr_misc_v),
@@ -250,6 +258,135 @@ pub fn format_telemetry(t: &TelemetrySnapshot) -> String {
         ("CLDO_VDDG_CCD", t.cldo_vddg_ccd_v),
     ] {
         let _ = writeln!(out, "  {label:<13} : {}", fmt_opt_f32(val, 4, "V"));
+    }
+    if let Some(soc_w) = t.soc_power_w {
+        let _ = writeln!(out, "  {:<13} : {soc_w:.1} W", "SoC Power");
+    }
+
+    if let Some(th) = t.throttle.as_ref() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Throttling & Clocks:");
+        if let Some(avg) = th.avg_core_clock_mhz {
+            let range = match (th.min_core_clock_mhz, th.max_core_clock_mhz) {
+                (Some(mn), Some(mx)) => format!(" (min {mn:.0} / max {mx:.0} MHz)"),
+                _ => String::new(),
+            };
+            let os_min = th
+                .os_min_clock_mhz
+                .map(|m| format!(" [OS min {m:.0} MHz]"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "  Core Clock    : {avg:.0} MHz{range}{os_min}");
+        }
+        if let Some(fmax) = th.fmax_effective_mhz {
+            let _ = writeln!(out, "  Fmax Eff      : {fmax:.0} MHz");
+        }
+        if let Some(prochot) = th.prochot_asserted {
+            let _ = writeln!(
+                out,
+                "  PROCHOT_L     : {}",
+                if prochot {
+                    "ASSERTED (external hardware throttle)"
+                } else {
+                    "clear"
+                }
+            );
+        }
+        if let Some(htc) = th.htc_active {
+            let _ = writeln!(
+                out,
+                "  HTC Thermal   : {}",
+                if htc { "ACTIVE" } else { "clear" }
+            );
+        }
+        if let Some(lim) = th.pstate_cur_limit {
+            let max_s = th
+                .pstate_max_val
+                .map(|m| format!("/{m}"))
+                .unwrap_or_default();
+            let req_s = th
+                .pstate_ctl
+                .map(|r| format!(" req P{r}"))
+                .unwrap_or_default();
+            let cur_s = th
+                .pstate_stat
+                .map(|c| format!(" cur P{c}"))
+                .unwrap_or_default();
+            let detail = if req_s.is_empty() && cur_s.is_empty() {
+                String::new()
+            } else {
+                format!(" ({}{})", req_s.trim_start(), cur_s)
+            };
+            let tag = if lim > 0 { " [CAPPED]" } else { "" };
+            let _ = writeln!(out, "  PstateCurLim  : P{lim}{max_s}{detail}{tag}");
+        }
+        if let Some(cpb_dis) = th.cpb_disabled {
+            let _ = writeln!(
+                out,
+                "  HWCR Boost    : {}",
+                if cpb_dis {
+                    "DISABLED (CpbDis=1)"
+                } else {
+                    "enabled"
+                }
+            );
+        }
+        let status = if th.hardware_clock_clamp {
+            "HARDWARE CLOCK CLAMP"
+        } else if !th.reasons.is_empty() {
+            "Limit Active"
+        } else {
+            "OK (unthrottled)"
+        };
+        if th.reasons.is_empty() {
+            let _ = writeln!(out, "  Status        : {status}");
+        } else {
+            let reasons = th
+                .reasons
+                .iter()
+                .map(|r| r.label())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(out, "  Status        : {status} ({reasons})");
+        }
+        if let Some(hint) = th.clamp_hint() {
+            let _ = writeln!(out, "  Warning       : {hint}");
+        }
+    }
+
+    if let Some(board) = t.board_sensors.as_ref() {
+        let _ = writeln!(out);
+        let chip = board
+            .chip
+            .as_deref()
+            .map(|c| format!(" ({c})"))
+            .unwrap_or_default();
+        let _ = writeln!(out, "Motherboard / VRM Sensors{chip}:");
+        if let Some(v) = board.vrm_temp_c {
+            let _ = writeln!(out, "  VRM Temp      : {v:.1} °C");
+        }
+        if let Some(v) = board.board_temp_c {
+            let _ = writeln!(out, "  Motherboard   : {v:.1} °C");
+        }
+        if let Some(v) = board.socket_temp_c {
+            let _ = writeln!(out, "  CPU Socket    : {v:.1} °C");
+        }
+        if let Some(v) = board.chipset_temp_c {
+            let _ = writeln!(out, "  Chipset       : {v:.1} °C");
+        }
+        if let Some(v) = board.rail_12v_v {
+            let _ = writeln!(out, "  +12V Rail     : {v:.2} V");
+        }
+        if let Some(rpm) = board.cpu_fan_rpm {
+            let _ = writeln!(out, "  CPU Fan       : {rpm} RPM");
+        }
+        if let (Some(active), Some(total)) = (board.chassis_fans_active, board.chassis_fans_total) {
+            let warn = if active == 0 {
+                " (no chassis airflow detected)"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "  Chassis Fans  : {active}/{total} spinning{warn}");
+        }
     }
     out
 }

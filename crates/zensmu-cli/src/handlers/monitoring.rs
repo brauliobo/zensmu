@@ -66,10 +66,13 @@ pub(super) fn cmd_telemetry(
 
             install_sigint_handler()?;
             let mut consecutive_read_errors = 0u32;
+            let mut throttle_tracker = zensmu_core::hw::throttle::ThrottleTracker::default();
             while !INTERRUPTED.load(Ordering::SeqCst) {
                 match pm_table::read_telemetry(transport, &hw) {
                     Ok(snap) => {
                         consecutive_read_errors = 0;
+                        let now = Instant::now();
+                        throttle_tracker.record(snap.throttle.as_ref(), now);
                         if cli.json {
                             print_json_compact(&snap);
                             let _ = io::stdout().flush();
@@ -80,6 +83,9 @@ pub(super) fn cmd_telemetry(
                                 println!("---");
                             }
                             print_telemetry(&snap);
+                            if let Some(summary) = throttle_tracker.summary_line(now) {
+                                println!("  Session Clamp : {summary}");
+                            }
                             if is_tty {
                                 println!();
                                 println!("Refreshing every {interval_ms} ms (Ctrl-C to exit)...");

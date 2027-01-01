@@ -45,21 +45,33 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
     } else {
         5
     };
+    let has_clamp_alert = app.throttle_tracker.has_activity() && area.height >= 18;
+    let mut constraints = Vec::with_capacity(4);
+    if has_clamp_alert {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Length(gauge_height));
+    constraints.push(Constraint::Percentage(36));
+    constraints.push(Constraint::Min(7));
+
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(gauge_height),
-            Constraint::Percentage(36),
-            Constraint::Min(7),
-        ])
+        .constraints(constraints)
         .split(area);
 
-    draw_power_thermal_gauges(frame, rows[0], app);
+    let (gauges_area, charts_area, bottom_area) = if has_clamp_alert {
+        draw_throttle_alert_strip(frame, rows[0], app);
+        (rows[1], rows[2], rows[3])
+    } else {
+        (rows[0], rows[1], rows[2])
+    };
+
+    draw_power_thermal_gauges(frame, gauges_area, app);
 
     let spark_cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[1]);
+        .split(charts_area);
 
     let render_monitor_chart =
         |frame: &mut Frame, area: Rect, metric: MonitorChartMetric, key_hint: &str| {
@@ -84,14 +96,30 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
                     let l = snap.and_then(|s| s.tctl_limit_c);
                     (c, l, &app.history.tctl_c, thermal_color(c, l))
                 }
+                MonitorChartMetric::Clock => {
+                    let th = snap.and_then(|s| s.throttle.as_ref());
+                    let c = th.and_then(|t| t.avg_core_clock_mhz);
+                    let l = th.and_then(|t| t.fmax_effective_mhz);
+                    let color = if th.is_some_and(|t| t.hardware_clock_clamp) {
+                        palette::RED
+                    } else {
+                        palette::TEAL
+                    };
+                    (c, l, &app.history.avg_clock_mhz, color)
+                }
             };
             let title = format!("{} [{key_hint}]", metric.label());
+            let precision = if matches!(metric, MonitorChartMetric::Clock) {
+                0
+            } else {
+                1
+            };
             draw_metric_sparkline(
                 frame,
                 area,
                 &title,
                 metric.unit(),
-                1,
+                precision,
                 cur,
                 lim,
                 hist,
@@ -103,7 +131,7 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
     render_monitor_chart(frame, spark_cols[0], app.monitor_chart_left, "[");
     render_monitor_chart(frame, spark_cols[1], app.monitor_chart_right, "]");
 
-    if rows[2].width >= 106 {
+    if bottom_area.width >= 106 {
         let bottom_cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
@@ -111,16 +139,16 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
                 Constraint::Percentage(33),
                 Constraint::Percentage(33),
             ])
-            .split(rows[2]);
+            .split(bottom_area);
 
         draw_clocks_voltages_summary(frame, bottom_cols[0], app);
         draw_memory_summary_card(frame, bottom_cols[1], app);
         draw_co_pbo_summary(frame, bottom_cols[2], app, hw);
-    } else if rows[2].width >= 74 {
+    } else if bottom_area.width >= 74 {
         let bottom_cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
-            .split(rows[2]);
+            .split(bottom_area);
 
         if bottom_cols[0].height >= 9 && app.memory.is_some() {
             let left_rows = Layout::default()
@@ -137,11 +165,32 @@ pub(super) fn draw_overview_tab(frame: &mut Frame, area: Rect, app: &App, hw: &H
         let bottom_rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(rows[2]);
+            .split(bottom_area);
 
         draw_clocks_voltages_summary(frame, bottom_rows[0], app);
         draw_co_pbo_summary(frame, bottom_rows[1], app, hw);
     }
+}
+
+fn draw_throttle_alert_strip(frame: &mut Frame, area: Rect, app: &App) {
+    let now = std::time::Instant::now();
+    let Some(summary) = app.throttle_tracker.summary_line(now) else {
+        return;
+    };
+    let (badge, color) = if app.throttle_tracker.currently_clamped {
+        (" CLAMP ", palette::RED)
+    } else {
+        (" CLAMP ", palette::YELLOW)
+    };
+    let line = Line::from(vec![
+        badge_span(badge, color),
+        Span::raw(" "),
+        Span::styled(
+            summary,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 pub(super) fn draw_memory_summary_card(frame: &mut Frame, area: Rect, app: &App) {
@@ -644,6 +693,87 @@ pub(super) fn draw_clocks_voltages_summary(frame: &mut Frame, area: Rect, app: &
                 palette::CYAN
             })),
         ]));
+    }
+    if let Some(vcore) = snap.and_then(|s| s.vcore_v) {
+        rows.push(Row::new(vec![
+            Cell::from("Vcore").style(Style::default().fg(palette::MUTED)),
+            Cell::from(format!("{vcore:.3} V")).style(
+                Style::default()
+                    .fg(palette::CYAN)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Cell::from("SoC Pwr").style(Style::default().fg(palette::MUTED)),
+            Cell::from(format_opt_f32(snap.and_then(|s| s.soc_power_w), 1, "W"))
+                .style(Style::default().fg(palette::FG)),
+        ]));
+    }
+    if let Some(th) = snap.and_then(|s| s.throttle.as_ref()) {
+        if th.avg_core_clock_mhz.is_some() || th.fmax_effective_mhz.is_some() {
+            let clk_color = if th.hardware_clock_clamp {
+                palette::RED
+            } else {
+                palette::TEAL
+            };
+            rows.push(Row::new(vec![
+                Cell::from("Core").style(Style::default().fg(palette::MUTED)),
+                Cell::from(format_opt_f32(th.avg_core_clock_mhz, 0, "MHz"))
+                    .style(Style::default().fg(clk_color).add_modifier(Modifier::BOLD)),
+                Cell::from("Fmax Eff").style(Style::default().fg(palette::MUTED)),
+                Cell::from(format_opt_f32(th.fmax_effective_mhz, 0, "MHz"))
+                    .style(Style::default().fg(clk_color)),
+            ]));
+        }
+        if th.prochot_asserted.is_some() || th.pstate_cur_limit.is_some() {
+            let prochot_str = match th.prochot_asserted {
+                Some(true) => "ASSERTED",
+                Some(false) => "clear",
+                None => "—",
+            };
+            let prochot_col = if th.prochot_asserted == Some(true) {
+                palette::RED
+            } else {
+                palette::GREEN
+            };
+            let pstate_str = th
+                .pstate_cur_limit
+                .map(|l| format!("P{l}"))
+                .unwrap_or_else(|| "—".to_string());
+            let pstate_col = if th.pstate_cur_limit.is_some_and(|l| l > 0) {
+                palette::RED
+            } else {
+                palette::GREEN
+            };
+            rows.push(Row::new(vec![
+                Cell::from("PROCHOT").style(Style::default().fg(palette::MUTED)),
+                Cell::from(prochot_str).style(
+                    Style::default()
+                        .fg(prochot_col)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Cell::from("PstateLim").style(Style::default().fg(palette::MUTED)),
+                Cell::from(pstate_str)
+                    .style(Style::default().fg(pstate_col).add_modifier(Modifier::BOLD)),
+            ]));
+        }
+    }
+    if let Some(board) = snap.and_then(|s| s.board_sensors.as_ref()) {
+        if board.vrm_temp_c.is_some() || board.board_temp_c.is_some() || board.rail_12v_v.is_some()
+        {
+            let temp_label = if board.vrm_temp_c.is_some() {
+                "VRM"
+            } else {
+                "Board"
+            };
+            let temp_val = board.vrm_temp_c.or(board.board_temp_c);
+            rows.push(Row::new(vec![
+                Cell::from(temp_label).style(Style::default().fg(palette::MUTED)),
+                Cell::from(format_opt_f32(temp_val, 0, "°C"))
+                    .style(Style::default().fg(palette::YELLOW)),
+                Cell::from("+12V Rail").style(Style::default().fg(palette::MUTED)),
+                Cell::from(format_opt_f32(board.rail_12v_v, 2, "V"))
+                    .style(Style::default().fg(palette::FG)),
+            ]));
+        }
     }
 
     let compact_cv = inner.width < 40;

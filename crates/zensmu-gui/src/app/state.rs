@@ -62,10 +62,11 @@ pub enum MonitorChartMetric {
     Tdc,
     Edc,
     Tctl,
+    Clock,
 }
 
 impl MonitorChartMetric {
-    pub const ALL: [Self; 4] = [Self::Ppt, Self::Tdc, Self::Edc, Self::Tctl];
+    pub const ALL: [Self; 5] = [Self::Ppt, Self::Tdc, Self::Edc, Self::Tctl, Self::Clock];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -73,6 +74,7 @@ impl MonitorChartMetric {
             Self::Tdc => "TDC Current",
             Self::Edc => "EDC Current",
             Self::Tctl => "CPU Temperature (Tctl)",
+            Self::Clock => "Average Core Clock",
         }
     }
 
@@ -82,6 +84,7 @@ impl MonitorChartMetric {
             Self::Tdc => "TDC (A)",
             Self::Edc => "EDC (A)",
             Self::Tctl => "Tctl (°C)",
+            Self::Clock => "Clock (MHz)",
         }
     }
 
@@ -90,6 +93,7 @@ impl MonitorChartMetric {
             Self::Ppt => "W",
             Self::Tdc | Self::Edc => "A",
             Self::Tctl => "°C",
+            Self::Clock => "MHz",
         }
     }
 }

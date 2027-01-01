@@ -494,6 +494,10 @@ fn tune_exposes_apu_dptc_controls_on_apu() {
             cldo_vddp_v: None,
             cldo_vddg_iod_v: None,
             cldo_vddg_ccd_v: None,
+            vcore_v: None,
+            soc_power_w: None,
+            throttle: None,
+            board_sensors: None,
         });
 
         assert_eq!(

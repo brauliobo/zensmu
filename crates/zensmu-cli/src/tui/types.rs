@@ -72,6 +72,7 @@ pub(super) enum MonitorChartMetric {
     Tdc,
     Edc,
     Tctl,
+    Clock,
 }
 
 impl MonitorChartMetric {
@@ -80,7 +81,8 @@ impl MonitorChartMetric {
             Self::Ppt => Self::Tdc,
             Self::Tdc => Self::Edc,
             Self::Edc => Self::Tctl,
-            Self::Tctl => Self::Ppt,
+            Self::Tctl => Self::Clock,
+            Self::Clock => Self::Ppt,
         }
     }
 
@@ -90,6 +92,7 @@ impl MonitorChartMetric {
             Self::Tdc => "TDC Current",
             Self::Edc => "EDC Current",
             Self::Tctl => "Tctl Temp",
+            Self::Clock => "Core Clock",
         }
     }
 
@@ -98,6 +101,7 @@ impl MonitorChartMetric {
             Self::Ppt => "W",
             Self::Tdc | Self::Edc => "A",
             Self::Tctl => "°C",
+            Self::Clock => "MHz",
         }
     }
 }

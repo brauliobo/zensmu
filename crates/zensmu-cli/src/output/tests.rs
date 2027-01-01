@@ -48,7 +48,54 @@ fn desktop_snapshot() -> TelemetrySnapshot {
         cldo_vddp_v: Some(1.05),
         cldo_vddg_iod_v: Some(0.95),
         cldo_vddg_ccd_v: Some(0.95),
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     }
+}
+
+#[test]
+fn telemetry_format_surfaces_prochot_clamp_and_board_sensors() {
+    let mut snap = desktop_snapshot();
+    snap.throttle = Some(zensmu_core::hw::throttle::ThrottleSnapshot {
+        prochot_asserted: Some(true),
+        htc_active: Some(true),
+        pstate_cur_limit: Some(2),
+        pstate_max_val: Some(2),
+        pstate_ctl: Some(0),
+        pstate_stat: Some(2),
+        cpb_disabled: Some(false),
+        avg_core_clock_mhz: Some(525.0),
+        min_core_clock_mhz: Some(525.0),
+        max_core_clock_mhz: Some(601.0),
+        os_min_clock_mhz: Some(1740.0),
+        fmax_effective_mhz: Some(550.0),
+        hardware_clock_clamp: true,
+        reasons: vec![
+            zensmu_core::hw::throttle::ThrottleReason::ProchotExternal,
+            zensmu_core::hw::throttle::ThrottleReason::PstateHardwareCap,
+        ],
+    });
+    snap.board_sensors = Some(zensmu_core::hw::hwmon::BoardSensors {
+        chip: Some("asus_wmi_sensors".into()),
+        vrm_temp_c: None,
+        board_temp_c: Some(55.0),
+        socket_temp_c: Some(38.0),
+        chipset_temp_c: Some(47.0),
+        rail_12v_v: Some(10.08),
+        cpu_fan_rpm: Some(1261),
+        chassis_fans_active: Some(0),
+        chassis_fans_total: Some(3),
+    });
+    let out = format_telemetry(&snap);
+    assert!(out.contains("Throttling & Clocks:"));
+    assert!(out.contains("ASSERTED"));
+    assert!(out.contains("P2/2"));
+    assert!(out.contains("HARDWARE CLOCK CLAMP"));
+    assert!(out.contains("Motherboard / VRM Sensors (asus_wmi_sensors):"));
+    assert!(out.contains("10.08 V"));
+    assert!(out.contains("0/3 spinning"));
 }
 
 #[test]

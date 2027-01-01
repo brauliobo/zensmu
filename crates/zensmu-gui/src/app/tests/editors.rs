@@ -99,6 +99,10 @@ fn apu_editor_syncs_non_dirty_fields_and_builds_filtered_cli_action() {
         cldo_vddp_v: None,
         cldo_vddg_iod_v: None,
         cldo_vddg_ccd_v: None,
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     };
 
     editor.sync_from_telemetry(&snap);
@@ -214,6 +218,10 @@ fn pbo_editor_respects_dirty_flags_clamps_full_bounds_and_resyncs() {
         cldo_vddp_v: None,
         cldo_vddg_iod_v: None,
         cldo_vddg_ccd_v: None,
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     };
 
     pbo.sync_from_telemetry(&snap);
@@ -382,6 +390,10 @@ fn recorder_ui_state_records_and_flushes_csv_jsonl_and_pts_cleanly() {
         cldo_vddp_v: Some(0.95),
         cldo_vddg_iod_v: Some(0.95),
         cldo_vddg_ccd_v: Some(0.95),
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     };
     let mut sample_b = sample_a.clone();
     sample_b.ppt_value_w = Some(102.0);

@@ -2,11 +2,218 @@
 //! (`k10temp`, `zenpower*`, and `amdgpu`).
 
 use crate::debug::{scan_drm_gpu_metrics, GpuMetricsSnapshot};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const AMD_CPU_HWMON_CHIPS: &[&str] = &["k10temp", "zenpower", "zenpower3", "zenpower5"];
+
+/// Known motherboard / Super-I/O / EC `hwmon` chip prefixes exposing VRM, board, rail, and fan sensors.
+const BOARD_HWMON_PREFIXES: &[&str] = &[
+    "asus_wmi_sensors",
+    "asus-ec-sensors",
+    "asus_ec_sensors",
+    "nct67",
+    "nct66",
+    "it87",
+    "it86",
+    "gigabyte_wmi",
+    "msi_ec",
+    "w83627",
+    "f71882",
+    "lm78",
+];
+
+/// Best-effort motherboard / VRM / rail / fan telemetry read from unprivileged Linux `hwmon`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BoardSensors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip: Option<String>,
+    /// VRM / MOS temperature in °C (disconnected `<= 0.5°C` or `> 150°C` readings filtered out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm_temp_c: Option<f32>,
+    /// Motherboard / SYSTIN temperature in °C.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_temp_c: Option<f32>,
+    /// CPU socket temperature in °C.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket_temp_c: Option<f32>,
+    /// Chipset temperature in °C.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chipset_temp_c: Option<f32>,
+    /// `+12V` PSU/motherboard rail voltage in V.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail_12v_v: Option<f32>,
+    /// CPU fan speed in RPM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_fan_rpm: Option<u32>,
+    /// Number of chassis/system fan headers spinning (`> 0` RPM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chassis_fans_active: Option<u32>,
+    /// Total chassis/system fan headers reported by the board sensor chip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chassis_fans_total: Option<u32>,
+}
+
+impl BoardSensors {
+    pub fn has_any(&self) -> bool {
+        self.vrm_temp_c.is_some()
+            || self.board_temp_c.is_some()
+            || self.socket_temp_c.is_some()
+            || self.chipset_temp_c.is_some()
+            || self.rail_12v_v.is_some()
+            || self.cpu_fan_rpm.is_some()
+            || self.chassis_fans_total.is_some()
+    }
+}
+
+fn is_board_hwmon_chip(chip: &str) -> bool {
+    let lower = chip.to_ascii_lowercase();
+    BOARD_HWMON_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Read unprivileged motherboard / VRM / rail / fan sensors from `/sys/class/hwmon`.
+pub fn read_board_sensors() -> Option<BoardSensors> {
+    read_board_sensors_from_dir(Path::new("/sys/class/hwmon"))
+}
+
+/// Directory-parameterized reader for [`read_board_sensors`] (deterministic for tests).
+pub fn read_board_sensors_from_dir(hwmon_root: &Path) -> Option<BoardSensors> {
+    let mut out = BoardSensors::default();
+    let mut chassis_active = 0u32;
+    let mut chassis_total = 0u32;
+
+    for dir in sorted_hwmon_dirs(hwmon_root) {
+        let Some(chip) = read_trimmed(&dir.join("name")) else {
+            continue;
+        };
+        if !is_board_hwmon_chip(&chip) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut labels: Vec<(String, String)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let fname = e.file_name().to_string_lossy().into_owned();
+                let prefix = fname.strip_suffix("_label")?.to_string();
+                let label = read_trimmed(&e.path())?;
+                Some((prefix, label))
+            })
+            .collect();
+        labels.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut matched_any = false;
+        for (prefix, label) in labels {
+            let lower = label.to_ascii_lowercase();
+            let Some(raw_str) = read_trimmed(&dir.join(format!("{prefix}_input"))) else {
+                continue;
+            };
+            let Ok(raw) = raw_str.parse::<i64>() else {
+                continue;
+            };
+
+            if prefix.starts_with("temp") {
+                let c = raw as f32 / 1000.0;
+                // Filter out disconnected/bogus motherboard sensors (e.g. 0.0°C or 216.0°C).
+                if !c.is_finite() || !(1.0..=150.0).contains(&c) {
+                    continue;
+                }
+                if out.vrm_temp_c.is_none()
+                    && (lower.contains("vrm") || lower.contains("vr_mos") || lower.contains("mos"))
+                {
+                    out.vrm_temp_c = Some(c);
+                    matched_any = true;
+                } else if out.board_temp_c.is_none()
+                    && (lower.contains("motherboard")
+                        || lower == "systin"
+                        || lower.contains("mainboard")
+                        || lower == "system")
+                {
+                    out.board_temp_c = Some(c);
+                    matched_any = true;
+                } else if out.socket_temp_c.is_none() && lower.contains("socket") {
+                    out.socket_temp_c = Some(c);
+                    matched_any = true;
+                } else if out.chipset_temp_c.is_none() && lower.contains("chipset") {
+                    out.chipset_temp_c = Some(c);
+                    matched_any = true;
+                }
+            } else if prefix.starts_with("in") {
+                let v = raw as f32 / 1000.0;
+                if out.rail_12v_v.is_none()
+                    && (lower.contains("+12v") || lower == "12v")
+                    && v.is_finite()
+                    && (6.0..=16.0).contains(&v)
+                {
+                    out.rail_12v_v = Some(v);
+                    matched_any = true;
+                }
+            } else if prefix.starts_with("fan") && (0..=25_000).contains(&raw) {
+                let rpm = raw as u32;
+                if out.cpu_fan_rpm.is_none() && lower.starts_with("cpu") && !lower.contains("opt") {
+                    out.cpu_fan_rpm = Some(rpm);
+                    matched_any = true;
+                } else if lower.contains("chassis")
+                    || lower.contains("sys")
+                    || lower.contains("case")
+                {
+                    chassis_total = chassis_total.saturating_add(1);
+                    if rpm > 0 {
+                        chassis_active = chassis_active.saturating_add(1);
+                    }
+                    matched_any = true;
+                }
+            }
+        }
+        if matched_any && out.chip.is_none() {
+            out.chip = Some(chip.clone());
+        }
+
+        // Gigabyte AM4 `gigabyte_wmi` exposes unlabeled `temp1..temp6` channels
+        // (standard mapping: temp1 = Motherboard/System, temp2 = Chipset, temp5 = VRM MOS).
+        if chip.eq_ignore_ascii_case("gigabyte_wmi") {
+            let read_temp = |idx: u32| -> Option<f32> {
+                let raw: i64 = read_trimmed(&dir.join(format!("temp{idx}_input")))?
+                    .parse()
+                    .ok()?;
+                let c = raw as f32 / 1000.0;
+                (c.is_finite() && (1.0..=150.0).contains(&c)).then_some(c)
+            };
+            let mut gb_matched = false;
+            if out.board_temp_c.is_none() {
+                if let Some(c) = read_temp(1) {
+                    out.board_temp_c = Some(c);
+                    gb_matched = true;
+                }
+            }
+            if out.chipset_temp_c.is_none() {
+                if let Some(c) = read_temp(2) {
+                    out.chipset_temp_c = Some(c);
+                    gb_matched = true;
+                }
+            }
+            if out.vrm_temp_c.is_none() {
+                if let Some(c) = read_temp(5) {
+                    out.vrm_temp_c = Some(c);
+                    gb_matched = true;
+                }
+            }
+            if gb_matched && out.chip.is_none() {
+                out.chip = Some(chip);
+            }
+        }
+    }
+
+    if chassis_total > 0 {
+        out.chassis_fans_active = Some(chassis_active);
+        out.chassis_fans_total = Some(chassis_total);
+    }
+
+    out.has_any().then_some(out)
+}
 
 /// Unprivileged `amdgpu` `gpu_metrics` + `hwmon` readings used on semi-custom APUs
 /// (such as Cyan Skillfish / AMD BC-250) where SMU telemetry is exposed through
@@ -351,5 +558,59 @@ mod tests {
         assert_eq!(apu.amdgpu_vddgfx_v, Some(0.693));
         assert_eq!(apu.amdgpu_vddnb_v, Some(0.818));
         assert_eq!(apu.gpu_metrics.as_ref().unwrap().header.content_revision, 2);
+    }
+
+    #[test]
+    fn reads_board_sensors_and_filters_disconnected_vrm_readings() {
+        let tmp = tempdir().unwrap();
+        let asus = tmp.path().join("hwmon3");
+        fs::create_dir(&asus).unwrap();
+        fs::write(asus.join("name"), "asus_wmi_sensors\n").unwrap();
+        fs::write(asus.join("in2_label"), "+12V Voltage\n").unwrap();
+        fs::write(asus.join("in2_input"), "10080\n").unwrap();
+        fs::write(asus.join("temp2_label"), "CPU Socket Temperature\n").unwrap();
+        fs::write(asus.join("temp2_input"), "38000\n").unwrap();
+        fs::write(asus.join("temp3_label"), "Motherboard Temperature\n").unwrap();
+        fs::write(asus.join("temp3_input"), "55000\n").unwrap();
+        fs::write(asus.join("temp4_label"), "Chipset Temperature\n").unwrap();
+        fs::write(asus.join("temp4_input"), "47000\n").unwrap();
+        fs::write(asus.join("temp5_label"), "Tsensor 1 Temperature\n").unwrap();
+        fs::write(asus.join("temp5_input"), "216000\n").unwrap();
+        fs::write(asus.join("temp6_label"), "CPU VRM Temperature\n").unwrap();
+        fs::write(asus.join("temp6_input"), "0\n").unwrap();
+        fs::write(asus.join("fan1_label"), "CPU Fan\n").unwrap();
+        fs::write(asus.join("fan1_input"), "1261\n").unwrap();
+        fs::write(asus.join("fan2_label"), "Chassis Fan 1\n").unwrap();
+        fs::write(asus.join("fan2_input"), "0\n").unwrap();
+        fs::write(asus.join("fan3_label"), "Chassis Fan 2\n").unwrap();
+        fs::write(asus.join("fan3_input"), "0\n").unwrap();
+
+        let board = read_board_sensors_from_dir(tmp.path()).unwrap();
+        assert_eq!(board.chip.as_deref(), Some("asus_wmi_sensors"));
+        assert_eq!(board.vrm_temp_c, None); // 0°C filtered out
+        assert_eq!(board.board_temp_c, Some(55.0));
+        assert_eq!(board.socket_temp_c, Some(38.0));
+        assert_eq!(board.chipset_temp_c, Some(47.0));
+        assert_eq!(board.rail_12v_v, Some(10.08));
+        assert_eq!(board.cpu_fan_rpm, Some(1261));
+        assert_eq!(board.chassis_fans_active, Some(0));
+        assert_eq!(board.chassis_fans_total, Some(2));
+    }
+
+    #[test]
+    fn reads_unlabeled_gigabyte_wmi_vrm_and_board_temps() {
+        let tmp = tempdir().unwrap();
+        let gb = tmp.path().join("hwmon3");
+        fs::create_dir(&gb).unwrap();
+        fs::write(gb.join("name"), "gigabyte_wmi\n").unwrap();
+        fs::write(gb.join("temp1_input"), "45000\n").unwrap();
+        fs::write(gb.join("temp2_input"), "54000\n").unwrap();
+        fs::write(gb.join("temp5_input"), "112000\n").unwrap();
+
+        let board = read_board_sensors_from_dir(tmp.path()).unwrap();
+        assert_eq!(board.chip.as_deref(), Some("gigabyte_wmi"));
+        assert_eq!(board.board_temp_c, Some(45.0));
+        assert_eq!(board.chipset_temp_c, Some(54.0));
+        assert_eq!(board.vrm_temp_c, Some(112.0));
     }
 }

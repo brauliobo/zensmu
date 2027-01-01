@@ -59,6 +59,13 @@ pub(super) struct PmTableLayout {
     pub(super) cldo_vddp_v: Option<usize>,
     pub(super) cldo_vddg_iod_v: Option<usize>,
     pub(super) cldo_vddg_ccd_v: Option<usize>,
+    /// Effective SMU boost frequency limit in GHz (verified live on Vermeer `0x0038_*` @ `0x08C`,
+    /// where `PROCHOT_L` drops it immediately from e.g. `4.950` to `0.550`).
+    pub(super) fmax_effective_ghz: Option<usize>,
+    /// Core supply voltage `VDDCR_VDD` in V (verified live on Vermeer `0x0038_*` @ `0x05C`).
+    pub(super) vcore_v: Option<usize>,
+    /// SoC domain power in W (verified live on Vermeer `0x0038_*` @ `0x068`).
+    pub(super) soc_power_w: Option<usize>,
 }
 
 /// Standard mobile APU PM table header offsets (`0x000..=0x054`), shared by
@@ -119,6 +126,9 @@ fn vermeer_0x38_layout(
         cldo_vddp_v: Some(0x224),
         cldo_vddg_iod_v: Some(0x228),
         cldo_vddg_ccd_v: Some(0x22C),
+        fmax_effective_ghz: Some(0x08C),
+        vcore_v: Some(0x05C),
+        soc_power_w: Some(0x068),
         ..PmTableLayout::default()
     }
 }

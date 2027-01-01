@@ -145,6 +145,27 @@ pub trait SmuTransport: Send + Sync {
     fn read_amdgpu_apu_telemetry(&self) -> Option<crate::hw::hwmon::AmdgpuApuTelemetry> {
         None
     }
+
+    /// Read optional unprivileged motherboard / VRM / rail / fan sensors from Linux `hwmon`.
+    fn read_board_sensors(&self) -> Option<crate::hw::hwmon::BoardSensors> {
+        None
+    }
+
+    /// Read optional unprivileged Linux `cpufreq` core clock aggregate.
+    fn read_cpufreq_clocks(&self) -> Option<crate::hw::throttle::CpufreqClocks> {
+        None
+    }
+
+    /// Read optional privileged AMD P-state limit/status MSRs (`0xC0010061` / `0xC0010063`).
+    fn read_pstate_msr(&self) -> Option<crate::hw::throttle::PstateMsrState> {
+        None
+    }
+
+    /// Read optional privileged AMD SMN thermal/PROCHOT status registers
+    /// (`0x00059810` `PROCHOT_L`, `0x00059804` `HTC`).
+    fn read_throttle_smn(&self) -> (Option<u32>, Option<u32>) {
+        (None, None)
+    }
 }
 
 #[cfg(test)]

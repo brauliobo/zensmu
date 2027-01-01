@@ -4,7 +4,9 @@
 //! limit (4096 bytes) are explicitly refused rather than guessed.
 
 use crate::error::{Error, Result};
+use crate::hw::hwmon::BoardSensors;
 use crate::hw::identity::HardwareContext;
+use crate::hw::throttle::{build_throttle_snapshot, LimitReadings, ThrottleSnapshot};
 use crate::safety::map_io_err;
 use crate::transport::SmuTransport;
 use crate::types::{Codename, Mailbox};
@@ -116,6 +118,18 @@ pub struct TelemetrySnapshot {
     pub cldo_vddp_v: Option<f32>,
     pub cldo_vddg_iod_v: Option<f32>,
     pub cldo_vddg_ccd_v: Option<f32>,
+    /// Core supply voltage (`VDDCR_VDD` / Vcore) in V when verified for this PM table layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcore_v: Option<f32>,
+    /// SoC domain power in W when verified for this PM table layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soc_power_w: Option<f32>,
+    /// Optional hardware throttling, external `PROCHOT_L`, P-state cap, and core clock diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<ThrottleSnapshot>,
+    /// Optional motherboard / VRM / rail / fan sensors from unprivileged Linux `hwmon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_sensors: Option<BoardSensors>,
 }
 
 impl TelemetrySnapshot {
@@ -321,7 +335,10 @@ fn decode_pm_table_inner(
         raw_tctl_value
     };
 
-    Ok(TelemetrySnapshot {
+    let fmax_effective_mhz =
+        read_f32_sane(raw, layout.fmax_effective_ghz, 0.1, 10.0).map(|ghz| ghz * 1000.0);
+
+    let mut snap = TelemetrySnapshot {
         codename,
         table_version: version,
         table_size: raw.len(),
@@ -356,7 +373,33 @@ fn decode_pm_table_inner(
         cldo_vddp_v: read_f32_sane(raw, layout.cldo_vddp_v, 0.05, 3.0),
         cldo_vddg_iod_v: read_f32_sane(raw, layout.cldo_vddg_iod_v, 0.05, 3.0),
         cldo_vddg_ccd_v: read_f32_sane(raw, layout.cldo_vddg_ccd_v, 0.05, 3.0),
-    })
+        vcore_v: read_f32_sane(raw, layout.vcore_v, 0.05, 2.5),
+        soc_power_w: read_f32_sane(raw, layout.soc_power_w, 0.0, 500.0),
+        throttle: None,
+        board_sensors: None,
+    };
+    if let Some(fmax) = fmax_effective_mhz {
+        snap.throttle = build_throttle_snapshot(
+            None,
+            None,
+            None,
+            None,
+            LimitReadings {
+                ppt_value_w: snap.ppt_value_w,
+                ppt_limit_w: snap.ppt_limit_w,
+                tdc_value_a: snap.tdc_value_a,
+                tdc_limit_a: snap.tdc_limit_a,
+                edc_value_a: snap.edc_value_a,
+                edc_limit_a: snap.edc_limit_a,
+                tctl_value_c: snap.tctl_value_c,
+                tctl_limit_c: snap.tctl_limit_c,
+                stapm_value_w: snap.stapm_value_w,
+                stapm_limit_w: snap.stapm_limit_w,
+                fmax_effective_mhz: Some(fmax),
+            },
+        );
+    }
+    Ok(snap)
 }
 
 /// Read and decode the unprivileged PM table from `transport`.
@@ -460,12 +503,44 @@ pub(crate) fn read_telemetry_with_cores(
     } else {
         BTreeMap::new()
     };
+    enrich_throttle_and_board(transport, &mut snapshot);
     let cores = if include_per_core {
         decode_core_samples(hw, version, &raw)
     } else {
         Vec::new()
     };
     Ok((snapshot, cores))
+}
+
+fn enrich_throttle_and_board(transport: &dyn SmuTransport, snapshot: &mut TelemetrySnapshot) {
+    let fmax_effective_mhz = snapshot
+        .throttle
+        .as_ref()
+        .and_then(|t| t.fmax_effective_mhz);
+    let (prochot_raw, htc_raw) = transport.read_throttle_smn();
+    let pstate = transport.read_pstate_msr();
+    let clocks = transport.read_cpufreq_clocks();
+
+    snapshot.throttle = build_throttle_snapshot(
+        prochot_raw,
+        htc_raw,
+        pstate,
+        clocks,
+        LimitReadings {
+            ppt_value_w: snapshot.ppt_value_w,
+            ppt_limit_w: snapshot.ppt_limit_w,
+            tdc_value_a: snapshot.tdc_value_a,
+            tdc_limit_a: snapshot.tdc_limit_a,
+            edc_value_a: snapshot.edc_value_a,
+            edc_limit_a: snapshot.edc_limit_a,
+            tctl_value_c: snapshot.tctl_value_c,
+            tctl_limit_c: snapshot.tctl_limit_c,
+            stapm_value_w: snapshot.stapm_value_w,
+            stapm_limit_w: snapshot.stapm_limit_w,
+            fmax_effective_mhz,
+        },
+    );
+    snapshot.board_sensors = transport.read_board_sensors();
 }
 
 /// Best-effort read-only RSMU Queue 3 query (`0x40` `get_cpu_temp_max`) on Cyan Skillfish
@@ -587,6 +662,10 @@ pub fn decode_cyan_skillfish_telemetry(
         cldo_vddp_v: None,
         cldo_vddg_iod_v: None,
         cldo_vddg_ccd_v: None,
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     };
 
     let cores = if include_per_core {

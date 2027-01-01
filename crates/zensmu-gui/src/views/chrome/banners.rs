@@ -241,4 +241,56 @@ pub fn render_banners(app: &mut ZensmuApp, ui: &mut Ui, ctx: &egui::Context) {
             });
         ui.add_space(10.0);
     }
+
+    if app.throttle_tracker.has_activity() {
+        let now = std::time::Instant::now();
+        let is_active = app.throttle_tracker.currently_clamped;
+        let (accent, alpha, title) = if is_active {
+            (
+                ACCENT_CRIMSON,
+                BANNER_ALPHA_CRIMSON,
+                "Hardware Clock Clamp / PROCHOT_L Active",
+            )
+        } else {
+            (
+                ACCENT_AMBER,
+                BANNER_ALPHA_AMBER,
+                "Hardware Clock Clamp / PROCHOT_L Detected in Session",
+            )
+        };
+        let summary = app.throttle_tracker.summary_line(now).unwrap_or_default();
+        let hint = app
+            .latest_telemetry
+            .as_ref()
+            .and_then(|s| s.throttle.as_ref())
+            .and_then(|t| t.clamp_hint())
+            .unwrap_or(
+                "External PROCHOT_L or hardware P-state cap forced clocks down — check VRM thermals/airflow, +12V rail, or lower PPT/TDC/EDC.",
+            );
+        egui::Frame::NONE
+            .fill(tinted_bg(accent, alpha))
+            .stroke(Stroke::new(1.0_f32, accent))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                split_or_wrap_row(
+                    ui,
+                    "hw_clamp_banner_header",
+                    |ui| {
+                        ui.label(RichText::new(title).strong().color(accent));
+                    },
+                    |ui| {
+                        if ui.button("Reset Counters").clicked() {
+                            app.throttle_tracker.reset();
+                        }
+                    },
+                );
+                if !summary.is_empty() {
+                    ui.label(RichText::new(summary).small().strong().color(TEXT_PRIMARY));
+                }
+                ui.label(RichText::new(hint).small().color(TEXT_MUTED));
+            });
+        ui.add_space(10.0);
+    }
 }

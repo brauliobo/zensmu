@@ -102,6 +102,7 @@ pub(super) struct TelemetryHistory {
     pub(super) uclk_mhz: HistoryBuffer,
     pub(super) mclk_mhz: HistoryBuffer,
     pub(super) vddcr_soc_v: HistoryBuffer,
+    pub(super) avg_clock_mhz: HistoryBuffer,
     pub(super) peak_ppt_w: Option<f32>,
     pub(super) peak_tdc_a: Option<f32>,
     pub(super) peak_edc_a: Option<f32>,
@@ -125,6 +126,7 @@ impl TelemetryHistory {
             uclk_mhz: HistoryBuffer::new(capacity),
             mclk_mhz: HistoryBuffer::new(capacity),
             vddcr_soc_v: HistoryBuffer::new(capacity),
+            avg_clock_mhz: HistoryBuffer::new(capacity),
             peak_ppt_w: None,
             peak_tdc_a: None,
             peak_edc_a: None,
@@ -167,6 +169,9 @@ impl TelemetryHistory {
         }
         if let Some(v) = snap.vddcr_soc_v {
             self.vddcr_soc_v.push(f64::from(v));
+        }
+        if let Some(v) = snap.throttle.as_ref().and_then(|t| t.avg_core_clock_mhz) {
+            self.avg_clock_mhz.push(f64::from(v));
         }
     }
 }

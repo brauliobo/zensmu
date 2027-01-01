@@ -40,6 +40,10 @@ fn sample_snapshot(ppt: f32, tctl: f32) -> TelemetrySnapshot {
         cldo_vddp_v: Some(0.95),
         cldo_vddg_iod_v: Some(0.95),
         cldo_vddg_ccd_v: Some(0.95),
+        vcore_v: None,
+        soc_power_w: None,
+        throttle: None,
+        board_sensors: None,
     }
 }
 

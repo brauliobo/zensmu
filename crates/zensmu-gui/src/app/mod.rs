@@ -75,6 +75,7 @@ pub struct ZensmuApp {
     pub samples: VecDeque<TelemetrySample>,
     pub latest_telemetry: Option<TelemetrySnapshot>,
     pub monitor_peaks: MonitorPeaks,
+    pub throttle_tracker: zensmu_core::hw::throttle::ThrottleTracker,
     pub monitor_chart_left: MonitorChartMetric,
     pub monitor_chart_right: MonitorChartMetric,
     pub mem_channel_idx: Option<usize>,
@@ -169,6 +170,7 @@ impl ZensmuApp {
             samples: VecDeque::with_capacity(TELEMETRY_RING_CAPACITY),
             latest_telemetry: None,
             monitor_peaks: MonitorPeaks::default(),
+            throttle_tracker: zensmu_core::hw::throttle::ThrottleTracker::default(),
             monitor_chart_left: MonitorChartMetric::Ppt,
             monitor_chart_right: MonitorChartMetric::Tctl,
             mem_channel_idx: Some(0),
@@ -546,8 +548,10 @@ impl ZensmuApp {
         }
         let mut samples = VecDeque::with_capacity(TELEMETRY_RING_CAPACITY);
         let mut monitor_peaks = MonitorPeaks::default();
+        let mut throttle_tracker = zensmu_core::hw::throttle::ThrottleTracker::default();
         if let Some(ref snap) = latest_telemetry {
             monitor_peaks.record(snap);
+            throttle_tracker.record(snap.throttle.as_ref(), std::time::Instant::now());
             for i in 0..4 {
                 samples.push_back(TelemetrySample {
                     elapsed_s: i as f64 * 0.5,
@@ -594,6 +598,7 @@ impl ZensmuApp {
             samples,
             latest_telemetry,
             monitor_peaks,
+            throttle_tracker,
             monitor_chart_left: MonitorChartMetric::Ppt,
             monitor_chart_right: MonitorChartMetric::Tctl,
             mem_channel_idx: Some(0),

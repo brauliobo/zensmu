@@ -48,6 +48,7 @@ pub(super) struct App {
     pub(super) telemetry: Option<TelemetrySnapshot>,
     pub(super) telemetry_error: Option<String>,
     pub(super) history: TelemetryHistory,
+    pub(super) throttle_tracker: zensmu_core::hw::throttle::ThrottleTracker,
     pub(super) monitor_chart_left: MonitorChartMetric,
     pub(super) monitor_chart_right: MonitorChartMetric,
     pub(super) co_state: MailboxState<CoSnapshot>,
@@ -157,6 +158,7 @@ impl App {
             telemetry: None,
             telemetry_error: None,
             history: TelemetryHistory::new(HISTORY_CAPACITY),
+            throttle_tracker: zensmu_core::hw::throttle::ThrottleTracker::default(),
             monitor_chart_left: MonitorChartMetric::Ppt,
             monitor_chart_right: MonitorChartMetric::Tctl,
             co_state: MailboxState::Unsupported,
@@ -311,6 +313,8 @@ impl App {
                     self.set_flash_kind(msg, FlashKind::Warn);
                 }
                 self.history.record(&snap);
+                self.throttle_tracker
+                    .record(snap.throttle.as_ref(), Instant::now());
                 if let Some(ref mut rec) = self.recorder {
                     if let Err(err) = rec.write_snapshot(&snap) {
                         self.recorder = None;

@@ -613,6 +613,8 @@ impl ZensmuApp {
                     self.pbo_editor.sync_from_telemetry(&sample.snapshot);
                     self.apu_editor.sync_from_telemetry(&sample.snapshot);
                     self.monitor_peaks.record(&sample.snapshot);
+                    self.throttle_tracker
+                        .record(sample.snapshot.throttle.as_ref(), std::time::Instant::now());
                     self.latest_telemetry = Some(sample.snapshot.clone());
                     self.telemetry_error = None;
                     self.telemetry_error_suggests_report = false;

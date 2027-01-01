@@ -657,6 +657,8 @@ fn issue46_monitor_peaks_charts_core_picker_memory_channel_and_elevate() {
     app.handle_key(press(KeyCode::Char('[')), &transport, &hw);
     assert_eq!(app.monitor_chart_left, MonitorChartMetric::Tdc);
     app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
+    assert_eq!(app.monitor_chart_right, MonitorChartMetric::Clock);
+    app.handle_key(press(KeyCode::Char(']')), &transport, &hw);
     assert_eq!(app.monitor_chart_right, MonitorChartMetric::Ppt);
 
     app.handle_key(press(KeyCode::Char('x')), &transport, &hw);

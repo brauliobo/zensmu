@@ -6,8 +6,8 @@ use crate::types::Codename;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// Header row for `zensmu` CSV telemetry recordings (34 columns).
-pub const CSV_HEADER: &str = "timestamp_unix_ms,timestamp_iso,codename,tag,ppt_w,ppt_limit_w,tdc_a,tdc_limit_a,edc_a,edc_limit_a,tctl_c,tctl_limit_c,stapm_w,stapm_limit_w,slow_w,slow_limit_w,apu_slow_w,apu_slow_limit_w,tdc_soc_a,tdc_soc_limit_a,edc_soc_a,edc_soc_limit_a,apu_skin_c,apu_skin_limit_c,dgpu_skin_c,dgpu_skin_limit_c,fclk_mhz,uclk_mhz,mclk_mhz,vddcr_soc_v,vddcr_misc_v,cldo_vddp_v,cldo_vddg_iod_v,cldo_vddg_ccd_v";
+/// Header row for `zensmu` CSV telemetry recordings (44 columns).
+pub const CSV_HEADER: &str = "timestamp_unix_ms,timestamp_iso,codename,tag,ppt_w,ppt_limit_w,tdc_a,tdc_limit_a,edc_a,edc_limit_a,tctl_c,tctl_limit_c,stapm_w,stapm_limit_w,slow_w,slow_limit_w,apu_slow_w,apu_slow_limit_w,tdc_soc_a,tdc_soc_limit_a,edc_soc_a,edc_soc_limit_a,apu_skin_c,apu_skin_limit_c,dgpu_skin_c,dgpu_skin_limit_c,fclk_mhz,uclk_mhz,mclk_mhz,vddcr_soc_v,vddcr_misc_v,cldo_vddp_v,cldo_vddg_iod_v,cldo_vddg_ccd_v,vcore_v,soc_power_w,avg_core_clock_mhz,fmax_effective_mhz,prochot_asserted,pstate_cur_limit,hardware_clock_clamp,vrm_temp_c,board_temp_c,rail_12v_v";
 
 /// Append an RFC 4180 CSV-escaped field to `out`.
 fn push_csv_escaped(out: &mut String, field: &str) {
@@ -79,6 +79,29 @@ pub(super) fn format_csv_row(
     push_opt_f32(&mut row, snap.cldo_vddp_v, 4);
     push_opt_f32(&mut row, snap.cldo_vddg_iod_v, 4);
     push_opt_f32(&mut row, snap.cldo_vddg_ccd_v, 4);
+    push_opt_f32(&mut row, snap.vcore_v, 4);
+    push_opt_f32(&mut row, snap.soc_power_w, 2);
+
+    let th = snap.throttle.as_ref();
+    push_opt_f32(&mut row, th.and_then(|t| t.avg_core_clock_mhz), 1);
+    push_opt_f32(&mut row, th.and_then(|t| t.fmax_effective_mhz), 1);
+    row.push(',');
+    if let Some(p) = th.and_then(|t| t.prochot_asserted) {
+        row.push(if p { '1' } else { '0' });
+    }
+    row.push(',');
+    if let Some(lim) = th.and_then(|t| t.pstate_cur_limit) {
+        let _ = write!(row, "{lim}");
+    }
+    row.push(',');
+    if let Some(t) = th {
+        row.push(if t.hardware_clock_clamp { '1' } else { '0' });
+    }
+
+    let board = snap.board_sensors.as_ref();
+    push_opt_f32(&mut row, board.and_then(|b| b.vrm_temp_c), 1);
+    push_opt_f32(&mut row, board.and_then(|b| b.board_temp_c), 1);
+    push_opt_f32(&mut row, board.and_then(|b| b.rail_12v_v), 3);
 
     row
 }
@@ -217,6 +240,56 @@ pub(super) fn parse_csv_samples(content: &str) -> Result<Vec<RecordedSample>> {
         let tag_raw = get("tag");
         let tag = (!tag_raw.is_empty()).then(|| tag_raw.to_string());
 
+        let avg_core_clock_mhz = get_opt_f32("avg_core_clock_mhz")?;
+        let fmax_effective_mhz = get_opt_f32("fmax_effective_mhz")?;
+        let prochot_asserted = match get("prochot_asserted").trim() {
+            "" => None,
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        };
+        let pstate_cur_limit = {
+            let s = get("pstate_cur_limit").trim();
+            if s.is_empty() {
+                None
+            } else {
+                s.parse::<u8>().ok()
+            }
+        };
+        let hardware_clock_clamp = matches!(get("hardware_clock_clamp").trim(), "1" | "true");
+        let throttle = if avg_core_clock_mhz.is_some()
+            || fmax_effective_mhz.is_some()
+            || prochot_asserted.is_some()
+            || pstate_cur_limit.is_some()
+            || hardware_clock_clamp
+        {
+            Some(crate::hw::throttle::ThrottleSnapshot {
+                prochot_asserted,
+                pstate_cur_limit,
+                avg_core_clock_mhz,
+                fmax_effective_mhz,
+                hardware_clock_clamp,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+
+        let vrm_temp_c = get_opt_f32("vrm_temp_c")?;
+        let board_temp_c = get_opt_f32("board_temp_c")?;
+        let rail_12v_v = get_opt_f32("rail_12v_v")?;
+        let board_sensors =
+            if vrm_temp_c.is_some() || board_temp_c.is_some() || rail_12v_v.is_some() {
+                Some(crate::hw::hwmon::BoardSensors {
+                    vrm_temp_c,
+                    board_temp_c,
+                    rail_12v_v,
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
+
         let telemetry = TelemetrySnapshot {
             codename,
             table_version: 0,
@@ -252,6 +325,10 @@ pub(super) fn parse_csv_samples(content: &str) -> Result<Vec<RecordedSample>> {
             cldo_vddp_v: get_opt_f32("cldo_vddp_v")?,
             cldo_vddg_iod_v: get_opt_f32("cldo_vddg_iod_v")?,
             cldo_vddg_ccd_v: get_opt_f32("cldo_vddg_ccd_v")?,
+            vcore_v: get_opt_f32("vcore_v")?,
+            soc_power_w: get_opt_f32("soc_power_w")?,
+            throttle,
+            board_sensors,
         };
 
         samples.push(RecordedSample {
