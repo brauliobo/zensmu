@@ -2,6 +2,13 @@
 
 All notable changes to **zensmu** are documented in this file.
 
+## [v0.14.0] - 2027-01-01
+- **Unprivileged Hardware Throttling, `PROCHOT_L`, P-State Cap & Clock Telemetry (`ryzen_smu v0.5.0`):**
+  - Added `ThrottleSnapshot` and `ThrottleTracker` to `zensmu-core`, combining unprivileged `cpufreq` core clocks (avg/min/max vs OS `scaling_min_freq`), PM table effective `Fmax` (`0x08C` on Vermeer `0x0038_*`), `VDDCR_VDD` (Vcore), `SoC Power`, and `ryzen_smu v0.5.0` unprivileged read-only `PROCHOT_L` (`SMN 0x59810`), `HTC` (`SMN 0x59804`), `PstateCurLim`/`PstateCtl`/`PstateStat` (`MSR 0xC0010061`–`0xC0010063`), and `HWCR.CpbDis` (`MSR 0xC0010015`).
+  - Added motherboard / VRM / rail / fan `hwmon` discovery (`asus_wmi_sensors`, `asus-ec-sensors`, `nct67*`, `it87*`, and Gigabyte AM4 `gigabyte_wmi` VRM/Board/Chipset channels), filtering disconnected `0 °C` / `>150 °C` sensors.
+  - Surfaced all metrics across CLI (`zensmu telemetry`, `zensmu telemetry watch`, `--json`), TUI (`zensmu top` compact clamp alert strip, Core Clock sparkline, Clocks & Voltages rows), GUI (`zensmu-gui` Hardware Clock Clamp banner, Core Clock rolling plot, Throttling & Board Sensors card), Prometheus exporter, and CSV recorder.
+  - Bundled `ryzen_smu v0.5.0` DKMS source.
+
 ## [v0.13.8] - 2026-12-16
 - **Fix 100% CPU Busy-Spin When `zensmu top` Is Paused (`#46`):**
   - Fixed `run_event_loop` in `zensmu top` so pausing telemetry (`p` / `Space`) sleeps cleanly (`250ms` poll timeout, redrawing only on input) instead of falling through to `Duration::ZERO` and pegging a CPU core at 100%.
